@@ -247,3 +247,26 @@ docker --context kiri run --rm --pull=never --platform linux/amd64 --network non
 This is deterministic focused admission/counter correctness, not a load/throughput measurement, distributed per-peer fairness test, or complete public-ingress policy. No old performance sweep repeated.
 
 中文：固定路由令牌桶与聚合指标已通过 Kiri 小样本验收。5 次尝试仅 3 次到达上游，HEAD 429 无响应体，无 Retry-After（当前有意不提供），限流恢复和 POST 不重放正常。计数与字节数完全匹配，FD 及 RSS 稳定；不是生产流量测试。
+
+## Strict HTTP/1.1 chunked relay: targeted Kiri gate
+
+Exact gateway source `056c304fd375e8852f98e2586c4582a99a588b49`, Wang `c8ab41365dc622de86dd8581aeb306325f79c7df`, compiler SHA256 `dd31316fba78d8c990db11098b589ba6147e3691e6b8e23ffc1c981db18e0a22`, static Linux x64 ELF SHA256 `46a172ba8fa7971f005cdb2cbcfdb4312f65f2ac744aa6d416c6292a73b54a57`. Same cached Ubuntu24 amd64 Kiri container 2 vCPU/384 MiB/no network, explicit four slots.
+
+```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/chunk-gate" bench/ChunkGate.go
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+ --memory 384m --cpus 2 --pids-limit 128 \
+ --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 5s 30s /bench/chunk-gate /bench/gateway/proxysss-wang
+# For serial mode's explicit rejection and fixed-length recovery, add -serial.
+```
+
+- 307,200 decoded binary bytes exact each direction, chunked TE actually observed upstream/downstream (not converted to Content-Length). Split size lines, data, CRLF and terminal zero, 4,096-byte early producer/consumer interlock, independent peers .964/.240 ms, upload FIFO pipeline surplus and download same-socket tail exact. The gate validates decoded body and transfer encoding; it does not infer identical packet segmentation.
+- Five invalid header combinations rejected 400 before any origin request: CL+TE, duplicate TE, Trailer header, connection-nominated TE, multiple codings.
+- Five deliberately split malformed body cases returned 400. For each case the origin header was deliberately observed before submitting invalid bytes; origin never completed the request. Bad size, extension, bad delimiter, non-empty trailer and oversized size-only declaration yielded decoded partial origin bytes **0/0/1/1/0** respectively. The over-cap `4000001` (64 MiB+1) chunk size was sent only as text; no large data allocation or transfer.
+- Conflicting origin response framing returned 502. Late truncated chunk delivered 200 plus exact 4,096 prefix, then closed incomplete; late forbidden trailer delivered 200 plus exact four-byte prefix, then closed without second response status/body. Independent fixed-length recovery succeeded.
+- Event fixture origin accepts/headers 15/15, complete origin requests 10, FD 11→11, RSS 7,000→7,032 KiB. All cgroup memory-event counters zero. Serial mode independently rejected chunked 400 with no origin request, then fixed-length request recovered, RSS 5,680→5,704 KiB; no cgroup memory events. Both owned child processes intentionally stopped/reaped.
+
+Mac native fixture separately checked compatible pool reuse and decoded aggregate metrics; those are not claimed as independently Kiri-tested by this chunk-only gate. No repeated old close throughput sweep, no production throughput or chunked parity beyond these strict supported semantics. Extensions/trailers intentionally unsupported.
+
+中文：Kiri 双向各 300 KiB 分块二进制体、前缀先到达、分裂边界、流水线尾部及异常回收通过。5 个歧义首部未触达上游；5 个后续非法分块均返回 400，因流式转发上游可能已见首部及少量数据，但全部未完成请求。晚期截断/非法 Trailer 关闭而不输出第二状态。超限只发送声明文本，未真的生成 64 MiB 数据。FD 及 RSS 稳定，串行模式明确拒绝分块。
