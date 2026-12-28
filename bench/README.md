@@ -199,3 +199,26 @@ Existing 1 KiB GET, fixed-close regression (not streaming or keepalive throughpu
 The candidate was +6.6%, +26.1%, +31.6% in successful throughput versus same-run Go, lower P95/P99 throughout, zero errors and no cgroup memory-event increases. Compared with the prior keepalive-stage close receipt (separate short run), C1 was approximately 7% lower and C8/C32 similar. This is a short emulated-x64 regression measurement, not proof of streaming throughput or sustained performance.
 
 中文：双向各 300 KiB 二进制流式转发通过，4 KiB 前缀先到达后才允许发送剩余内容；独立连接响应约 0.3ms。截断、仅大声明拒绝、流水线/长连接尾部及资源回收通过。未真实分配或发送 64MiB 数据，不宣称已验证任意大文件或内核缓冲高水位。
+
+## Optional bounded origin reuse: targeted Kiri pool gate
+
+Exact gateway source `19935fbef962049f8128ef021c94a74fb88e8178`, Wang runtime `571cfdb1cae73e757cec8c8e3631542111f64a0e`, compiler SHA256 `c5a27a7f525ce1d827765b3899d47cb7108d0a97b27e43f65a840a3fa56563d2`, static Linux x64 ELF SHA256 `70f6fb86effca96270d697fbc1278d8615803dccc75a86e355c71f477830c79c`. Same cached Ubuntu24 amd64 Kiri container, 2 vCPU / 384 MiB and network disabled, four gateway slots. Separate standalone tiny raw loopback origin fixture:
+
+```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/pool-gate" bench/PoolGate.go
+# Omit -pool for default-off sanity. Include it to enable exactly 2 idle origin handles.
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+ --memory 384m --cpus 2 --pids-limit 128 \
+ --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 5s 30s /bench/pool-gate -pool /bench/gateway/proxysss-wang
+```
+
+- Default off: two exact client responses produced two distinct origin accepts and no live idle origin. FD 11→11, RSS 6,708→6,728 KiB.
+- Pool on: distinct downstream connections reused one origin ID, upstream Connection keep-alive. Explicit response close, stale EOF, duplicate Content-Length, surplus response bytes and origin reset evicted the affected connections; fresh subsequent requests recovered.
+- Non-idempotent six-byte binary POST received by origin exactly once, then actual RST and gateway 502. Stopping the owned origin resulted in refused POST 502 and zero origin receptions. No replay observed.
+- Exactly 64 successful exchanges same origin, 65th new ID; after 2.8s idle timeout, a new upstream ID. Three interlocked concurrent exchanges retained exactly two idle origins, matching configured cap.
+- **83 origin requests and only 11 origin accepted connections** in this mixed scenario. FD 11→13 with two idle handles→11 after stopping origin. RSS 6,708→6,732 KiB (four configured slots); no cgroup memory event increases in either fixture. Both owned child gateways intentionally stopped and reaped.
+
+No new bulk throughput comparison was performed; the targeted default-off sanity passed and earlier fixed-close receipts are historical. Pool enabled/disabled throughput requires a dedicated matched persistent-origin workload; do not extrapolate this four-slot correctness gate to production load or compare its RSS to earlier 32-slot measurements.
+
+中文：Kiri 已验证可选上游连接池（默认关闭），独立客户端复用、异常淘汰、POST 不重放、64 次使用寿命、空闲过期及最多保留两个空闲连接。混合小用例 83 次上游请求仅建立 11 条上游连接。FD 11→13→11，未观察到 OOM。此为功能验收，不宣称连接池吞吐。
