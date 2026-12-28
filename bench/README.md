@@ -157,3 +157,16 @@ Existing fixed-close regression, same sample size and identical Go reference, ex
 Wang close-request throughput +21.7%, +14.6%, +21.4% against same-run Go; no errors, zero cgroup memory event increases, lower tails, no material short-run close throughput regression against prior readiness receipt (separate run). Real keepalive throughput, upstream pooling, stream and chunked framing are not proven by this result.
 
 中文：本阶段已通过客户端长连接、混合流水线、精确 64 次请求连接上限及慢连接隔离的 Kiri 小样本验收。尚未支持/验证上游连接池和大体积流式转发。原连接关闭性能未见显著退化，本数据不能宣传长连接吞吐。
+
+## True asynchronous upstream connect: targeted Kiri gate
+
+Exact gateway candidate `03b290a247039d00b195e791514cbb822eb7719f` with Wang `a21cc04641009e881f164575363ba2290de44c34`, compiler SHA256 `a5f1900fe235261a7fd8c049331efd7097692cf36374dbe52e0325aec69cde46`, static Linux x64 ELF SHA256 `7efb10479c6e3c9a029573add4929e83fc682c9a4b79df079db0b2698713a583`.
+
+The same bounded cached Kiri environment and feature binary now supports `-async-failures`. Use `-keepalive -slow-keepalive -async-failures` before the gateway path to run the targeted affected feature gate. No entire earlier regression or throughput sweep was repeated for this change.
+
+- Three exact sequential keepalive responses; no upstream pooling. Reused partial header allowed a peer to complete in 1.137 ms, then returned 400 close and recovery passed.
+- Actual synthetic origin RST returned 502; a subsequent valid request recovered. Stopping the owned origin caused genuine loopback refusal and returned 502.
+- A separate owned Linux listener with backlog 1, **two** filler connections and an independent timed-out dial proved its queue was saturated. Four concurrent client requests through another candidate gateway all returned 502 after their pending connect deadlines, completing together in 106.685 ms (not four serialized 100 ms waits). A fifth client disconnected after submitting a request. After a short 150 ms idle period, gateway FD count returned to exactly 11, matching the initial idle count. This demonstrates deadline cleanup, not immediate cancellation on downstream disconnect or remote blackhole behavior.
+- Main fixture RSS 15,920 → 15,940 KiB, saturated fixture RSS 15,940 KiB. All cgroup memory-event counters remained zero. Both child gateways intentionally killed/reaped after checks; no uncontrolled external endpoint or large listener queue was used.
+
+中文：真实回环连接拒绝、RST 与连接 pending 超时均通过。独立小队列饱和后，四个并发失败请求总耗时 106.685ms，而不是串行约 400ms；释放后 FD 11→11。提前断开的客户端只证明截止时间内资源回收，不代表瞬时取消。本轮不重复全量性能回归。

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -35,6 +36,20 @@ func (f *fixture) handler(w http.ResponseWriter, r *http.Request) {
 	f.paths[r.URL.Path] = r.RemoteAddr
 	f.mu.Unlock()
 	switch r.URL.Path {
+	case "/reset-origin":
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "fixture unavailable", 500)
+			return
+		}
+		c, _, e := hijacker.Hijack()
+		if e != nil {
+			return
+		}
+		if tcp, ok := c.(*net.TCPConn); ok {
+			_ = tcp.SetLinger(0)
+		}
+		_ = c.Close()
 	case "/pipeline-echo":
 		body, e := io.ReadAll(io.LimitReader(r.Body, 7))
 		if r.Method != "POST" || e != nil || !bytes.Equal(body, []byte{0, 255, 128, 13, 10, 42}) {
@@ -362,6 +377,154 @@ func streamedRequest(addr string, f *fixture) error {
 	fmt.Printf("stream_request exact_bytes=%d prefix_before_client_complete=true independent_peer_ms=%.3f\n", len(sample), float64(peer)/float64(time.Millisecond))
 	return nil
 }
+func errorStatus(addr, path string, status int) error {
+	c, reader, e := dial(addr)
+	if e != nil {
+		return e
+	}
+	defer c.Close()
+	if _, e = io.WriteString(c, get(path, true)); e != nil {
+		return e
+	}
+	r, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	_, e = io.ReadAll(io.LimitReader(r.Body, 1024))
+	if e != nil || r.StatusCode != status || !r.Close {
+		return fmt.Errorf("expected %d close got %d close=%t err=%v", status, r.StatusCode, r.Close, e)
+	}
+	return nil
+}
+func fdCount(pid int) int {
+	f, e := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	if e != nil {
+		return -1
+	}
+	return len(f)
+}
+
+// Saturate only a synthetic loopback listener with backlog 1. A separate dial
+// timeout proves the queue is full before testing gateway pending deadlines.
+func pendingGate(binary string) error {
+	fd, e := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if e != nil {
+		return e
+	}
+	defer syscall.Close(fd)
+	if e = syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); e != nil {
+		return e
+	}
+	if e = syscall.Listen(fd, 1); e != nil {
+		return e
+	}
+	local, e := syscall.Getsockname(fd)
+	if e != nil {
+		return e
+	}
+	upstream := fmt.Sprintf("127.0.0.1:%d", local.(*syscall.SockaddrInet4).Port)
+	var fillers []net.Conn
+	defer func() {
+		for _, c := range fillers {
+			_ = c.Close()
+		}
+	}()
+	saturated := false
+	for i := 0; i < 4; i++ {
+		c, e := net.DialTimeout("tcp4", upstream, 40*time.Millisecond)
+		if e != nil {
+			if ne, ok := e.(net.Error); ok && ne.Timeout() {
+				saturated = true
+				break
+			}
+			return e
+		}
+		fillers = append(fillers, c)
+	}
+	if !saturated {
+		return errors.New("bounded listener did not reach independently confirmed connect timeout")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--listen", "127.0.0.1:0", "--upstream", upstream, "--host", "localhost", "--path", "/", "--mode", "event", "--slots", "32")
+	cmd.Stderr = os.Stderr
+	stdout, e := cmd.StdoutPipe()
+	if e != nil {
+		return e
+	}
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	defer func() {
+		before := rss(cmd.Process.Pid)
+		_ = cmd.Process.Kill()
+		status := cmd.Wait()
+		fmt.Printf("pending_child_cleanup rss=%s wait=%v cgroup_memory_events=%q\n", before, status, readFile("/sys/fs/cgroup/memory.events"))
+	}()
+	ready := make(chan string, 1)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if strings.HasPrefix(line, "ready ") {
+				select {
+				case ready <- strings.TrimPrefix(line, "ready "):
+				default:
+				}
+			}
+		}
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case <-time.After(5 * time.Second):
+		return errors.New("pending gateway startup timeout")
+	}
+	host, port, e := net.SplitHostPort(addr)
+	if e != nil || host != "127.0.0.1" || port == "0" {
+		return errors.New("pending gateway not bounded loopback")
+	}
+	// A listener readiness waiter may duplicate one FD, so measure during idle.
+	time.Sleep(20 * time.Millisecond)
+	before := fdCount(cmd.Process.Pid)
+	start := time.Now()
+	result := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() { result <- errorStatus(addr, "/pending", 502) }()
+	}
+	abandoned, _, e := dial(addr)
+	if e != nil {
+		return e
+	}
+	if _, e = io.WriteString(abandoned, get("/abandoned-pending", true)); e != nil {
+		_ = abandoned.Close()
+		return e
+	}
+	time.Sleep(20 * time.Millisecond)
+	_ = abandoned.Close()
+	for i := 0; i < 4; i++ {
+		select {
+		case e = <-result:
+			if e != nil {
+				return e
+			}
+		case <-time.After(time.Second):
+			return errors.New("pending requests did not finish")
+		}
+	}
+	elapsed := time.Since(start)
+	time.Sleep(150 * time.Millisecond)
+	after := fdCount(cmd.Process.Pid)
+	fmt.Printf("pending_connect backlog_fillers=%d probe_timed_out=true concurrent_502=4 elapsed_ms=%.3f early_client_abandoned=true fd_before=%d fd_after=%d rss=%s\n", len(fillers), float64(elapsed)/float64(time.Millisecond), before, after, rss(cmd.Process.Pid))
+	if elapsed >= 350*time.Millisecond {
+		return errors.New("pending deadlines serialized or exceeded bounded concurrent budget")
+	}
+	if before < 0 || after < 0 || after > before {
+		return errors.New("pending connection FD count did not return to idle baseline")
+	}
+	return nil
+}
 func readFile(path string) string {
 	b, e := os.ReadFile(path)
 	if e != nil {
@@ -382,7 +545,7 @@ func rss(pid int) string {
 	return "unavailable"
 }
 func run() error {
-	var reuse, piped, cap64, slowReuse, streamRes, streamReq, originReuse bool
+	var reuse, piped, cap64, slowReuse, streamRes, streamReq, originReuse, asyncFailures bool
 	flag.BoolVar(&reuse, "keepalive", false, "verify three sequential responses on one client socket")
 	flag.BoolVar(&piped, "pipeline", false, "verify mixed GET/binary POST/HEAD/GET FIFO and partial surplus")
 	flag.BoolVar(&cap64, "cap64", false, "verify exact 64 request lifetime cap")
@@ -390,8 +553,9 @@ func run() error {
 	flag.BoolVar(&streamRes, "stream-response", false, "verify early origin response prefix")
 	flag.BoolVar(&streamReq, "stream-request", false, "verify early client request prefix")
 	flag.BoolVar(&originReuse, "origin-reuse", false, "require exact same upstream connection on sequential reuse")
+	flag.BoolVar(&asyncFailures, "async-failures", false, "verify reset/refused and saturated pending origin deadlines")
 	flag.Parse()
-	if flag.NArg() != 1 || !(reuse || piped || cap64 || slowReuse || streamRes || streamReq) {
+	if flag.NArg() != 1 || !(reuse || piped || cap64 || slowReuse || streamRes || streamReq || asyncFailures) {
 		return errors.New("usage: FeatureGate [features] gateway-binary")
 	}
 	if originReuse && !reuse {
@@ -487,6 +651,24 @@ func run() error {
 	}
 	if e = fast(addr, "/final"); e != nil {
 		return e
+	}
+	if asyncFailures {
+		if e = errorStatus(addr, "/reset-origin", 502); e != nil {
+			return e
+		}
+		if e = fast(addr, "/after-origin-reset"); e != nil {
+			return e
+		}
+		if e = server.Close(); e != nil {
+			return e
+		}
+		if e = errorStatus(addr, "/refused-origin", 502); e != nil {
+			return e
+		}
+		fmt.Println("async_origin_reset_502=true recovery=true refused_origin_502=true")
+		if e = pendingGate(flag.Arg(0)); e != nil {
+			return e
+		}
 	}
 	fmt.Printf("feature_gate_pass origin_connections=%d rss=%s cgroup_memory_events=%q\n", f.accepted(), rss(cmd.Process.Pid), readFile("/sys/fs/cgroup/memory.events"))
 	return nil
