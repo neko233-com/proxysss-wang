@@ -222,3 +222,28 @@ docker --context kiri run --rm --pull=never --platform linux/amd64 --network non
 No new bulk throughput comparison was performed; the targeted default-off sanity passed and earlier fixed-close receipts are historical. Pool enabled/disabled throughput requires a dedicated matched persistent-origin workload; do not extrapolate this four-slot correctness gate to production load or compare its RSS to earlier 32-slot measurements.
 
 中文：Kiri 已验证可选上游连接池（默认关闭），独立客户端复用、异常淘汰、POST 不重放、64 次使用寿命、空闲过期及最多保留两个空闲连接。混合小用例 83 次上游请求仅建立 11 条上游连接。FD 11→13→11，未观察到 OOM。此为功能验收，不宣称连接池吞吐。
+
+## Fixed-route rate admission and aggregate metrics: Kiri gate
+
+Exact gateway source `4ddc3548ba6ce299c0e3c0c678efb2c621e508fb`, compiler SHA256 `9a29ea06c3687eaf88905c79f62195a5504a54e484c7c1507248a4c8641eb81f`, static Linux x64 ELF SHA256 `afbf17ebbcbb51886d1f89dc9291358bfc81fa76eb3cbfdc8b7689fc7719129a`. The compiler was frozen while Wang HEAD was `571cfdb1cae73e757cec8c8e3631542111f64a0e` with uncommitted deadline/runtime changes; SHA256 of `git diff -- crates/wang-aot crates/wang-core` at emission was `f59fd010355c5567e8a01262f8081a22445a64e0439f352b4b21bbeb6fcae0a2`. Source and compiler SHA values unchanged before/after artifact capture. This is not attributed to a later compiler build.
+
+Standalone tiny loopback fixture, same cached Ubuntu24 amd64 Kiri image and limits; explicit two gateway slots:
+
+```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/policy-gate" bench/PolicyGate.go
+# Omit -rate for default-off sanity.
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+ --memory 384m --cpus 2 --pids-limit 128 \
+ --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 5s 20s /bench/policy-gate -rate /bench/gateway/proxysss-wang
+```
+
+- Default off: two immediate valid responses, two origin requests, FD 11→11, RSS 6,072→6,092 KiB. Serial mode with rate enabled and incomplete rate configuration both rejected before origin with exit code 2.
+- Explicit rate 1 request/s, burst 1, metrics 1s: wrong route 404, valid 200, immediate HEAD 429 with raw zero-body EOF, refill after 1.1s, admitted POST actual RST 502 once, refill after 1.1s, final POST 200. Wrong-route and limited requests never reached origin; exactly three admitted origin requests with expected methods and bodies. Reset POST was observed once and not replayed.
+- The 429 response intentionally **does not include Retry-After** in this static response implementation. Header absence is observed, not an asserted retry interval.
+- Exact aggregate snapshot: `requests=5 admitted=3 limited=1 rejected=1 completed=2 failures=1 request_body_bytes=5 completed_response_body_bytes=4 status_2xx=2 status_3xx=0 status_4xx=0 status_5xx=0`. Completed status counters record completed origin responses; the gateway-generated 502 is represented in failures instead of completed 5xx.
+- FD 11→11, RSS 6,072→6,104 KiB, cgroup memory events all zero; both test children intentionally stopped and reaped.
+
+This is deterministic focused admission/counter correctness, not a load/throughput measurement, distributed per-peer fairness test, or complete public-ingress policy. No old performance sweep repeated.
+
+中文：固定路由令牌桶与聚合指标已通过 Kiri 小样本验收。5 次尝试仅 3 次到达上游，HEAD 429 无响应体，无 Retry-After（当前有意不提供），限流恢复和 POST 不重放正常。计数与字节数完全匹配，FD 及 RSS 稳定；不是生产流量测试。
