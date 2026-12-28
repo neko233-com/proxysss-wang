@@ -1,0 +1,30 @@
+import "../src/Chunks.wang" as chunks;
+
+fn Pending(relay:chunks.Relay)->string{return relay.data.Slice(relay.start,relay.start+relay.pending).AsString();}
+@Test
+fn SplitChunkAndExactSurplus(){
+    const r=chunks.New();Assert(r.Begin(b"4\r",0,2,true));AssertEq(r.Prepare(),0);Assert(r.Feed(b"\nWi"));
+    AssertEq(r.Prepare(),1);AssertEq(Pending(r),"4\r\n");AssertEq(r.Advance(1),0);AssertEq(r.Advance(2),1);
+    AssertEq(r.Prepare(),1);AssertEq(Pending(r),"Wi");AssertEq(r.Advance(2),1);
+    Assert(r.Feed(b"ki\r"));AssertEq(r.Prepare(),1);AssertEq(Pending(r),"ki");AssertEq(r.Advance(2),1);
+    AssertEq(r.Prepare(),0);Assert(r.Feed(b"\n0\r\n\r"));AssertEq(r.Prepare(),1);AssertEq(Pending(r),"\r\n");AssertEq(r.Advance(2),1);
+    AssertEq(r.Prepare(),0);Assert(r.Feed(b"\nNEXT"));AssertEq(r.Prepare(),1);AssertEq(Pending(r),"0\r\n\r\n");AssertEq(r.Advance(5),2);
+    AssertEq(r.decodedTotal,4);AssertEq(r.decodedRead,4);AssertEq(r.Surplus(),4);AssertEq(r.data.Slice(r.start,r.end).AsString(),"NEXT");
+}
+@Test
+fn RejectAmbiguousSizeAndTrailer(){
+    const r=chunks.New();
+    Assert(r.Begin(b"1;x=y\r\n",0,7,true));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"z\r\n",0,3,true));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"4000001\r\n",0,9,true));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"00000000000000000\r\n",0,19,true));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"0\r\nX: y\r\n\r\n",0,11,true));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"0\r\n\r\nNEXT",0,9,false));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"1\r\nx!",0,5,true));AssertEq(r.Prepare(),1);AssertEq(r.Advance(3),1);AssertEq(r.Prepare(),1);AssertEq(r.Advance(1),1);AssertEq(r.Prepare(),-2);
+}
+@Test
+fn AggregateAndChunkCountBounds(){
+    const r=chunks.New();Assert(r.Begin(b"2\r\n",0,3,true));r.decodedTotal=chunks.MaximumDecoded-1;AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"1\r\n",0,3,true));r.chunkCount=chunks.MaximumChunks;AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"0\r\n\r\n",0,5,false));AssertEq(r.Prepare(),1);AssertEq(r.Advance(5),2);AssertEq(r.Surplus(),0);
+}

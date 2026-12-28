@@ -53,3 +53,19 @@ fn PersistentConnectionHeader(){
     Assert(frame.EncodeMode(false,b"",b"",true));Assert(frame.output.Slice(0,frame.outLength).AsString().Contains("Connection: keep-alive\r\n\r\n"));
     Assert(frame.Encode(false,b"",b""));Assert(frame.output.Slice(0,frame.outLength).AsString().Contains("Connection: close\r\n\r\n"));
 }
+
+@Test
+fn ChunkedHeaderContract(){
+    const frame=frames.New();
+    Assert(Parse(frame,"POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: Chunked",true,false));Assert(frame.chunked);
+    Assert(frame.Encode(true,b"127.0.0.1:80",b"\r\nX-Forwarded-Proto: http\r\n"));Assert(frame.output.Slice(0,frame.outLength).AsString().Contains("Transfer-Encoding: Chunked\r\n"));
+    Assert(!Parse(frame,"POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 0",true,false));
+    Assert(!Parse(frame,"POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked",true,false));
+    Assert(!Parse(frame,"POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked",true,false));
+    Assert(!Parse(frame,"POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: Transfer-Encoding",true,false));
+    Assert(!Parse(frame,"POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTrailer: Foo",true,false));
+    Assert(Parse(frame,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked",false,false));Assert(frame.chunked);
+    Assert(!Parse(frame,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked",false,true));
+    Assert(!Parse(frame,"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked",false,false));
+    Assert(!Parse(frame,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1",false,false));
+}

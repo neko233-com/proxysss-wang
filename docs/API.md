@@ -15,10 +15,10 @@
 
 Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failure/EOF. The slot owns deadline and socket closure. / 每步结果：`1` 完成、`0` 有进展、`-1` 暂不可读写、`-2` 错误或 EOF。连接槽负责超时与关闭。
 
-`Frame` is scoped, exclusive, mutable scratch; results become invalid next time the frame is reused. It is not safe to share across active connections. No semantic claim of complete RFC 9110/9112 support. Chunking, informational responses, upgrades, close-delimited responses and encoded path handling remain unsupported. Event Content-Length streaming is bounded at 64 MiB declared size and 64 KiB windows; serial buffering is capped at 256 KiB.
+`Frame` is scoped, exclusive, mutable scratch; results become invalid next time the frame is reused. It is not safe to share across active connections. No semantic claim of complete RFC 9110/9112 support. Event mode supports strict bare chunked framing through `Chunks.Relay`: `Begin`, `Prepare`, `ReadStep`, `WriteStep`, `Surplus`; fixed window, exact size/data/delimiter and zero+empty-trailer validation. Extensions, Trailer headers/nonempty trailers, TE on HEAD/204/205/304 responses, informational responses, upgrades, close-delimited responses and encoded path handling remain unsupported. Serial rejects TE. Event Content-Length streaming is bounded at 64 MiB declared size and 64 KiB windows; serial buffering is capped at 256 KiB.
 
 ## Traffic policy / 流量策略
 
 `TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` creates one fixed route policy. `Admit(nowMs)` uses trusted monotonic milliseconds and distinguishes `Allowed`, `RateLimited`, `InvalidTime`, `InvalidPolicy` through `LastDecision()`. 0/0 disables the limit; negative/mismatched/out-of-range configuration fails. `Reject()` records a pre-admission gateway rejection, `RecordRequestBytes()` counts actual admitted request body reads, `Complete(status, bytes)` records a fully sent admitted response, `RecordFailure()` records an admitted exchange that did not complete exactly once. Metrics must not expose request paths, credentials, body content or unbounded labels.
 
-单个固定路由使用可信单调时钟；0/0 禁用限流，错误配置失败。429 不访问上游；请求字节统计实际读取的已放行请求体，完成计数仅包含完整发送的已放行响应及其状态，失败单独计数。拒绝、限流各独立计数，无 IP 字典和请求内容输出。
+单个固定路由使用可信单调时钟；0/0 禁用限流，错误配置失败。429 不访问上游，本阶段不输出 Retry-After；请求字节统计实际读取的已放行请求体，完成计数仅包含完整发送的已放行响应及其状态，失败单独计数。拒绝、限流各独立计数，无 IP 字典和请求内容输出。

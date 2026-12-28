@@ -1,0 +1,111 @@
+@Version("1")
+
+// Strict HTTP/1.1 chunk framing. Only bare hexadecimal sizes, data CRLF and
+// the empty final trailer section are accepted. No extension/trailer ambiguity.
+pub const Window:int32=65536;
+pub const ReadAhead:int32=16388;
+pub const MaximumDecoded:int64=67108864;
+pub const MaximumChunks:int32=65536;
+const SizePhase:int32=0;
+const DataPhase:int32=1;
+const DelimiterPhase:int32=2;
+const DonePhase:int32=3;
+
+// One owner per connection slot. A segment is immutable until every byte has
+// been written, then the same fixed buffer may be compacted or reused.
+pub class Relay {
+    data:bytes;
+    start:int32;
+    end:int32;
+    phase:int32;
+    remaining:int32;
+    chunkCount:int32;
+    decodedTotal:int64;
+    decodedRead:int64;
+    allowSurplus:bool;
+    pending:int32;
+    sent:int32;
+    nextPhase:int32;
+    nextRemaining:int32;
+
+    pub fn Begin(source:bytes,offset:int32,count:int32,allowSurplus:bool)->bool {
+        self.start=0;self.end=0;self.phase=SizePhase;self.remaining=0;self.chunkCount=0;
+        self.decodedTotal=0;self.decodedRead=0;self.pending=0;self.sent=0;self.nextPhase=0;self.nextRemaining=0;self.allowSurplus=allowSurplus;
+        if(offset<0||count<0||count>ReadAhead||offset>source.Len()-count){return false;}
+        for i in 0..count{self.data[i]=source[offset+i];}self.end=count;return true;
+    }
+    fn Compact(){
+        if(self.start>0){const count=self.end-self.start;for i in 0..count{self.data[i]=self.data[self.start+i];}self.end=count;self.start=0;}
+    }
+    // Explicit input helper for deterministic parser fixtures; no growth.
+    pub fn Feed(source:bytes)->bool{
+        if(self.pending>0||self.phase==DonePhase){return false;}self.Compact();
+        if(source.Len()>self.data.Len()-self.end){return false;}
+        for i in 0..source.Len(){self.data[self.end+i]=source[i];}self.end+=source.Len() as int32;return true;
+    }
+    fn Stage(length:int32,nextPhase:int32,nextRemaining:int32)->int32{
+        self.pending=length;self.sent=0;self.nextPhase=nextPhase;self.nextRemaining=nextRemaining;return 1;
+    }
+    // 1 = validated segment ready; 0 = need additional bytes; 2 = terminal
+    // segment fully forwarded; -2 = invalid. Pending bytes are never overwritten.
+    pub fn Prepare()->int32{
+        if(self.pending>0){return 1;}if(self.phase==DonePhase){return 2;}
+        const available=self.end-self.start;
+        if(self.phase==DataPhase){
+            if(available<=0){return 0;}const count=Math.Imin(self.remaining,Math.Imin(available,Window)) as int32;
+            if(count<=0){return -2;}self.decodedRead+=count;
+            const left=self.remaining-count;if(left==0){return self.Stage(count,DelimiterPhase,0);}return self.Stage(count,DataPhase,left);
+        }
+        if(self.phase==DelimiterPhase){
+            if(available==0){return 0;}if(self.data[self.start]!=13){return -2;}
+            if(available<2){return 0;}if(self.data[self.start+1]!=10){return -2;}
+            return self.Stage(2,SizePhase,0);
+        }
+        var value:int64=0;var digits:int32=0;var cursor=self.start;
+        while(cursor<self.end){
+            const ch=self.data[cursor];
+            if(ch==13){
+                if(digits==0){return -2;}if(cursor+1>=self.end){return 0;}if(self.data[cursor+1]!=10){return -2;}
+                if(value==0){
+                    // Validate the empty trailer section before sending a zero
+                    // terminal; a real trailer field is explicitly unsupported.
+                    if(cursor+2>=self.end){return 0;}if(self.data[cursor+2]!=13){return -2;}
+                    if(cursor+3>=self.end){return 0;}if(self.data[cursor+3]!=10){return -2;}
+                    const terminal=cursor+4;
+                    if(self.end-terminal>ReadAhead||(!self.allowSurplus&&self.end!=terminal)){return -2;}
+                    return self.Stage(terminal-self.start,DonePhase,0);
+                }
+                if(self.chunkCount>=MaximumChunks||value>MaximumDecoded-self.decodedTotal){return -2;}
+                self.chunkCount+=1;self.decodedTotal+=value;return self.Stage(cursor+2-self.start,DataPhase,value as int32);
+            }
+            const digit=Hex(ch);if(digit<0||digits>=16||value>MaximumDecoded/16){return -2;}
+            value=value*16+digit;if(value>MaximumDecoded){return -2;}digits+=1;cursor+=1;
+        }
+        return 0;
+    }
+    pub fn Advance(count:int32)->int32{
+        if(count<=0||self.pending<=0||count>self.pending-self.sent){return -2;}
+        self.sent+=count;if(self.sent<self.pending){return 0;}
+        self.start+=self.pending;self.pending=0;self.sent=0;self.phase=self.nextPhase;self.remaining=self.nextRemaining;
+        if(self.phase==DonePhase){return 2;}return 1;
+    }
+    pub fn ReadStep(conn:int64)->int32{
+        const prepared=self.Prepare();if(prepared!=0){return prepared;}
+        self.Compact();var allowed=ReadAhead-self.end;
+        if(self.phase==DataPhase){allowed=Math.Imin(Window,self.remaining) as int32;}
+        if(allowed<=0){return -2;}
+        const n=Net.TryTcpRecvInto(conn,self.data,self.end,allowed);
+        if(n==-1){return -1;}if(n<=0){return -2;}
+        self.end+=n;return self.Prepare();
+    }
+    pub fn WriteStep(conn:int64)->int32{
+        if(self.pending<=0){return -2;}
+        const n=Net.TryTcpSendWindow(conn,self.data,self.start+self.sent,self.pending-self.sent);
+        if(n==-1){return -1;}if(n<=0){return -2;}return self.Advance(n);
+    }
+    pub fn Surplus()->int32{if(self.phase!=DonePhase||self.pending>0){return -1;}return self.end-self.start;}
+}
+fn Hex(ch:int32)->int32{
+    if(ch>=48&&ch<=57){return ch-48;}if(ch>=65&&ch<=70){return ch-55;}if(ch>=97&&ch<=102){return ch-87;}return -1;
+}
+pub fn New()->Relay{return new Relay{data:Bytes.New(Window),start:0,end:0,phase:SizePhase,remaining:0,chunkCount:0,decodedTotal:0,decodedRead:0,allowSurplus:false,pending:0,sent:0,nextPhase:0,nextRemaining:0};}
