@@ -9,7 +9,7 @@
 | `Frame.Encode(request, upstream, forwardedProto)` | Rewrite origin Host, strip hop and spoofable request identity headers, and retain end-to-end multiplicity. | 重写上游 Host，移除逐跳及不可信请求身份首部，保留端到端重复首部。 |
 | `Frame.StartRead(request, headResponse)` / `ReadStep(conn)` | Reset input state; take at most one bounded nonblocking read. Request surplus is carried by the slot, never mixed with origin response. | 重置输入状态，每步执行至多一次有界非阻塞读取；请求多余字节由连接槽独立保留。 |
 | `Frame.ResumeRequest(carry, count)` | Restore the exact bounded read-ahead bytes after the previous exchange. | 恢复上一请求之后的准确有界前读字节。 |
-| `Frame.StartWrite(request, upstream, forwardedProto)` / `StartWriteMode(..., persistent)` / `WriteStep(conn)` | Encode then forward header/body windows with bounded nonblocking progress; persistent client response overrides origin hop-by-hop close. | 编码并有界非阻塞发送首部和原始字节区间；持久下游响应按连接槽策略设置连接首部。 |
+| `Frame.StartWrite(request, upstream, forwardedProto)` / `StartWriteMode(..., persistent)` / `WriteStep(conn)` | Encode then forward header/body windows with bounded nonblocking progress; persistent mode controls separately selected client response or origin request connection semantics; never forward raw incoming Connection header. | 编码并有界非阻塞发送首部和原始字节区间；持久下游响应按连接槽策略设置连接首部。 |
 | `Frame.ReadChunk(conn, remaining)` / `StartChunk(count)` | Receive a bounded exact-length fragment only after the prior fragment has been written; stream the original bytes without body-sized allocation. | 前一片段完整写入后，读取有界固定长度片段，原始字节流式转发，无整包分配。 |
 | `Frame.StartReply(response)` | Queue the precomputed error response for nonblocking progress. | 将预计算错误响应加入非阻塞发送状态。 |
 

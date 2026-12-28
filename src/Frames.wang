@@ -116,7 +116,7 @@ pub class Frame {
             if(!self.Append(self.hostPrefix,0,self.hostPrefix.Len() as int32)||!self.Append(upstream,0,upstream.Len() as int32)||!self.Append(self.forwardedHost,0,self.forwardedHost.Len() as int32)||!self.Append(self.data,host.valueStart,host.valueEnd)||!self.Append(forwardedProto,0,forwardedProto.Len() as int32)){return false;}
         }
         for i in 0..self.count{const h=self.headers.Get(i);if(!h.skip&&!self.Append(self.data,h.start,h.end+2)){return false;}}
-        if(!request&&persistent){return self.Append(self.persistentHeaders,0,self.persistentHeaders.Len() as int32);}
+        if(persistent){return self.Append(self.persistentHeaders,0,self.persistentHeaders.Len() as int32);}
         return self.Append(self.finalHeaders,0,self.finalHeaders.Len() as int32);
     }
 
