@@ -50,3 +50,27 @@ This is a minimal Go reference, not a full-featured comparator. Rust proxysss is
 ### Count-bounded memory diagnosis
 
 Append `--rss-diagnose` after the gateway path to run only the Wang child with cumulative 100, 1000 and 5000 sequential requests instead of throughput phases. It measures RSS before requests, then RSS after a 0.5 s idle period after each stage, plus RSS sampled every 100 requests, cgroup v2 memory.current and memory.events (when available). It stops at the first incorrect response, 20 s diagnosis deadline, 250 MiB child RSS, or 300 MiB container-memory sample; it does not intentionally force OOM. The child cleanup line records pre-kill RSS and actual process wait status; SIGKILL while RSS is still present can be the harness's own cleanup, not evidence of OOM. Never increase the cap just to let a leaking candidate finish.
+
+## Fixed-frame static serial candidate, Dec 28
+
+Exact local gateway commit `ed377b43a93cbac2d47292a42b306d70189bde15`, const-capable compiler SHA256 `8b4999b26fc74c5ecb00d80c02502bb54e43715108a12dc5bc1ddeb4e265dc4a`, static x64 ELF SHA256 `978cdde03984ca72edc8864d60e34b854272f5d403ef61164ea589095f14febb`. The fixed-frame gateway uses recoverable Wang TCP intrinsics instead of dynamic FFI and reuses frame buffers. Kiri used the same cached Ubuntu24 image and 2 CPU/384 MiB limits.
+
+Count-bounded diagnosis: all 5,000 sequential requests passed exact status and body. Child RSS was **5,672 KiB** at startup and at cumulative 100, 1,000 and 5,000 requests (including sampled peak). Container memory.current increased from 64,053,248 to 70,688,768 bytes. cgroup low/high/max/oom/oom_kill/oom_group_kill counters remained zero. Own cleanup explicitly killed the child after the check, with 5,672 KiB RSS still present.
+
+The following single short sweep passed every request, with no errors in any phase and no cgroup memory events:
+
+| Candidate | C | Success count | Success req/s | Errors | P50 ms | P95 ms | P99 ms | Sampled RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 1 | 43033 | 21516 | 0 | .042 | .061 | .103 | n/a |
+| Direct | 8 | 80511 | 40246 | 0 | .172 | .399 | .598 | n/a |
+| Direct | 32 | 85914 | 42931 | 0 | .688 | 1.332 | 1.610 | n/a |
+| Go reference | 1 | 12377 | 6188 | 0 | .147 | .215 | .455 | 54212 |
+| Go reference | 8 | 27406 | 13695 | 0 | .490 | 1.123 | 1.964 | 54364 |
+| Go reference | 32 | 27178 | 13581 | 0 | 2.181 | 4.253 | 6.889 | 56440 |
+| Wang static serial | 1 | 14944 | 7472 | 0 | .131 | .159 | .205 | 5672 |
+| Wang static serial | 8 | 22253 | 11123 | 0 | .688 | .929 | 1.229 | 5672 |
+| Wang static serial | 32 | 22034 | 11003 | 0 | 2.780 | 3.455 | 7.004 | 5672 |
+
+This serial candidate was 20.7% above the minimal Go reference at C1, but 18.8% and 19.0% below it at C8 and C32 by measured throughput. Child RSS was about 90% lower under this synthetic test. These short, fixed-size, connection-close, emulated-x64 measurements do not show sustained production performance, real-server performance, physical x64 performance, or equivalence to full Go or Rust gateway features. Further concurrent implementation is warranted.
+
+中文：原生静态版 5,000 次顺序小请求全部成功，进程 RSS 始终约 5.54 MiB，未观察到增长或 OOM 事件。短时同条件下 Wang 单并发吞吐比 Go 参考高约 20.7%，8/32 并发则低约 19%。不是全功能、长期压力或者真实物理 x64 生产验收，也不能说明优于 Rust proxysss。
