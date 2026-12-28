@@ -170,3 +170,32 @@ The same bounded cached Kiri environment and feature binary now supports `-async
 - Main fixture RSS 15,920 → 15,940 KiB, saturated fixture RSS 15,940 KiB. All cgroup memory-event counters remained zero. Both child gateways intentionally killed/reaped after checks; no uncontrolled external endpoint or large listener queue was used.
 
 中文：真实回环连接拒绝、RST 与连接 pending 超时均通过。独立小队列饱和后，四个并发失败请求总耗时 106.685ms，而不是串行约 400ms；释放后 FD 11→11。提前断开的客户端只证明截止时间内资源回收，不代表瞬时取消。本轮不重复全量性能回归。
+
+## Bounded Content-Length streaming: targeted Kiri gate
+
+Exact gateway source `c72959ee53411c92622271f519dbc7dcaac65055`, Wang runtime `571cfdb1cae73e757cec8c8e3631542111f64a0e`, compiler SHA256 `c5a27a7f525ce1d827765b3899d47cb7108d0a97b27e43f65a840a3fa56563d2`, static Linux x64 ELF SHA256 `4942a61f860d68a1ae5ad3f2545eaf1c7c6bf190114b0fcf4d51c73209bf1d0d`.
+
+Using the same compiled feature binary and capped cached Linux x64 Kiri container, run `-stream-request -stream-response -stream-errors` before the gateway path. This uses a deterministic 300 KiB binary pattern in memory (above the 256 KiB small-message buffer threshold) and no large files:
+
+- Exact 307,200-byte upload: origin received 4,096-byte prefix before client completed upload; independent peer completed in .298 ms, then the remaining body and pipelined GET tail were checked byte-for-byte and in order.
+- Exact 307,200-byte download: client received 4,096-byte prefix before allowing origin to complete response; independent peer completed in .343 ms. Deliberately paused downstream-reader check allowed another peer, then exact remaining data and same-socket GET tail succeeded. This validates early transfer and slow-reader isolation, not a measured kernel high-watermark or arbitrary-size memory bound.
+- Late truncated large response was 200 with declared 307,200 bytes and exactly 4,096 bytes received, followed by truncation/close (no extra HTTP status bytes). Small truncated response returned 502 before response body. An oversized declared body of 67,108,865 bytes was sent **as header only**, returned 400 and never reached origin. No large allocation or transfer was attempted.
+- 12 synthetic origin connections total; RSS 15,928 → 15,960 KiB at start/end, FD 11 → 11 after idle, all cgroup memory-event counters zero. Final recovery succeeded and child process explicitly cleaned.
+
+Existing 1 KiB GET, fixed-close regression (not streaming or keepalive throughput), same CPU/memory limits and explicit 32 slots:
+
+| Candidate | C | Success count | Success req/s | Errors | P50 ms | P95 ms | P99 ms | Sampled RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 1 | 43477 | 21738 | 0 | .041 | .062 | .106 | n/a |
+| Direct | 8 | 82503 | 41237 | 0 | .169 | .394 | .572 | n/a |
+| Direct | 32 | 85255 | 42611 | 0 | .688 | 1.333 | 1.706 | n/a |
+| Go reference | 1 | 12586 | 6292 | 0 | .144 | .215 | .425 | 54292 |
+| Go reference | 8 | 24393 | 12192 | 0 | .545 | 1.387 | 2.517 | 56448 |
+| Go reference | 32 | 25268 | 12627 | 0 | 2.358 | 4.572 | 6.414 | 57024 |
+| Wang stream candidate, close requests | 1 | 13421 | 6710 | 0 | .142 | .181 | .287 | 15960 |
+| Wang stream candidate, close requests | 8 | 30757 | 15373 | 0 | .463 | .858 | 1.158 | 15960 |
+| Wang stream candidate, close requests | 32 | 33249 | 16613 | 0 | 1.808 | 2.885 | 3.956 | 15964 |
+
+The candidate was +6.6%, +26.1%, +31.6% in successful throughput versus same-run Go, lower P95/P99 throughout, zero errors and no cgroup memory-event increases. Compared with the prior keepalive-stage close receipt (separate short run), C1 was approximately 7% lower and C8/C32 similar. This is a short emulated-x64 regression measurement, not proof of streaming throughput or sustained performance.
+
+中文：双向各 300 KiB 二进制流式转发通过，4 KiB 前缀先到达后才允许发送剩余内容；独立连接响应约 0.3ms。截断、仅大声明拒绝、流水线/长连接尾部及资源回收通过。未真实分配或发送 64MiB 数据，不宣称已验证任意大文件或内核缓冲高水位。

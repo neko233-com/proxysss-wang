@@ -22,7 +22,16 @@ import (
 
 const timeout = 4 * time.Second
 
-var sample = bytes.Repeat([]byte("0123456789abcdef"), 4096) // 64 KiB; no large files.
+const streamPrefix = 4096
+
+var sample = func() []byte {
+	pattern := make([]byte, 256)
+	for i := range pattern {
+		pattern[i] = byte(i)
+	}
+	return bytes.Repeat(pattern, 1200) // 300 KiB binary in memory, above fixed-buffer threshold.
+}()
+
 type fixture struct {
 	mu              sync.Mutex
 	paths           map[string]string
@@ -58,9 +67,20 @@ func (f *fixture) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		_, _ = w.Write(body)
+	case "/stream-truncated":
+		w.Header().Set("Content-Length", strconv.Itoa(len(sample)))
+		w.Header().Set("Connection", "close")
+		_, _ = w.Write(sample[:streamPrefix])
+		if flush, ok := w.(http.Flusher); ok {
+			flush.Flush()
+		}
+	case "/stream-small-short":
+		w.Header().Set("Content-Length", "32")
+		w.Header().Set("Connection", "close")
+		_, _ = w.Write([]byte{42})
 	case "/stream-response":
 		w.Header().Set("Content-Length", strconv.Itoa(len(sample)))
-		_, _ = w.Write(sample[:1024])
+		_, _ = w.Write(sample[:streamPrefix])
 		if flush, ok := w.(http.Flusher); ok {
 			flush.Flush()
 		}
@@ -71,16 +91,16 @@ func (f *fixture) handler(w http.ResponseWriter, r *http.Request) {
 		case <-time.After(timeout):
 			return
 		}
-		_, _ = w.Write(sample[1024:])
+		_, _ = w.Write(sample[streamPrefix:])
 	case "/stream-request":
 		buf := make([]byte, len(sample))
-		_, e := io.ReadFull(r.Body, buf[:1024])
-		f.requestSeen <- e == nil && bytes.Equal(buf[:1024], sample[:1024])
+		_, e := io.ReadFull(r.Body, buf[:streamPrefix])
+		f.requestSeen <- e == nil && bytes.Equal(buf[:streamPrefix], sample[:streamPrefix])
 		if e != nil {
 			http.Error(w, "bad request stream", 400)
 			return
 		}
-		_, e = io.ReadFull(r.Body, buf[1024:])
+		_, e = io.ReadFull(r.Body, buf[streamPrefix:])
 		if e != nil || !bytes.Equal(buf, sample) {
 			http.Error(w, "body mismatch", 400)
 			return
@@ -306,7 +326,7 @@ func streamedResponse(addr string, f *fixture) error {
 			close(f.responseRelease)
 		}
 	}()
-	_, e = io.WriteString(c, get("/stream-response", true))
+	_, e = io.WriteString(c, get("/stream-response", false))
 	if e != nil {
 		return e
 	}
@@ -317,9 +337,9 @@ func streamedResponse(addr string, f *fixture) error {
 		return fmt.Errorf("no response prefix before origin release: %w", e)
 	}
 	defer r.Body.Close()
-	prefix := make([]byte, 1024)
+	prefix := make([]byte, streamPrefix)
 	_, e = io.ReadFull(r.Body, prefix)
-	if e != nil || !bytes.Equal(prefix, sample[:1024]) || r.StatusCode != 200 {
+	if e != nil || !bytes.Equal(prefix, sample[:streamPrefix]) || r.StatusCode != 200 || r.ContentLength != int64(len(sample)) || r.Close {
 		return fmt.Errorf("stream response prefix mismatch: %v", e)
 	}
 	start := time.Now()
@@ -331,11 +351,24 @@ func streamedResponse(addr string, f *fixture) error {
 	_ = c.SetReadDeadline(time.Now().Add(timeout))
 	// Pause modestly while origin can write remaining data: client backpressure is bounded synthetic, not proof of high-watermark behavior.
 	time.Sleep(30 * time.Millisecond)
-	tail, e := io.ReadAll(io.LimitReader(r.Body, int64(len(sample)-1024+1)))
-	if e != nil || !bytes.Equal(tail, sample[1024:]) {
+	if e = fast(addr, "/peer-during-slow-reader"); e != nil {
+		return e
+	}
+	tail, e := io.ReadAll(io.LimitReader(r.Body, int64(len(sample)-streamPrefix+1)))
+	if e != nil || !bytes.Equal(tail, sample[streamPrefix:]) {
 		return fmt.Errorf("stream response suffix size=%d err=%v", len(tail), e)
 	}
-	fmt.Printf("stream_response exact_bytes=%d prefix_before_origin_complete=true independent_peer_ms=%.3f\n", len(sample), float64(peer)/float64(time.Millisecond))
+	if _, e = io.WriteString(c, get("/after-stream-download", true)); e != nil {
+		return e
+	}
+	closed, e := response(reader, "GET", []byte("payload:/after-stream-download"))
+	if e != nil {
+		return e
+	}
+	if !closed {
+		return errors.New("download keepalive tail not closed")
+	}
+	fmt.Printf("stream_response exact_bytes=%d prefix_before_origin_complete=true independent_peer_ms=%.3f slow_reader_peer=true keepalive_tail=true\n", len(sample), float64(peer)/float64(time.Millisecond))
 	return nil
 }
 func streamedRequest(addr string, f *fixture) error {
@@ -344,12 +377,12 @@ func streamedRequest(addr string, f *fixture) error {
 		return e
 	}
 	defer c.Close()
-	header := "POST /stream-request HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + strconv.Itoa(len(sample)) + "\r\nConnection: close\r\n\r\n"
+	header := "POST /stream-request HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + strconv.Itoa(len(sample)) + "\r\n\r\n"
 	_, e = io.WriteString(c, header)
 	if e != nil {
 		return e
 	}
-	_, e = c.Write(sample[:1024])
+	_, e = c.Write(sample[:streamPrefix])
 	if e != nil {
 		return e
 	}
@@ -366,15 +399,75 @@ func streamedRequest(addr string, f *fixture) error {
 		return e
 	}
 	peer := time.Since(start)
-	_, e = c.Write(sample[1024:])
+	tail := append(append([]byte(nil), sample[streamPrefix:]...), []byte(get("/after-stream-upload", true))...)
+	if _, e = c.Write(tail); e != nil {
+		return e
+	}
+	closed, e := response(reader, "POST", []byte("uploaded"))
 	if e != nil {
 		return e
 	}
-	_, e = response(reader, "POST", []byte("uploaded"))
+	if closed {
+		return errors.New("upload response closed unexpectedly")
+	}
+	closed, e = response(reader, "GET", []byte("payload:/after-stream-upload"))
 	if e != nil {
 		return e
 	}
-	fmt.Printf("stream_request exact_bytes=%d prefix_before_client_complete=true independent_peer_ms=%.3f\n", len(sample), float64(peer)/float64(time.Millisecond))
+	if !closed {
+		return errors.New("upload pipeline tail not closed")
+	}
+	fmt.Printf("stream_request exact_bytes=%d prefix_before_client_complete=true independent_peer_ms=%.3f pipeline_tail=true\n", len(sample), float64(peer)/float64(time.Millisecond))
+	return nil
+}
+func streamFailures(addr string, f *fixture) error {
+	c, reader, e := dial(addr)
+	if e != nil {
+		return e
+	}
+	if _, e = io.WriteString(c, get("/stream-truncated", false)); e != nil {
+		_ = c.Close()
+		return e
+	}
+	r, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
+	if e != nil {
+		_ = c.Close()
+		return e
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(r.Body, int64(streamPrefix+1)))
+	_ = r.Body.Close()
+	_ = c.Close()
+	if r.StatusCode != 200 || r.ContentLength != int64(len(sample)) || !bytes.Equal(raw, sample[:streamPrefix]) || readErr == nil {
+		return fmt.Errorf("late truncated stream wrong status=%d declared=%d received=%d error=%v", r.StatusCode, r.ContentLength, len(raw), readErr)
+	}
+	if e = errorStatus(addr, "/stream-small-short", 502); e != nil {
+		return e
+	}
+	oversized, rd, e := dial(addr)
+	if e != nil {
+		return e
+	}
+	// Only an oversized declaration; no allocation or body transfer at this size.
+	_, e = io.WriteString(oversized, "POST /oversized-stream HTTP/1.1\r\nHost: localhost\r\nContent-Length: 67108865\r\n\r\n")
+	if e != nil {
+		_ = oversized.Close()
+		return e
+	}
+	bad, e := http.ReadResponse(rd, &http.Request{Method: "POST"})
+	if e != nil {
+		_ = oversized.Close()
+		return e
+	}
+	_, e = io.ReadAll(io.LimitReader(bad.Body, 1024))
+	_ = bad.Body.Close()
+	_ = oversized.Close()
+	if e != nil || bad.StatusCode != 400 || !bad.Close || f.remote("/oversized-stream") != "" {
+		return fmt.Errorf("oversized declaration not rejected before origin: %d close=%t err=%v", bad.StatusCode, bad.Close, e)
+	}
+	if e = fast(addr, "/after-stream-errors"); e != nil {
+		return e
+	}
+	fmt.Printf("stream_failures late_truncated_200_prefix=%d no_second_status=true small_truncated_502=true oversized_67108865_declaration_only_400=true recovered=true\n", len(raw))
 	return nil
 }
 func errorStatus(addr, path string, status int) error {
@@ -545,17 +638,18 @@ func rss(pid int) string {
 	return "unavailable"
 }
 func run() error {
-	var reuse, piped, cap64, slowReuse, streamRes, streamReq, originReuse, asyncFailures bool
+	var reuse, piped, cap64, slowReuse, streamRes, streamReq, originReuse, asyncFailures, streamErrors bool
 	flag.BoolVar(&reuse, "keepalive", false, "verify three sequential responses on one client socket")
 	flag.BoolVar(&piped, "pipeline", false, "verify mixed GET/binary POST/HEAD/GET FIFO and partial surplus")
 	flag.BoolVar(&cap64, "cap64", false, "verify exact 64 request lifetime cap")
 	flag.BoolVar(&slowReuse, "slow-keepalive", false, "verify partial next message cannot block other peers")
 	flag.BoolVar(&streamRes, "stream-response", false, "verify early origin response prefix")
 	flag.BoolVar(&streamReq, "stream-request", false, "verify early client request prefix")
+	flag.BoolVar(&streamErrors, "stream-errors", false, "verify late truncation and header-only oversized rejection")
 	flag.BoolVar(&originReuse, "origin-reuse", false, "require exact same upstream connection on sequential reuse")
 	flag.BoolVar(&asyncFailures, "async-failures", false, "verify reset/refused and saturated pending origin deadlines")
 	flag.Parse()
-	if flag.NArg() != 1 || !(reuse || piped || cap64 || slowReuse || streamRes || streamReq || asyncFailures) {
+	if flag.NArg() != 1 || !(reuse || piped || cap64 || slowReuse || streamRes || streamReq || asyncFailures || streamErrors) {
 		return errors.New("usage: FeatureGate [features] gateway-binary")
 	}
 	if originReuse && !reuse {
@@ -615,7 +709,9 @@ func run() error {
 	if e != nil || host != "127.0.0.1" || port == "0" {
 		return errors.New("gateway did not bind bounded loopback")
 	}
-	fmt.Printf("feature_gate_start rss=%s cgroup_memory_events=%q\n", rss(cmd.Process.Pid), readFile("/sys/fs/cgroup/memory.events"))
+	time.Sleep(20 * time.Millisecond)
+	initialFD := fdCount(cmd.Process.Pid)
+	fmt.Printf("feature_gate_start rss=%s fd=%d cgroup_memory_events=%q\n", rss(cmd.Process.Pid), initialFD, readFile("/sys/fs/cgroup/memory.events"))
 	if e = fast(addr, "/warmup"); e != nil {
 		return e
 	}
@@ -649,6 +745,11 @@ func run() error {
 			return e
 		}
 	}
+	if streamErrors {
+		if e = streamFailures(addr, f); e != nil {
+			return e
+		}
+	}
 	if e = fast(addr, "/final"); e != nil {
 		return e
 	}
@@ -670,7 +771,12 @@ func run() error {
 			return e
 		}
 	}
-	fmt.Printf("feature_gate_pass origin_connections=%d rss=%s cgroup_memory_events=%q\n", f.accepted(), rss(cmd.Process.Pid), readFile("/sys/fs/cgroup/memory.events"))
+	time.Sleep(100 * time.Millisecond)
+	finalFD := fdCount(cmd.Process.Pid)
+	fmt.Printf("feature_gate_pass origin_connections=%d rss=%s fd_before=%d fd_after=%d cgroup_memory_events=%q\n", f.accepted(), rss(cmd.Process.Pid), initialFD, finalFD, readFile("/sys/fs/cgroup/memory.events"))
+	if (streamRes || streamReq || streamErrors) && (initialFD < 0 || finalFD > initialFD) {
+		return errors.New("stream test FD count did not return to idle baseline")
+	}
 	return nil
 }
 func main() {
