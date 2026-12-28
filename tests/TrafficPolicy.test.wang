@@ -1,0 +1,159 @@
+import "../src/TrafficPolicy.wang" as traffic;
+
+@Test
+fn DisabledStillTracksAndChecksMonotonicTime() {
+    var policy=traffic.NewRoutePolicy(0,0,10);
+    Assert(policy.Valid() && policy.Disabled());
+    AssertEq(policy.RetryAfterMs(),-1);
+    for i in 0..100 { Assert(policy.Admit(10)); }
+    Assert(policy.Admit(11));
+    Assert(!policy.Admit(10));
+    AssertEq(policy.LastDecision(),traffic.InvalidTime);
+    AssertEq(policy.RetryAfterMs(),-1);
+    Assert(!policy.Admit(-1));
+    Assert(policy.Admit(12));
+    AssertEq(policy.RequestCount(),104);
+    AssertEq(policy.AdmittedCount(),102);
+    AssertEq(policy.InvalidTimeCount(),2);
+    AssertEq(policy.RateLimitedCount(),0);
+    AssertEq(policy.RemainingMicroTokens(),0);
+    AssertEq(policy.RetryAfterMs(),0);
+}
+@Test
+fn RejectInvalidConfigWithoutBypass() {
+    var p=traffic.NewRoutePolicy(1,0,0);
+    Assert(!p.Valid() && !p.Disabled());
+    Assert(!p.Admit(0));
+    AssertEq(p.LastDecision(),traffic.InvalidPolicy);
+    AssertEq(p.InvalidPolicyCount(),1);
+    AssertEq(p.RequestCount(),1);
+    AssertEq(p.RetryAfterMs(),-1);
+    Assert(!traffic.NewRoutePolicy(0,1,0).Valid());
+    Assert(!traffic.NewRoutePolicy(-1,1,0).Valid());
+    Assert(!traffic.NewRoutePolicy(1,-1,0).Valid());
+    Assert(!traffic.NewRoutePolicy(0,0,-1).Valid());
+    Assert(!traffic.NewRoutePolicy(1000000001,1,0).Valid());
+    Assert(!traffic.NewRoutePolicy(1,1000001,0).Valid());
+    Assert(!traffic.NewRoutePolicy(9223372036854775807,9223372036854775807,0).Valid());
+}
+@Test
+fn BurstFractionalAccrualAndExactRetryCeiling() {
+    var p=traffic.NewRoutePolicy(1500,2,0);
+    Assert(p.Valid() && !p.Disabled());
+    AssertEq(p.RemainingMicroTokens(),2000000);
+    Assert(p.Admit(0));
+    Assert(p.Admit(0));
+    Assert(!p.Admit(0));
+    AssertEq(p.LastDecision(),traffic.RateLimited);
+    AssertEq(p.RetryAfterMs(),667);
+    AssertEq(p.RetryAfterSeconds(),1);
+    Assert(!p.Admit(666));
+    AssertEq(p.RemainingMicroTokens(),999000);
+    AssertEq(p.RetryAfterMs(),1);
+    Assert(p.Admit(667));
+    AssertEq(p.RemainingMicroTokens(),500);
+    Assert(!p.Admit(667));
+    AssertEq(p.RetryAfterMs(),667);
+    AssertEq(p.RequestCount(),6);
+    AssertEq(p.AdmittedCount(),3);
+    AssertEq(p.RateLimitedCount(),3);
+}
+@Test
+fn VerySlowRateAndDisabledAreDifferent() {
+    var p=traffic.NewRoutePolicy(1,1,0);
+    Assert(p.Admit(0));
+    Assert(!p.Admit(0));
+    AssertEq(p.RetryAfterMs(),1000000);
+    AssertEq(p.RetryAfterSeconds(),1000);
+    Assert(!p.Admit(999999));
+    AssertEq(p.RetryAfterMs(),1);
+    Assert(p.Admit(1000000));
+    AssertEq(p.RemainingMicroTokens(),0);
+}
+@Test
+fn HugeElapsedRefillsOnlyBurstWithoutOverflow() {
+    const maximum:int64=9223372036854775807;
+    var p=traffic.NewRoutePolicy(1000000000,1000000,0);
+    Assert(p.Valid());
+    Assert(p.Admit(0));
+    Assert(p.Admit(0));
+    AssertEq(p.RemainingMicroTokens(),999998000000);
+    Assert(p.Admit(maximum));
+    AssertEq(p.RemainingMicroTokens(),999999000000);
+    Assert(!p.Admit(maximum-1));
+    AssertEq(p.LastDecision(),traffic.InvalidTime);
+    AssertEq(p.RemainingMicroTokens(),999999000000);
+    Assert(p.Admit(maximum));
+    AssertEq(p.RemainingMicroTokens(),999998000000);
+}
+@Test
+fn ClockRegressionDoesNotMintOrLoseCredit() {
+    var p=traffic.NewRoutePolicy(1000,1,10);
+    Assert(p.Admit(10));
+    Assert(!p.Admit(500));
+    AssertEq(p.RemainingMicroTokens(),490000);
+    AssertEq(p.RetryAfterMs(),510);
+    Assert(!p.Admit(400));
+    AssertEq(p.RemainingMicroTokens(),490000);
+    AssertEq(p.LastDecision(),traffic.InvalidTime);
+    AssertEq(p.RetryAfterMs(),-1);
+    Assert(p.Admit(1010));
+    AssertEq(p.RemainingMicroTokens(),0);
+    AssertEq(p.InvalidTimeCount(),1);
+}
+@Test
+fn RequestResponseCountersAndSaturation() {
+    const maximum:int64=9223372036854775807;
+    var p=traffic.NewRoutePolicy(1000,1,0);
+    Assert(p.Admit(0));
+    Assert(!p.Admit(0));
+    p.Reject();
+    AssertEq(p.RequestCount(),3);
+    AssertEq(p.AdmittedCount(),1);
+    AssertEq(p.RateLimitedCount(),1);
+    AssertEq(p.RejectedCount(),1);
+    Assert(p.RecordRequestBytes(maximum));
+    Assert(p.RecordRequestBytes(1));
+    Assert(!p.RecordRequestBytes(-1));
+    AssertEq(p.RequestByteCount(),maximum);
+    Assert(p.Complete(200,maximum));
+    Assert(p.Complete(301,3));
+    Assert(p.Complete(429,10));
+    Assert(p.Complete(503,0));
+    Assert(!p.Complete(199,1));
+    Assert(!p.Complete(600,1));
+    Assert(!p.Complete(200,-1));
+    AssertEq(p.ResponseCount(),4);
+    AssertEq(p.ResponseByteCount(),maximum);
+    AssertEq(p.Response2xxCount(),1);
+    AssertEq(p.Response3xxCount(),1);
+    AssertEq(p.Response4xxCount(),1);
+    AssertEq(p.Response5xxCount(),1);
+    AssertEq(p.InvalidMetricCount(),4);
+}
+@Test
+fn FailureCounterDoesNotClaimACompletedResponse() {
+    var p=traffic.NewRoutePolicy(0,0,0);
+    Assert(p.Admit(0));
+    p.RecordFailure();
+    Assert(p.Admit(5));
+    Assert(p.Complete(200,0));
+    AssertEq(p.RequestCount(),2);
+    AssertEq(p.AdmittedCount(),2);
+    AssertEq(p.FailureCount(),1);
+    AssertEq(p.ResponseCount(),1);
+    AssertEq(p.Response2xxCount(),1);
+    AssertEq(p.ResponseByteCount(),0);
+}
+@Test
+fn IndependentFixedRoutesDoNotShareCapacity() {
+    var a=traffic.NewRoutePolicy(1000,1,0);
+    var b=traffic.NewRoutePolicy(1000,1,0);
+    Assert(a.Admit(0));
+    Assert(!a.Admit(0));
+    Assert(b.Admit(0));
+    AssertEq(a.RateLimitedCount(),1);
+    AssertEq(b.RateLimitedCount(),0);
+    Assert(a.Complete(200,4));
+    AssertEq(b.ResponseCount(),0);
+}
