@@ -1,0 +1,97 @@
+"""Only synthetic loopback HTTP traffic. Own and clean subprocess on all paths."""
+import argparse
+import http.server
+import socket
+import subprocess
+import threading
+from pathlib import Path
+
+received = []
+payload = bytes([0, 255, 128, 13, 10, 42])
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *args): pass
+    def respond(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        received.append((self.command, self.path, dict(self.headers), body))
+        if self.path.endswith('/bad'):
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n')
+            self.close_connection = True
+            return
+        if self.path.endswith('/short'):
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1')
+            self.close_connection = True
+            return
+        if self.path.endswith('/empty'):
+            self.send_response(204)
+            self.end_headers()
+            self.close_connection = True
+            return
+        self.send_response(201 if self.command == 'POST' else 200)
+        self.send_header('Content-Length', str(len(payload)))
+        self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Set-Cookie', 'a=1')
+        self.send_header('Set-Cookie', 'b=2')
+        self.send_header('Connection', 'close, internal')
+        self.send_header('Internal', 'do-not-forward')
+        self.end_headers()
+        if self.command != 'HEAD': self.wfile.write(payload[:2]); self.wfile.flush(); self.wfile.write(payload[2:])
+        self.close_connection = True
+    do_GET = do_POST = do_HEAD = respond
+
+def call(port, request, suffix=b''):
+    with socket.create_connection(('127.0.0.1', port), timeout=4) as conn:
+        conn.settimeout(5)
+        conn.sendall(request)
+        if suffix: conn.sendall(suffix)
+        chunks = []
+        while True:
+            try: chunk = conn.recv(65536)
+            except ConnectionResetError: break
+            if not chunk: break
+            chunks.append(chunk)
+    header, body = b''.join(chunks).split(b'\r\n\r\n', 1)
+    return int(header.split(b' ')[1]), header.lower(), body
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('binary', type=Path)
+    args = parser.parse_args()
+    origin = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
+    thread = threading.Thread(target=origin.serve_forever, daemon=True)
+    thread.start()
+    child = subprocess.Popen([str(args.binary.resolve()), '--listen', '127.0.0.1:0', '--upstream', f'127.0.0.1:{origin.server_port}', '--host', 'localhost', '--path', '/api'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        import select
+        assert select.select([child.stdout], [], [], 5)[0], 'readiness timeout'
+        ready = child.stdout.readline().strip()
+        assert ready.startswith('ready 127.0.0.1:'), ready
+        port = int(ready.rsplit(':', 1)[1])
+        status, headers, body = call(port, b'POST /api?x=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\nConnection: close, ghost\r\nGhost: spoof\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\n\r\n', payload)
+        assert status == 201 and body == payload, (status, body)
+        assert headers.count(b'set-cookie:') == 2 and b'internal:' not in headers
+        method, path, upstream, uploaded = received[-1]
+        upstream = {key.lower(): value for key, value in upstream.items()}
+        assert method == 'POST' and path == '/api?x=1' and uploaded == payload
+        assert upstream['host'] == f'127.0.0.1:{origin.server_port}' and upstream['x-forwarded-host'] == 'localhost'
+        assert 'ghost' not in upstream and 'x-forwarded-for' not in upstream and 'forwarded' not in upstream
+        status, header, body = call(port, b'HEAD /api HTTP/1.1\r\nHost: localhost\r\n\r\n')
+        assert status == 200 and b'content-length: 6' in header and body == b''
+        assert call(port, b'GET /api/empty HTTP/1.1\r\nHost: localhost\r\n\r\n')[0:1] == (204,)
+        before = len(received)
+        for request, expected in [(b'GET /api HTTP/1.1\r\nHost: wrong\r\n\r\n',404),(b'GET /apix HTTP/1.1\r\nHost: localhost\r\n\r\n',404),(b'GET http://other/ HTTP/1.1\r\nHost: localhost\r\n\r\n',400),(b'POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n',400),(b'POST /api HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n',400),(b'GET /api HTTP/1.1\r\nHost: localhost\r\nConnection: Host\r\n\r\n',400)]:
+            assert call(port, request)[0] == expected
+        assert len(received) == before
+        assert call(port, b'GET /api/bad HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
+        assert call(port, b'GET /api/short HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
+        origin.shutdown(); origin.server_close(); thread.join(3)
+        assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
+        print('native loopback smoke passed: binary POST/HEAD/204, duplicate Set-Cookie, hop and identity stripping, host/path, smuggling guards, truncated and unavailable origin')
+    finally:
+        child.terminate()
+        try: child.wait(3)
+        except subprocess.TimeoutExpired: child.kill(); child.wait(3)
+        origin.shutdown(); origin.server_close(); thread.join(3)
+
+if __name__ == '__main__': main()

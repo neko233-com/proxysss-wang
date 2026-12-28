@@ -1,0 +1,1 @@
+`blackengine/Tcp.wang` is copied unchanged from `neko233-com/server-game-any` commit `e09e30c7f18f3a606b0749344457702675698c4f`, originally shared from BlackEngine's Simple Cloud Server package. This native IPv4 TCP layer has explicit poll deadlines, recoverable errors and explicit socket closure. It is not a replacement HTTP implementation.

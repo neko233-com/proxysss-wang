@@ -1,0 +1,50 @@
+import os;
+import "Http.wang" as http;
+import "../vendor/blackengine/Tcp.wang" as tcp;
+@Version("1")
+
+fn Fail(message:string){Io.Println("proxysss-wang: "+message);os.exit(2);}
+fn Loopback(endpoint:string,listen:bool)->bool {
+    if(!endpoint.StartsWith("127.0.0.1:")){return false;}
+    const port=http.Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535);
+    return port>=0 && (listen || port>0);
+}
+fn HostValid(host:string)->bool {
+    if(host.Len()==0 || host.Len()>253){return false;}
+    const parts=host.Split(":");if(parts.Len()>2){return false;}
+    if(parts.Len()==2 && http.Decimal(parts.Get(1),65535)<1){return false;}
+    const labels=parts.Get(0).Split(".");for j in 0..labels.Len(){const label=labels.Get(j);if(label.Len()==0 || label.Len()>63 || label.StartsWith("-") || label.EndsWith("-")){return false;}const raw=label.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48 && c<=57)||(c>=97 && c<=122)||c==45)){return false;}}}
+    return true;
+}
+fn Matches(target:string,prefix:string)->bool {
+    const path=http.RoutePath(target);if(prefix=="/"){return true;}
+    return path==prefix || path.StartsWith(prefix+"/");
+}
+fn Serve(conn:tcp.Socket,upstream:string,host:string,prefix:string){
+    const req=http.Read(conn,true,false,os.monotonic_ms()+http.Timeout);
+    const head=req.method=="HEAD";
+    if(req.error!=""){http.Error(conn,400,"Bad Request",head);return;}
+    if(req.Get("host").ToLower()!=host || !Matches(req.target,prefix)){http.Error(conn,404,"Not Found",head);return;}
+    const origin=tcp.Connect(upstream,1000);
+    if(!tcp.Valid(origin)){http.Error(conn,502,"Bad Gateway",head);return;}
+    const deadline=os.monotonic_ms()+http.Timeout;
+    if(!http.Write(origin,req,true,upstream,deadline)){tcp.Close(origin);http.Error(conn,502,"Bad Gateway",head);return;}
+    const response=http.Read(origin,false,head,deadline);tcp.Close(origin);
+    if(response.error!=""){http.Error(conn,502,"Bad Gateway",head);return;}
+    http.Write(conn,response,false,"",os.monotonic_ms()+http.Timeout);
+}
+fn main(){
+    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var i:int32=0;
+    while(i<args.Len()){
+        const key=args.Get(i);if(key=="--version"){Io.Println("proxysss-wang 0.1.0");return;}
+        if(i+1>=args.Len()){Fail("missing flag value");return;}
+        i+=1;const value=args.Get(i);
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else{Fail("unknown option");return;}
+        i+=1;
+    }
+    if(!Loopback(listen,true)||!Loopback(upstream,false)||!HostValid(host)||!http.SafeTarget(prefix)||prefix.Contains("?")||(prefix!="/" && prefix.EndsWith("/"))||listen==upstream){Fail("require explicit loopback upstream, valid host and path");return;}
+    const listener=tcp.Listen(listen,250);if(!tcp.Valid(listener)){Fail(listener.error);return;}
+    const bound="127.0.0.1:"+ToString(tcp.LocalPort(listener));if(bound==upstream){tcp.Close(listener);Fail("self upstream");return;}
+    Sys.OsStdioWrite("stdout","ready "+bound+"\n");
+    while(true){const conn=tcp.Accept(listener);if(tcp.Valid(conn)){Serve(conn,upstream,host,prefix);tcp.Close(conn);}}
+}

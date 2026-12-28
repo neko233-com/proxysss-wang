@@ -1,0 +1,146 @@
+import os;
+import "../vendor/blackengine/Tcp.wang" as tcp;
+@Version("1")
+
+pub const MaximumHeader:int32=16384;
+pub const MaximumBody:int32=262144;
+pub const Timeout:int64=2500;
+
+pub class Header {
+    name:string;
+    value:string;
+}
+pub class Message {
+    method:string;
+    target:string;
+    status:int64;
+    reason:string;
+    headers:List<Header>;
+    nominated:Map<string,bool>;
+    length:int32;
+    framed:bool;
+    body:bytes;
+    error:string;
+    pub fn Get(name:string)->string {
+        for i in 0..self.headers.Len(){const h=self.headers.Get(i);if(h.name==name){return h.value;}}
+        return "";
+    }
+    pub fn Has(name:string)->bool {
+        for i in 0..self.headers.Len(){if(self.headers.Get(i).name==name){return true;}}
+        return false;
+    }
+}
+fn Empty(issue:string)->Message {
+    return new Message{method:"",target:"",status:0,reason:"",headers:List.New(),nominated:Map.New(),length:0,framed:false,body:Bytes.New(0),error:issue};
+}
+fn Token(text:string)->bool {
+    if(text.Len()<1 || text.Len()>128){return false;}
+    const b=text.AsBytes();
+    for i in 0..b.Len(){const c=b[i];if(!((c>=48 && c<=57)||(c>=65 && c<=90)||(c>=97 && c<=122)||"!#$%&'*+-.^_`|~".Contains(text.Substr(i as int32,1)))){return false;}}
+    return true;
+}
+pub fn Decimal(text:string,max:int64)->int64 {
+    if(text.Len()<1 || text.Len()>10){return -1;}
+    const b=text.AsBytes();var value:int64=0;
+    for i in 0..b.Len(){if(b[i]<48 || b[i]>57){return -1;}value=value*10+b[i]-48;if(value>max){return -1;}}
+    return value;
+}
+pub fn RoutePath(target:string)->string {
+    const idx=target.IndexOf("?");if(idx>=0){return target.Substr(0,idx as int32);}return target;
+}
+pub fn SafeTarget(target:string)->bool {
+    if(target.Len()<1 || target.Len()>4096 || !target.StartsWith("/") || target.StartsWith("//") || target.Contains("#") || target.Contains("\\")){return false;}
+    const raw=target.AsBytes();for i in 0..raw.Len(){if(raw[i]<33 || raw[i]>126){return false;}}
+    const path=RoutePath(target);
+    // Reject encoded or parameterized path segments until canonical routing is defined.
+    // Query strings are forwarded intact.
+    const pathBytes=path.AsBytes();for i in 0..pathBytes.Len(){const c=pathBytes[i];if(!((c>=48 && c<=57)||(c>=65 && c<=90)||(c>=97 && c<=122)||c==45||c==46||c==47||c==95||c==126)){return false;}}
+    if(path.Contains("//")){return false;}
+    const segments=path.Split("/");for i in 0..segments.Len(){if(segments.Get(i)=="." || segments.Get(i)==".."){return false;}}
+    const lowerTarget=target.ToLower();if(lowerTarget.Contains("%00") || lowerTarget.Contains("%0d") || lowerTarget.Contains("%0a")){return false;}
+    return true;
+}
+fn Critical(name:string)->bool{return name=="host" || name=="content-length" || name=="transfer-encoding";}
+pub fn Hop(name:string)->bool{return name=="connection" || name=="keep-alive" || name=="proxy-connection" || name=="proxy-authorization" || name=="proxy-authenticate" || name=="te" || name=="trailer" || name=="transfer-encoding" || name=="upgrade";}
+fn Identity(name:string)->bool{return name=="forwarded" || name.StartsWith("x-forwarded-") || name=="x-real-ip" || name=="true-client-ip" || name=="cf-connecting-ip" || name=="proxy" || name=="via" || name=="x-original-url" || name=="x-rewrite-url" || name=="x-http-method-override" || name=="x-method-override" || name=="x-http-method";}
+fn AllowedMethod(method:string)->bool{return method=="GET" || method=="HEAD" || method=="POST" || method=="PUT" || method=="PATCH" || method=="DELETE" || method=="OPTIONS";}
+pub fn Parse(head:string,request:bool,headResponse:bool)->Message {
+    if(head.Len()<1 || head.Len()>MaximumHeader){return Empty("header length");}
+    const raw=head.AsBytes();for i in 0..raw.Len(){const c=raw[i];if((c<32 && c!=9 && c!=10 && c!=13)||c>126){return Empty("header character");}}
+    const lines=head.Split("\r\n");if(lines.Len()>101){return Empty("header count");}
+    const first=lines.Get(0);if(first.Contains("\r") || first.Contains("\n") || first.Contains("\t")){return Empty("start line");}
+    const begin=first.Split(" ");const packet=Empty("");
+    if(request){
+        if(begin.Len()!=3 || begin.Get(2)!="HTTP/1.1" || !AllowedMethod(begin.Get(0)) || !SafeTarget(begin.Get(1))){return Empty("invalid request line");}
+        packet.method=begin.Get(0);packet.target=begin.Get(1);
+    }else{
+        if(begin.Len()<3 || begin.Get(0)!="HTTP/1.1" || begin.Get(1).Len()!=3){return Empty("invalid response line");}
+        packet.status=Decimal(begin.Get(1),599);if(packet.status<200){return Empty("unsupported response status");}
+        packet.reason=first.Substr(13,(first.Len()-13) as int32);
+    }
+    for i in 1..lines.Len(){
+        const line=lines.Get(i);const end=line.IndexOf(":");
+        if(end<1 || line.Contains("\r") || line.Contains("\n")){return Empty("header line");}
+        const rawName=line.Substr(0,end as int32);if(!Token(rawName)){return Empty("invalid header name");}
+        const name=rawName.ToLower();const value=line.Substr((end+1) as int32,(line.Len()-end-1) as int32).Trim();
+        if(Critical(name) && packet.Has(name)){return Empty("ambiguous framing or host");}
+        if(name=="transfer-encoding" || name=="upgrade" || name=="expect"){return Empty("unsupported protocol framing");}
+        if(name=="connection"){
+            const names=value.Split(",");for j in 0..names.Len(){const n=names.Get(j).Trim().ToLower();if(!Token(n) || Critical(n) || n=="upgrade"){return Empty("invalid connection option");}packet.nominated.Set(n,true);}
+        }
+        packet.headers.Push(new Header{name:name,value:value});
+    }
+    if(request && (!packet.Has("host") || packet.Get("host")=="")){return Empty("missing host");}
+    if(packet.Has("content-length")){
+        const length=Decimal(packet.Get("content-length"),MaximumBody);if(length<0){return Empty("invalid body length");}
+        packet.length=length as int32;packet.framed=true;
+    }
+    if(!request){
+        if(packet.status==204 && packet.framed){return Empty("204 content length");}
+        if(packet.status==205 && (!packet.framed || packet.length!=0)){return Empty("205 body");}
+        if(!headResponse && packet.status!=204 && packet.status!=304 && !packet.framed){return Empty("unbounded response body");}
+    }
+    return packet;
+}
+fn At(buf:ptr,index:int32)->int32{return Ptr.LoadU8(Ptr.Add(buf,index)) as int32;}
+fn Slice(buf:ptr,start:int32,count:int32)->bytes {const data=Bytes.New(count);for i in 0..count{data[i]=At(buf,start+i);}return data;}
+fn HeaderEnd(buf:ptr,start:int32,count:int32)->int32 {var i=Math.Imax(0,start) as int32;while(i+3<count){if(At(buf,i)==13 && At(buf,i+1)==10 && At(buf,i+2)==13 && At(buf,i+3)==10){return i;}i+=1;}return -1;}
+fn ReadBounded(conn:tcp.Socket,buf:ptr,request:bool,headResponse:bool,deadline:int64)->Message {
+    var used:int32=0;var bodyStart:int32=0;var expected:int32=0;var packet=Empty("");
+    while(os.monotonic_ms()<deadline){
+        var allowed=MaximumHeader+4-used;if(bodyStart>0){allowed=bodyStart+expected-used;}
+        if(allowed<=0){break;}
+        const n=tcp.ReadUntil(conn,Ptr.Add(buf,used),allowed,deadline);if(n<=0){break;}
+        const before=used;used+=n as int32;
+        if(bodyStart==0){
+            const end=HeaderEnd(buf,before-3,used);if(end>=0){
+                for i in 0..end{if(At(buf,i)>126){return Empty("non-ASCII header");}}
+                packet=Parse(Slice(buf,0,end).AsString(),request,headResponse);if(packet.error!=""){return packet;}
+                bodyStart=end+4;expected=packet.length;if(!request && (headResponse || packet.status==204 || packet.status==304)){expected=0;}
+            }
+        }
+        if(bodyStart>0 && used>=bodyStart+expected){if(used!=bodyStart+expected){return Empty("excess bytes");}packet.body=Slice(buf,bodyStart,expected);return packet;}
+    }
+    return Empty("incomplete HTTP message");
+}
+pub fn Read(conn:tcp.Socket,request:bool,headResponse:bool,deadline:int64)->Message {
+    const buffer=Ptr.Alloc(MaximumHeader+MaximumBody+4);if(Ptr.IsNull(buffer)){return Empty("allocation failed");}
+    const packet=ReadBounded(conn,buffer,request,headResponse,deadline);Ptr.Free(buffer);return packet;
+}
+pub fn EncodeHead(msg:Message,request:bool,upstream:string)->string {
+    var line="";
+    if(request){line=msg.method+" "+msg.target+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+msg.Get("host")+"\r\nX-Forwarded-Proto: http\r\n";}
+    else{line="HTTP/1.1 "+ToString(msg.status)+" "+msg.reason+"\r\n";}
+    for i in 0..msg.headers.Len(){const h=msg.headers.Get(i);if(!Hop(h.name) && !msg.nominated.Has(h.name) && h.name!="content-length" && (!request || (h.name!="host" && !Identity(h.name)))){line+=h.name+": "+h.value+"\r\n";}}
+    if(msg.framed){line+="Content-Length: "+ToString(msg.length)+"\r\n";}
+    return line+"Connection: close\r\n\r\n";
+}
+pub fn Write(conn:tcp.Socket,msg:Message,request:bool,upstream:string,deadline:int64)->bool {
+    const header=EncodeHead(msg,request,upstream);if(header.Len()>MaximumHeader+256){return false;}
+    return tcp.WriteUntil(conn,header.AsBytes(),deadline) && tcp.WriteUntil(conn,msg.body,deadline);
+}
+pub fn Error(conn:tcp.Socket,status:int64,reason:string,head:bool){
+    const body=reason.AsBytes();const deadline=os.monotonic_ms()+Timeout;
+    const header="HTTP/1.1 "+ToString(status)+" "+reason+"\r\nContent-Type: text/plain\r\nContent-Length: "+ToString(body.Len())+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if(tcp.WriteUntil(conn,header.AsBytes(),deadline) && !head){tcp.WriteUntil(conn,body,deadline);}
+}
