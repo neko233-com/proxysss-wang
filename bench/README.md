@@ -98,3 +98,27 @@ At C32 event mode achieved +11.3% throughput versus the same-run Go reference an
 The event loop polls for progress, then sleeps at least 1 ms after four consecutive active no-progress polls. The roughly 3 ms C1 latency is consistent with sleeps between network phases; this is a source-based hypothesis, not a CPU/scheduler trace. A readiness-driven wait across actual active sockets is preferable to repeated fixed sleeps. An adaptive bounded active spin experiment would also need CPU/idle-cost measurement and fairness preservation; no change to memory cap is justified.
 
 中文：当前事件循环解决了慢连接阻塞问题；32 并发比同次 Go 参考快约 11.3%，但单并发/8 并发大幅变慢，判定未通过通用高性能验收。应优先修正网络阶段间固定 1ms 休眠，而非提高资源限制。5,000 顺序请求期间 RSS 保持约 14.97 MiB，未观察到 OOM 事件。
+
+## Final readiness-driven candidate, Dec 28
+
+Exact gateway source `5ca0d17e7addc3110875b3649dbbed3b8f8408b0`, Wang runtime source `8883c00fedb324165b72d5e99a14532ac1344843`, final compiler SHA256 `aaad051724189c61a20a7616f1b6b698f2d3014e2a0221e47723fec3805f1723`. Exact native statically linked Linux x86-64 executable SHA256 `e6f9f2d61dcb0be25c8c7aaf8acf8beecb91cc0a2889b572a160780d65808f88`. Same cached Ubuntu 24.04 amd64 image, 2 vCPU/384 MiB, explicit `--gateway-mode event --slots 32`, connection-close 1 KiB GET. The readiness path uses the bounded TCP poll intrinsic and no periodic millisecond phase sleep.
+
+Final Linux slow-peer smoke passed: a complete peer request returned in 0.694 ms while another peer held an incomplete header, that held peer returned HTTP 400 timeout, and the subsequent valid request passed. All 5,000 sequential requests passed exact response status and body. Gateway RSS was **15,360 KiB** at startup and cumulative 100, 1,000, 5,000 requests including sampled peak; container memory.current 73,908,224 → 80,617,472 bytes; all cgroup memory-event counters remained zero. Child cleanup was intentional SIGKILL after the successful check. No crash or OOM was observed.
+
+| Candidate | C | Success count | Success req/s | Errors | P50 ms | P95 ms | P99 ms | Sampled RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 1 | 43164 | 21581 | 0 | .041 | .059 | .105 | n/a |
+| Direct | 8 | 82831 | 41403 | 0 | .169 | .391 | .575 | n/a |
+| Direct | 32 | 84962 | 42462 | 0 | .686 | 1.325 | 1.698 | n/a |
+| Go reference | 1 | 12558 | 6279 | 0 | .144 | .214 | .451 | 56364 |
+| Go reference | 8 | 26736 | 13361 | 0 | .502 | 1.163 | 2.345 | 56676 |
+| Go reference | 32 | 27390 | 13684 | 0 | 2.164 | 4.242 | 6.275 | 56480 |
+| Wang readiness event 32 | 1 | 13834 | 6917 | 0 | .138 | .180 | .273 | 15356 |
+| Wang readiness event 32 | 8 | 30891 | 15443 | 0 | .469 | .830 | 1.087 | 15356 |
+| Wang readiness event 32 | 32 | 33099 | 16540 | 0 | 1.769 | 3.100 | 4.643 | 15356 |
+
+Against the same-run Go reference, Wang achieved **+10.2%, +15.6%, +20.9%** successful throughput at C1, C8, C32 respectively, lower P95 and P99 at all three levels, and about 73% lower sampled child RSS, with zero response errors and no cgroup memory-event increases. This clears the narrow, synthetic short-run performance gate that the fixed-sleep event candidate failed. The frozen earlier static serial receipt was 7,472 / 11,123 / 11,003 QPS (separate same-environment run), so the new readiness event retains higher multi-client throughput but not the earlier serial C1 maximum.
+
+Do not infer sustained performance, physical native x64 throughput, wider protocol coverage, true async upstream connect, CPU efficiency, keepalive/pooling or superiority to the full Rust proxysss. Explicit 32-slot event mode was measured; default mode/16-slot behavior is not inferred. The Go reference is intentionally narrow, using connection-close and the same upstream body, not a full product-feature comparison.
+
+中文：最终就绪驱动版本通过本次窄范围静态 Linux x64 高性能验收。Wang 同次对比 Go 的 1/8/32 并发吞吐分别提升约 10%/16%/21%；尾延迟更低，采样 RSS 约为 Go 的 27%，全部零错误。5,000 次请求期间进程 RSS 保持 15 MiB，慢连接隔离通过。不是物理 x64 长期压力测试，也不代表具备完整 Rust proxysss 的功能或优于它。
