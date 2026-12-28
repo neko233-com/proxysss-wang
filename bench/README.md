@@ -122,3 +122,38 @@ Against the same-run Go reference, Wang achieved **+10.2%, +15.6%, +20.9%** succ
 Do not infer sustained performance, physical native x64 throughput, wider protocol coverage, true async upstream connect, CPU efficiency, keepalive/pooling or superiority to the full Rust proxysss. Explicit 32-slot event mode was measured; default mode/16-slot behavior is not inferred. The Go reference is intentionally narrow, using connection-close and the same upstream body, not a full product-feature comparison.
 
 中文：最终就绪驱动版本通过本次窄范围静态 Linux x64 高性能验收。Wang 同次对比 Go 的 1/8/32 并发吞吐分别提升约 10%/16%/21%；尾延迟更低，采样 RSS 约为 Go 的 27%，全部零错误。5,000 次请求期间进程 RSS 保持 15 MiB，慢连接隔离通过。不是物理 x64 长期压力测试，也不代表具备完整 Rust proxysss 的功能或优于它。
+
+## Downstream keepalive correctness and close regression
+
+Exact gateway candidate `cf7ff1abe15e87d5f289dcc20c607c2aec6ce48a`, Wang `a21cc04641009e881f164575363ba2290de44c34`, compiler SHA256 `a5f1900fe235261a7fd8c049331efd7097692cf36374dbe52e0325aec69cde46`, native static Linux x64 binary SHA256 `440ee25403d23e39e118ef962434f27400caaa7697c0a6ccbc3a5df0d33fb8a1`.
+
+Build the feature fixture separately from the close benchmark (both Go source files are standalone entrypoints):
+
+```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/feature-gate" bench/FeatureGate.go
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+  --memory 384m --cpus 2 --pids-limit 128 \
+  --mount type=bind,src="$scratch",dst=/bench,readonly \
+  ubuntu:24.04 timeout -k 5s 35s /bench/feature-gate \
+  -keepalive -pipeline -cap64 -slow-keepalive /bench/gateway/proxysss-wang
+```
+
+This feature gate passed on the existing cached Kiri Ubuntu24 image: three sequential responses on the same downstream socket, distinct origin sockets (no origin pooling at this stage); four FIFO pipelined responses (GET, six-byte binary POST echo, HEAD metadata/no body, GET explicit final close) with partial surplus carried across exchanges; exact 64-request lifetime, close and EOF, a pipelined 65th never reached origin. A partial header on a reused socket allowed an unrelated peer to complete in 1.350 ms, received 400 close on timeout, and recovery passed. 76 tiny origin connections total, sampled startup/final RSS 15,936/15,956 KiB, all cgroup memory event counters zero. The optional stream flags in the fixture are not enabled or verified here.
+
+Existing fixed-close regression, same sample size and identical Go reference, explicit 32-slot event mode (not a keepalive throughput comparison):
+
+| Candidate | C | Success count | Success req/s | Errors | P50 ms | P95 ms | P99 ms | Sampled RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 1 | 42287 | 21142 | 0 | .042 | .064 | .117 | n/a |
+| Direct | 8 | 81097 | 40532 | 0 | .170 | .403 | .621 | n/a |
+| Direct | 32 | 85650 | 42804 | 0 | .683 | 1.327 | 1.633 | n/a |
+| Go reference | 1 | 11866 | 5933 | 0 | .150 | .240 | .510 | 56152 |
+| Go reference | 8 | 26726 | 13359 | 0 | .508 | 1.148 | 2.219 | 56464 |
+| Go reference | 32 | 27157 | 13567 | 0 | 2.181 | 4.417 | 6.834 | 57412 |
+| Wang keepalive candidate, close requests | 1 | 14436 | 7217 | 0 | .129 | .167 | .214 | 15952 |
+| Wang keepalive candidate, close requests | 8 | 30626 | 15310 | 0 | .467 | .864 | 1.188 | 15952 |
+| Wang keepalive candidate, close requests | 32 | 32976 | 16474 | 0 | 1.827 | 2.876 | 3.916 | 15956 |
+
+Wang close-request throughput +21.7%, +14.6%, +21.4% against same-run Go; no errors, zero cgroup memory event increases, lower tails, no material short-run close throughput regression against prior readiness receipt (separate run). Real keepalive throughput, upstream pooling, stream and chunked framing are not proven by this result.
+
+中文：本阶段已通过客户端长连接、混合流水线、精确 64 次请求连接上限及慢连接隔离的 Kiri 小样本验收。尚未支持/验证上游连接池和大体积流式转发。原连接关闭性能未见显著退化，本数据不能宣传长连接吞吐。
