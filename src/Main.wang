@@ -21,7 +21,6 @@ fn HostValid(host:string)->bool {
     return true;
 }
 class Gateway {
-    frame:frames.Frame;
     upstream:string;
     upstreamBytes:bytes;
     host:bytes;
@@ -33,18 +32,87 @@ class Gateway {
     missingHead:bytes;
     failed:bytes;
     failedHead:bytes;
-    fn Serve(conn:int64){
+}
+// Explicit serial comparison lane; no hidden change to baseline semantics.
+class Serial {
+    frame:frames.Frame;
+    fn Serve(conn:int64,config:Gateway){
         const frame=self.frame;
-        if(!frame.Read(conn,true,false,(Time.NowUs()/1000)+frames.Timeout)){if(frame.head){frames.Reply(conn,self.badHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.bad,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        if(!frame.ReadSerial(conn,true,false,(Time.NowUs()/1000)+frames.Timeout)){if(frame.head){frames.ReplySerial(conn,config.badHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.bad,(Time.NowUs()/1000)+frames.Timeout);}return;}
         const head=frame.head;
-        if(!frame.Matches(self.host,self.path)){if(head){frames.Reply(conn,self.missingHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.missing,(Time.NowUs()/1000)+frames.Timeout);}return;}
-        const origin=Net.TryTcpOpen(self.upstream,1000);
-        if(origin<=0){if(head){frames.Reply(conn,self.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        if(!frame.Matches(config.host,config.path)){if(head){frames.ReplySerial(conn,config.missingHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.missing,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        const origin=Net.TryTcpOpen(config.upstream,1000);
+        if(origin<=0){if(head){frames.ReplySerial(conn,config.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
         const deadline=(Time.NowUs()/1000)+frames.Timeout;
-        const sent=frame.Write(origin,true,self.upstreamBytes,self.proto,deadline);
-        var received=false;if(sent){received=frame.Read(origin,false,head,deadline);}Net.Close(origin);
-        if(!received){if(head){frames.Reply(conn,self.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
-        frame.Write(conn,false,self.upstreamBytes,self.proto,(Time.NowUs()/1000)+frames.Timeout);
+        const sent=frame.WriteSerial(origin,true,config.upstreamBytes,config.proto,deadline);
+        var received=false;if(sent){received=frame.ReadSerial(origin,false,head,deadline);}Net.Close(origin);
+        if(!received){if(head){frames.ReplySerial(conn,config.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        frame.WriteSerial(conn,false,config.upstreamBytes,config.proto,(Time.NowUs()/1000)+frames.Timeout);
+    }
+}
+// Fixed slot states: 0 idle, 1 read request, 2 bounded loopback connect,
+// 3 write upstream, 4 read upstream response, 5 write client response.
+class Slot {
+    frame:frames.Frame;
+    client:int64;
+    origin:int64;
+    phase:int32;
+    head:bool;
+    deadline:int64;
+    fn Begin(client:int64,now:int64){
+        self.client=client;self.origin=-1;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;
+        self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
+    }
+    fn CloseOrigin(){if(self.origin>0){Net.Close(self.origin);self.origin=-1;}}
+    fn Finish(){self.CloseOrigin();if(self.client>0){Net.Close(self.client);self.client=-1;}self.phase=0;}
+    fn Error(config:Gateway,status:int32,now:int64){
+        self.CloseOrigin();var ok=false;
+        if(status==400){if(self.head){ok=self.frame.StartReply(config.badHead);}else{ok=self.frame.StartReply(config.bad);}}
+        else if(status==404){if(self.head){ok=self.frame.StartReply(config.missingHead);}else{ok=self.frame.StartReply(config.missing);}}
+        else{if(self.head){ok=self.frame.StartReply(config.failedHead);}else{ok=self.frame.StartReply(config.failed);}}
+        if(!ok){self.Finish();return;}self.deadline=now+frames.Timeout;self.phase=5;
+    }
+    fn Step(config:Gateway,now:int64)->bool{
+        if(self.phase==0){return false;}
+        if(now>=self.deadline){if(self.phase==1){self.head=self.frame.head;self.Error(config,400,now);}else if(self.phase<5){self.Error(config,502,now);}else{self.Finish();}return true;}
+        if(self.phase==1){
+            const result=self.frame.ReadStep(self.client);if(result==-1){return false;}
+            if(result==-2){self.head=self.frame.head;self.Error(config,400,now);return true;}
+            if(result==0){return true;}
+            self.head=self.frame.head;
+            if(!self.frame.Matches(config.host,config.path)){self.Error(config,404,now);return true;}
+            self.phase=2;self.deadline=now+frames.Timeout;return true;
+        }
+        if(self.phase==2){
+            // Recoverable literal IPv4 open is currently bounded blocking. Only
+            // loopback origins are admitted; this 100ms bound is not an async connect.
+            self.origin=Net.TryTcpOpen(config.upstream,100);
+            if(self.origin<=0||!self.frame.StartWrite(true,config.upstreamBytes,config.proto)){self.Error(config,502,now);return true;}
+            Net.TcpSetNonblocking(self.origin,true);self.phase=3;return true;
+        }
+        if(self.phase==3){
+            const result=self.frame.WriteStep(self.origin);if(result==-1){return false;}if(result==-2){self.Error(config,502,now);return true;}
+            if(result==1){self.frame.StartRead(false,self.head);self.phase=4;}return true;
+        }
+        if(self.phase==4){
+            const result=self.frame.ReadStep(self.origin);if(result==-1){return false;}if(result==-2){self.Error(config,502,now);return true;}
+            if(result==1){self.CloseOrigin();if(!self.frame.StartWrite(false,config.upstreamBytes,config.proto)){self.Error(config,502,now);return true;}self.phase=5;self.deadline=now+frames.Timeout;}
+            return true;
+        }
+        const result=self.frame.WriteStep(self.client);if(result==-1){return false;}if(result==1||result==-2){self.Finish();}return true;
+    }
+}
+fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
+    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),client:-1,origin:-1,phase:0,head:false,deadline:0});}
+    Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var idlePolls:int32=0;
+    Sys.OsStdioWrite("stdout","ready "+bound+"\n");
+    while(true){
+        var progress=false;var active=false;
+        for j in 0..capacity{const slot=slots.Get((cursor+j)%capacity);if(slot.phase!=0){active=true;if(slot.Step(config,Time.NowUs()/1000)){progress=true;}}}
+        cursor=(cursor+1)%capacity;
+        var accepted=0;
+        for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(slot.phase==0){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,Time.NowUs()/1000);accepted+=1;progress=true;}}}
+        if(progress){idlePolls=0;}else if(active&&idlePolls<4){idlePolls+=1;}else{Time.SleepMs(1);idlePolls=0;}
     }
 }
 fn Failure(status:string,reason:string,head:bool)->bytes{
@@ -52,12 +120,12 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
 }
 
 fn main(){
-    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var i:int32=0;
+    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=16;var serial=false;var i:int32=0;
     while(i<args.Len()){
         const key=args.Get(i);if(key=="--version"){Io.Println("proxysss-wang 0.1.0");return;}
         if(i+1>=args.Len()){Fail("missing flag value");return;}
         i+=1;const value=args.Get(i);
-        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else{Fail("unknown option");return;}
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value!="event"){Fail("mode must be event or serial");return;}}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
         i+=1;
     }
     if(!Loopback(listen,true)||!Loopback(upstream,false)||!HostValid(host)||!frames.ValidPath(prefix.AsBytes())||prefix.Contains("?")||(prefix!="/" && prefix.EndsWith("/"))||listen==upstream){Fail("require explicit loopback upstream, valid host and path");return;}
@@ -67,7 +135,7 @@ fn main(){
     if(listen==upstream){Fail("self upstream");return;}
     const listener=Net.TcpListen(listen);
     const bound=Net.LocalAddr(listener);if(bound==upstream){Net.Close(listener);Fail("self upstream");return;}
-    const gateway=new Gateway{frame:frames.New(),upstream:upstream,upstreamBytes:upstream.AsBytes(),host:host.AsBytes(),path:prefix.AsBytes(),proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true)};
-    Sys.OsStdioWrite("stdout","ready "+bound+"\n");
-    while(true){const conn=Net.TcpAccept(listener);if(conn>0){gateway.Serve(conn);Net.Close(conn);}}
+    const gateway=new Gateway{upstream:upstream,upstreamBytes:upstream.AsBytes(),host:host.AsBytes(),path:prefix.AsBytes(),proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true)};
+    if(serial){const server=new Serial{frame:frames.New()};Sys.OsStdioWrite("stdout","ready "+bound+"\n");while(true){const conn=Net.TcpAccept(listener);if(conn>0){server.Serve(conn,gateway);Net.Close(conn);}}}
+    else{Run(listener,gateway,capacity,bound);}
 }

@@ -27,6 +27,12 @@ pub class Frame {
     head:bool;
     status:int32;
     outLength:int32;
+    used:int32;
+    parsed:bool;
+    readRequest:bool;
+    readHead:bool;
+    headSent:int32;
+    bodySent:int32;
     httpVersion:bytes;
     hostPrefix:bytes;
     forwardedHost:bytes;
@@ -106,7 +112,41 @@ pub class Frame {
         return self.Append(self.finalHeaders,0,self.finalHeaders.Len() as int32);
     }
 
-    pub fn Read(conn:int64,request:bool,headResponse:bool,deadline:int64)->bool{
+    // Step result: 1 complete, 0 positive progress, -1 would block, -2 error/EOF.
+    pub fn StartRead(request:bool,headResponse:bool){self.used=0;self.parsed=false;self.head=false;self.readRequest=request;self.readHead=headResponse;}
+    pub fn ReadStep(conn:int64)->int32{
+        const buffer=self.data;
+        var allowed=MaximumHeader+4-self.used;if(self.parsed){allowed=self.bodyOffset+self.bodyLength-self.used;}
+        if(allowed<=0){return -2;}
+        const amount=Math.Imin(allowed,65536) as int32;
+        const n=Net.TryTcpRecvInto(conn,buffer,self.used,amount);if(n==-1){return -1;}if(n<=0){return -2;}
+        const before=self.used;self.used+=n;
+        if(!self.parsed){const end=HeadEnd(buffer,before-3,self.used);if(end>=0){if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;}}
+        if(self.parsed&&self.used>=self.bodyOffset+self.bodyLength){if(self.used==self.bodyOffset+self.bodyLength){return 1;}return -2;}
+        return 0;
+    }
+    pub fn StartWrite(request:bool,upstream:bytes,forwardedProto:bytes)->bool{
+        self.headSent=0;self.bodySent=0;return self.Encode(request,upstream,forwardedProto);
+    }
+    pub fn StartReply(response:bytes)->bool{
+        self.headSent=0;self.bodySent=0;self.bodyLength=0;self.outLength=0;
+        return self.Append(response,0,response.Len() as int32);
+    }
+    pub fn WriteStep(conn:int64)->int32{
+        if(self.headSent<self.outLength){
+            const n=Net.TryTcpSendWindow(conn,self.output,self.headSent,Math.Imin(65536,self.outLength-self.headSent));
+            if(n==-1){return -1;}if(n<=0){return -2;}self.headSent+=n;
+            if(self.headSent<self.outLength||self.bodyLength>0){return 0;}return 1;
+        }
+        if(self.bodySent<self.bodyLength){
+            const n=Net.TryTcpSendWindow(conn,self.data,self.bodyOffset+self.bodySent,Math.Imin(65536,self.bodyLength-self.bodySent));
+            if(n==-1){return -1;}if(n<=0){return -2;}self.bodySent+=n;
+            if(self.bodySent<self.bodyLength){return 0;}return 1;
+        }
+        return 1;
+    }
+
+    pub fn ReadSerial(conn:int64,request:bool,headResponse:bool,deadline:int64)->bool{
         const buffer=self.data;var used:int32=0;var parsed=false;self.head=false;
         while((Time.NowUs()/1000)<deadline){
             var allowed=MaximumHeader+4-used;if(parsed){allowed=self.bodyOffset+self.bodyLength-used;}
@@ -119,7 +159,7 @@ pub class Frame {
         return false;
     }
 
-    pub fn Write(conn:int64,request:bool,upstream:bytes,forwardedProto:bytes,deadline:int64)->bool{
+    pub fn WriteSerial(conn:int64,request:bool,upstream:bytes,forwardedProto:bytes,deadline:int64)->bool{
         if(!self.Encode(request,upstream,forwardedProto)){return false;}Net.TcpSetNonblocking(conn,true);
         const ok=WriteWindow(conn,self.output,0,self.outLength,deadline)&&WriteWindow(conn,self.data,self.bodyOffset,self.bodyLength,deadline);Net.TcpSetNonblocking(conn,false);return ok;
     }
@@ -139,7 +179,7 @@ pub fn New()->Frame {
     rules.Push(new Rule{name:b"keep-alive",kind:5});rules.Push(new Rule{name:b"proxy-connection",kind:5});rules.Push(new Rule{name:b"proxy-authorization",kind:5});rules.Push(new Rule{name:b"proxy-authenticate",kind:5});rules.Push(new Rule{name:b"te",kind:5});rules.Push(new Rule{name:b"trailer",kind:5});
     rules.Push(new Rule{name:b"forwarded",kind:6});rules.Push(new Rule{name:b"x-real-ip",kind:6});rules.Push(new Rule{name:b"true-client-ip",kind:6});rules.Push(new Rule{name:b"cf-connecting-ip",kind:6});rules.Push(new Rule{name:b"proxy",kind:6});rules.Push(new Rule{name:b"via",kind:6});rules.Push(new Rule{name:b"x-original-url",kind:6});rules.Push(new Rule{name:b"x-rewrite-url",kind:6});rules.Push(new Rule{name:b"x-http-method-override",kind:6});rules.Push(new Rule{name:b"x-method-override",kind:6});rules.Push(new Rule{name:b"x-http-method",kind:6});rules.Push(new Rule{name:b"x-forwarded-",kind:7});
     const methods:List<bytes> =List.New();methods.Push(b"GET");methods.Push(b"HEAD");methods.Push(b"POST");methods.Push(b"PUT");methods.Push(b"PATCH");methods.Push(b"DELETE");methods.Push(b"OPTIONS");
-    return new Frame{data:Bytes.New(BufferSize),output:Bytes.New(MaximumHeader+512),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,status:0,outLength:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n"};
+    return new Frame{data:Bytes.New(BufferSize),output:Bytes.New(MaximumHeader+512),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,status:0,outLength:0,used:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n"};
 }
 fn Lower(value:int32)->int32{if(value>=65 && value<=90){return value+32;}return value;}
 fn AlphaNum(value:int32)->bool{return (value>=48 && value<=57)||(value>=65 && value<=90)||(value>=97 && value<=122);}
@@ -172,13 +212,9 @@ pub fn ValidPath(path:bytes)->bool{return SafePath(path,0,path.Len() as int32)==
 fn SameSpan(data:bytes,a:int32,b:int32,c:int32,d:int32)->bool{if(b-a!=d-c){return false;}for i in 0..b-a{if(Lower(data[a+i])!=Lower(data[c+i])){return false;}}return true;}
 
 
-// Pure parsing of the caller-filled frame buffer. Header terminator starts at end.
-
-
-
 
 
 fn WriteWindow(conn:int64,buffer:bytes,start:int32,length:int32,deadline:int64)->bool{
     var sent:int32=0;while(sent<length&&(Time.NowUs()/1000)<deadline){const n=Net.TryTcpSendWindow(conn,buffer,start+sent,length-sent);if(n==-1){Time.SleepMs(1);continue;}if(n<=0){return false;}sent+=n;}return sent==length;
 }
-pub fn Reply(conn:int64,response:bytes,deadline:int64){Net.TcpSetNonblocking(conn,true);WriteWindow(conn,response,0,response.Len() as int32,deadline);}
+pub fn ReplySerial(conn:int64,response:bytes,deadline:int64){Net.TcpSetNonblocking(conn,true);WriteWindow(conn,response,0,response.Len() as int32,deadline);}

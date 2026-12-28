@@ -7,8 +7,10 @@
 | `Frames.ValidPath(path)` | Validate canonical ASCII path for route configuration. | 校验路由配置中的规范 ASCII 路径。 |
 | `Frame.Matches(host, prefix)` | Match exact case-insensitive host and path segment boundary. | 匹配不区分大小写的 Host 与路径段边界。 |
 | `Frame.Encode(request, upstream, forwardedProto)` | Rewrite origin Host, strip hop and spoofable request identity headers, and retain end-to-end multiplicity. | 重写上游 Host，移除逐跳及不可信请求身份首部，保留端到端重复首部。 |
-| `Frame.Read(conn, request, headResponse, deadline)` | Read fixed-length frame into reused bytes under absolute monotonic deadline. | 在绝对单调时钟截止时间内读取有界消息至复用字节缓冲。 |
-| `Frame.Write(conn, request, upstream, forwardedProto, deadline)` | Send header and original body byte windows with bounded nonblocking progress. | 有界非阻塞发送首部和原始字节区间。 |
-| `Frames.Reply(conn, response, deadline)` | Send the precomputed failure response. | 发送预计算失败响应。 |
+| `Frame.StartRead(request, headResponse)` / `ReadStep(conn)` | Reset input state; take at most one bounded nonblocking read. | 重置输入状态，每步执行至多一次有界非阻塞读取。 |
+| `Frame.StartWrite(request, upstream, forwardedProto)` / `WriteStep(conn)` | Encode then forward header/body windows with bounded nonblocking progress. | 编码并有界非阻塞发送首部和原始字节区间。 |
+| `Frame.StartReply(response)` | Queue the precomputed error response for nonblocking progress. | 将预计算错误响应加入非阻塞发送状态。 |
+
+Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failure/EOF. The slot owns deadline and socket closure. / 每步结果：`1` 完成、`0` 有进展、`-1` 暂不可读写、`-2` 错误或 EOF。连接槽负责超时与关闭。
 
 `Frame` is scoped, exclusive, mutable scratch; results become invalid next time the frame is reused. It is not safe to share across active connections. No semantic claim of complete RFC 9110/9112 support. Chunking, informational responses, upgrades, close-delimited responses, large streaming bodies and encoded path handling are explicitly unsupported in this slice.

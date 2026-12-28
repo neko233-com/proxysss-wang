@@ -1,10 +1,12 @@
 """Only synthetic loopback HTTP traffic. Own and clean subprocess on all paths."""
 import argparse
+import concurrent.futures
 import http.server
 import socket
 import struct
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 received = []
@@ -68,13 +70,14 @@ def call(port, request, suffix=b''):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
+    parser.add_argument('--mode', choices=('event', 'serial'), default='event')
     args = parser.parse_args()
     self_loop = subprocess.run([str(args.binary.resolve()), '--listen', '127.0.0.1:80', '--upstream', '127.0.0.1:080'], capture_output=True, text=True, timeout=3)
     assert self_loop.returncode == 2 and 'self upstream' in self_loop.stdout, self_loop.stdout
     origin = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin)
     thread = threading.Thread(target=origin.serve_forever, daemon=True)
     thread.start()
-    child = subprocess.Popen([str(args.binary.resolve()), '--listen', '127.0.0.1:0', '--upstream', f'127.0.0.1:{origin.server_port}', '--host', 'localhost', '--path', '/api'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    child = subprocess.Popen([str(args.binary.resolve()), '--listen', '127.0.0.1:0', '--upstream', f'127.0.0.1:{origin.server_port}', '--host', 'localhost', '--path', '/api', '--mode', args.mode, '--slots', '2'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         import select
         assert select.select([child.stdout], [], [], 5)[0], 'readiness timeout'
@@ -104,6 +107,29 @@ def main():
         assert call(port, b'GET /api/short HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
         assert call(port, b'GET /api/reset HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
         assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 200
+        if args.mode == 'event':
+            partial = b'GET /api HTTP/1.1\r\nHost: localhost\r\n'
+            valid = b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n'
+            with socket.create_connection(('127.0.0.1', port), timeout=4) as slow:
+                slow.settimeout(5); slow.sendall(partial)
+                start = time.monotonic()
+                assert call(port, valid)[0] == 200 and time.monotonic() - start < 1.5, 'slow client blocked peer'
+                timed_out = b''
+                while True:
+                    chunk = slow.recv(4096)
+                    if not chunk: break
+                    timed_out += chunk
+                assert timed_out.startswith(b'HTTP/1.1 400 '), timed_out
+            with socket.create_connection(('127.0.0.1', port), timeout=4) as one, socket.create_connection(('127.0.0.1', port), timeout=4) as two, concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+                one.sendall(partial); two.sendall(partial); time.sleep(.15)
+                before = len(received)
+                pending = worker.submit(call, port, valid)
+                time.sleep(.2)
+                assert not pending.done() and len(received) == before, 'connection cap failed'
+                one.close()
+                assert pending.result(timeout=1.5)[0] == 200, 'freed slot did not serve queued peer'
+            assert call(port, valid)[0] == 200
+            print('event slot fairness passed: slow peer isolation, timeout release, two-slot cap, queued peer')
         origin.shutdown(); origin.server_close(); thread.join(3)
         assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
         print('native loopback smoke passed: binary POST/HEAD/204/304, duplicate Set-Cookie, hop and identity stripping, host/path, smuggling guards, truncated/reset/unavailable origin, same-port loop rejected')
