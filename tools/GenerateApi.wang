@@ -1,0 +1,55 @@
+import fs;
+
+// The curated bilingual Markdown is the single source. This renderer is
+// intentionally narrow: headings, simple API tables, paragraphs, inline code.
+fn Escape(value:string)->string{return value.Replace("&","&amp;").Replace("<","&lt;").Replace(">","&gt;").Replace("\"","&quot;").Replace("'","&#39;");}
+fn Inline(value:string)->string{
+    const parts=value.Split("`");var output="";
+    for i in 0..parts.Len(){const escaped=Escape(parts.Get(i));if(i%2==1){output+="<code>"+escaped+"</code>";}else{output+=escaped;}}
+    return output;
+}
+fn Slug(value:string)->string{
+    const raw=value.ToLower().AsBytes();var slug="";var separator=false;
+    for i in 0..raw.Len(){const b=raw[i];if((b>=97&&b<=122)||(b>=48&&b<=57)){if(separator&&slug!=""){slug+="-";}slug+=raw.Slice(i,i+1).AsString();separator=false;}else{separator=true;}}
+    return slug;
+}
+fn HeadingId(value:string)->string{
+    const slash=value.IndexOf("/");if(slash>=0){return Slug(value.Substr(0,slash as int32));}return Slug(value);
+}
+fn RowId(value:string)->string{
+    const call=value.IndexOf("(");if(call>=0){return "api-"+Slug(value.Substr(0,call as int32));}return "api-"+Slug(value);
+}
+fn main(){
+    const lines=fs.read_text("docs/API.md").Split("\n");
+    var output=r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>proxysss-wang API / 接口</title><style>body{font:16px/1.6 system-ui,sans-serif;margin:2rem auto;padding:0 1rem;max-width:1100px;color:#17212b;background:#fff}h1,h2{line-height:1.25}code{font:0.9em ui-monospace,monospace;background:#edf2f7;padding:0.1em 0.25em;border-radius:3px;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;margin:1rem 0}th,td{text-align:left;vertical-align:top;border:1px solid #d5dde5;padding:0.65rem}th{background:#eff4f8}td:first-child{width:36%}p.note{color:#536477;font-size:0.9rem}a{color:#165fa7}@media(max-width:700px){body{margin:1rem auto}th,td{padding:0.4rem;font-size:0.85rem}}</style></head><body>
+<p class="note">Generated from the curated API guide, not a full compiler inventory. / 基于人工确认的双语 API 文档自动生成，并非完整编译器接口清单。</p>
+"#;
+    var rows:int32=0;var table=false;const ids:Map<string,bool> = Map.New();
+    for i in 0..lines.Len(){
+        const line=lines.Get(i).Trim();
+        if(line.StartsWith("|")){
+            if(line.StartsWith("|---")){continue;}
+            const cells=line.Split("|");AssertEq(cells.Len(),5);
+            const a=cells.Get(1).Trim();const b=cells.Get(2).Trim();const c=cells.Get(3).Trim();Assert(a!=""&&b!=""&&c!="");
+            if(!table){output+="<table><thead><tr><th>"+Inline(a)+"</th><th lang=\"en\">"+Inline(b)+"</th><th lang=\"zh-Hans\">"+Inline(c)+"</th></tr></thead><tbody>\n";table=true;}
+            else{
+                const id=RowId(a);Assert(id!="api-"&&!ids.Has(id));ids.Set(id,true);rows+=1;
+                output+="<tr id=\""+Escape(id)+"\"><td>"+Inline(a)+"</td><td lang=\"en\">"+Inline(b)+"</td><td lang=\"zh-Hans\">"+Inline(c)+"</td></tr>\n";
+            }
+            continue;
+        }
+        if(table){output+="</tbody></table>\n";table=false;}
+        if(line==""){continue;}
+        if(line.StartsWith("# ")||line.StartsWith("## ")){
+            const second=line.StartsWith("## ");var skip=2;if(second){skip=3;}const value=line.Substr(skip,line.Len()-skip);const id=HeadingId(value);
+            Assert(id!=""&&!ids.Has(id));ids.Set(id,true);
+            if(second){output+="<h2 id=\""+Escape(id)+"\">"+Inline(value)+"</h2>\n";}else{output+="<h1 id=\""+Escape(id)+"\">"+Inline(value)+"</h1>\n";}
+        }else{
+            const raw=line.AsBytes();var lang="en";if(raw[0]>127){lang="zh-Hans";}
+            output+="<p lang=\""+lang+"\">"+Inline(line)+"</p>\n";
+        }
+    }
+    if(table){output+="</tbody></table>\n";}
+    Assert(rows>0);fs.write_text("docs/API.html",output+"</body></html>\n");Io.Println("generated "+ToString(rows)+" bilingual API rows");
+}

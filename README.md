@@ -30,3 +30,7 @@ The synthetic loopback smoke also checks binary bodies, HEAD, 204, repeated Set-
 ## 中文
 
 这是 Wang 原生 HTTP 反向代理的最小可验证版本，重点是 Web 与游戏服务端。仅监听回环地址、固定上游，按 Host 与路径边界路由；转发二进制请求和响应，处理 HEAD、204、304；拒绝歧义长度、非法首部、编码路径歧义和恶意转发标识。当前支持 HTTP/1.1 下游长连接（每连接最多 64 次顺序请求）与有界流水线，固定 16 KiB+4 前读缓存；上游默认短连接；可选 `--origin-pool 1..32` 固定空闲连接池，响应边界完整才允许复用，每连接最多 64 次交换，空闲 2.5 秒回收，无自动重试；事件模式支持 256 KiB 以上固定长度流式体（64 MiB 声明上限、64 KiB 复用窗口），串行模式保持 256 KiB 缓冲。事件模式支持严格 bare chunked 分块流式传输，禁用扩展/Trailer/尾部字段，CL+TE 一律拒绝；HEAD/204/205/304 带 TE 尚不支持。串行模式仍拒绝 TE。空闲 2.5 秒关闭；默认 32 个预分配连接槽，就绪等待、非阻塞状态机与轮转调度；`--mode serial` 保留低内存串行模式，尚不支持公网/TLS/HTTP2/UDP/WebSocket/脚本。不得作为生产公开网关部署。可选 `--rate` / `--burst` 固定路由令牌桶限流和 `--metrics-ms` 聚合 stderr 指标；默认禁用，不使用不可信 IP 标识，不暴露管理端点。Rust 原仓库未改动。
+
+## API reference / API 文档
+
+[Generated bilingual HTML API reference](docs/API.html) · [Curated source](docs/API.md). Regenerate the deterministic HTML after updating the curated contracts: `wang run tools/GenerateApi.wang`. The generated guide is not a complete compiler inventory.
