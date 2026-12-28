@@ -7,8 +7,9 @@
 | `Frames.ValidPath(path)` | Validate canonical ASCII path for route configuration. | 校验路由配置中的规范 ASCII 路径。 |
 | `Frame.Matches(host, prefix)` | Match exact case-insensitive host and path segment boundary. | 匹配不区分大小写的 Host 与路径段边界。 |
 | `Frame.Encode(request, upstream, forwardedProto)` | Rewrite origin Host, strip hop and spoofable request identity headers, and retain end-to-end multiplicity. | 重写上游 Host，移除逐跳及不可信请求身份首部，保留端到端重复首部。 |
-| `Frame.StartRead(request, headResponse)` / `ReadStep(conn)` | Reset input state; take at most one bounded nonblocking read. | 重置输入状态，每步执行至多一次有界非阻塞读取。 |
-| `Frame.StartWrite(request, upstream, forwardedProto)` / `WriteStep(conn)` | Encode then forward header/body windows with bounded nonblocking progress. | 编码并有界非阻塞发送首部和原始字节区间。 |
+| `Frame.StartRead(request, headResponse)` / `ReadStep(conn)` | Reset input state; take at most one bounded nonblocking read. Request surplus is carried by the slot, never mixed with origin response. | 重置输入状态，每步执行至多一次有界非阻塞读取；请求多余字节由连接槽独立保留。 |
+| `Frame.ResumeRequest(carry, count)` | Restore the exact bounded read-ahead bytes after the previous exchange. | 恢复上一请求之后的准确有界前读字节。 |
+| `Frame.StartWrite(request, upstream, forwardedProto)` / `StartWriteMode(..., persistent)` / `WriteStep(conn)` | Encode then forward header/body windows with bounded nonblocking progress; persistent client response overrides origin hop-by-hop close. | 编码并有界非阻塞发送首部和原始字节区间；持久下游响应按连接槽策略设置连接首部。 |
 | `Frame.StartReply(response)` | Queue the precomputed error response for nonblocking progress. | 将预计算错误响应加入非阻塞发送状态。 |
 
 Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failure/EOF. The slot owns deadline and socket closure. / 每步结果：`1` 完成、`0` 有进展、`-1` 暂不可读写、`-2` 错误或 EOF。连接槽负责超时与关闭。

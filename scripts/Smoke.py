@@ -54,6 +54,10 @@ class Origin(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_HEAD = respond
 
 def call(port, request, suffix=b'', half_close=False):
+    # Historical short-connection fixture requests explicit close; new persistent tests below use raw framing.
+    header, separator, rest = request.partition(b'\r\n\r\n')
+    if separator and b'\r\nconnection:' not in header.lower():
+        request = header + b'\r\nConnection: close' + separator + rest
     with socket.create_connection(('127.0.0.1', port), timeout=4) as conn:
         conn.settimeout(5)
         conn.sendall(request)
@@ -67,6 +71,63 @@ def call(port, request, suffix=b'', half_close=False):
             chunks.append(chunk)
     header, body = b''.join(chunks).split(b'\r\n\r\n', 1)
     return int(header.split(b' ')[1]), header.lower(), body
+
+
+def read_response(reader, head=False):
+    first = reader.readline()
+    assert first.startswith(b'HTTP/1.1 '), first
+    status = int(first.split(b' ')[1]); fields = {}
+    while True:
+        line = reader.readline()
+        assert line, 'unexpected EOF in response headers'
+        if line == b'\r\n': break
+        key, value = line.split(b':', 1); fields.setdefault(key.lower(), []).append(value.strip())
+    size = 0 if head or status in (204,304) else int(fields[b'content-length'][0])
+    body = reader.read(size); assert len(body) == size
+    return status, fields, body
+
+
+def keepalive_smoke(port):
+    get = b'GET /api?one HTTP/1.1\r\nHost: localhost\r\n\r\n'
+    post = b'POST /api?two HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\n' + payload
+    head = b'HEAD /api?three HTTP/1.1\r\nHost: localhost\r\n\r\n'
+    close = b'GET /api?last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+    before = len(received)
+    with socket.create_connection(('127.0.0.1', port), timeout=4) as conn:
+        conn.settimeout(4)
+        with conn.makefile('rb') as reader:
+            # First read may contain multiple requests and a partial next header.
+            conn.sendall(get + post + head[:17])
+            first = read_response(reader); second = read_response(reader)
+            assert first[0] == 200 and first[2] == payload and first[1][b'connection'] == [b'keep-alive']
+            assert second[0] == 201 and second[2] == payload and second[1][b'connection'] == [b'keep-alive']
+            conn.sendall(head[17:] + close)
+            third = read_response(reader, head=True); fourth = read_response(reader)
+            assert third[0] == 200 and third[2] == b'' and third[1][b'content-length'] == [b'6']
+            assert fourth[0] == 200 and fourth[2] == payload and fourth[1][b'connection'] == [b'close']
+            assert reader.read(1) == b''
+    exchanges=received[before:]
+    assert [x[0:2] for x in exchanges] == [('GET','/api?one'),('POST','/api?two'),('HEAD','/api?three'),('GET','/api?last')], exchanges
+    assert exchanges[1][3] == payload and all(x[2].get('Connection', '').lower() == 'close' for x in exchanges)
+    with socket.create_connection(('127.0.0.1', port), timeout=4) as conn:
+        conn.settimeout(4)
+        with conn.makefile('rb') as reader:
+            for i in range(64):
+                conn.sendall(get)
+                status,fields,body=read_response(reader)
+                assert status==200 and body==payload
+                assert fields[b'connection']==[b'close' if i==63 else b'keep-alive']
+            assert reader.read(1)==b''
+    # A reused connection with an incomplete next header must not block another client.
+    with socket.create_connection(('127.0.0.1', port), timeout=4) as conn:
+        conn.settimeout(5)
+        with conn.makefile('rb') as reader:
+            conn.sendall(get); assert read_response(reader)[0]==200
+            conn.sendall(b'GET /api HTTP/1.1\r\nHost: localhost\r\n')
+            start=time.monotonic(); assert call(port,get)[0]==200 and time.monotonic()-start<1.5
+            status,fields,_=read_response(reader); assert status==400 and fields[b'connection']==[b'close']
+            assert reader.read(1)==b''
+    print('keepalive/pipeline passed: FIFO mixed methods/binary body, partial header carry, request cap 64, reused slow-peer isolation')
 
 def main():
     parser = argparse.ArgumentParser()
@@ -110,6 +171,7 @@ def main():
         assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 200
         assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n', half_close=True)[0] == 200
         if args.mode == 'event':
+            keepalive_smoke(port)
             partial = b'GET /api HTTP/1.1\r\nHost: localhost\r\n'
             valid = b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n'
             with socket.create_connection(('127.0.0.1', port), timeout=4) as slow:

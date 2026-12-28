@@ -65,6 +65,11 @@ class Readiness {
 // 3 write upstream, 4 read upstream response, 5 write client response.
 class Slot {
     frame:frames.Frame;
+    carry:bytes;
+    carryLength:int32;
+    requests:int32;
+    persistent:bool;
+    buffered:bool;
     client:int64;
     origin:int64;
     phase:int32;
@@ -73,20 +78,20 @@ class Slot {
     pollHandle:int64;
     pollInterest:int32;
     fn Begin(client:int64,now:int64){
-        self.client=client;self.origin=-1;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;
+        self.client=client;self.origin=-1;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.persistent=false;self.buffered=false;
         self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
     }
     fn CloseOrigin(){if(self.origin>0){Net.Close(self.origin);self.origin=-1;}}
-    fn Finish(){self.CloseOrigin();if(self.client>0){Net.Close(self.client);self.client=-1;}self.phase=0;}
+    fn Finish(){self.CloseOrigin();if(self.client>0){Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;}
     fn Error(config:Gateway,status:int32,now:int64){
-        self.CloseOrigin();var ok=false;
+        self.CloseOrigin();self.persistent=false;self.carryLength=0;self.buffered=false;var ok=false;
         if(status==400){if(self.head){ok=self.frame.StartReply(config.badHead);}else{ok=self.frame.StartReply(config.bad);}}
         else if(status==404){if(self.head){ok=self.frame.StartReply(config.missingHead);}else{ok=self.frame.StartReply(config.missing);}}
         else{if(self.head){ok=self.frame.StartReply(config.failedHead);}else{ok=self.frame.StartReply(config.failed);}}
         if(!ok){self.Finish();return;}self.deadline=now+frames.Timeout;self.phase=5;
     }
     fn TerminalReady(config:Gateway,now:int64){
-        if(self.phase==1){self.head=self.frame.head;self.Error(config,400,now);}
+        if(self.phase==1){if(self.frame.used==0){self.Finish();}else{self.head=self.frame.head;self.Error(config,400,now);}}
         else if(self.phase==3||self.phase==4){self.Error(config,502,now);}
         else{self.Finish();}
     }
@@ -100,13 +105,18 @@ class Slot {
     }
     fn Step(config:Gateway,now:int64)->bool{
         if(self.phase==0){return false;}
-        if(now>=self.deadline){if(self.phase==1){self.head=self.frame.head;self.Error(config,400,now);}else if(self.phase<5){self.Error(config,502,now);}else{self.Finish();}return true;}
+        if(now>=self.deadline){if(self.phase==1){if(self.frame.used==0){self.Finish();}else{self.head=self.frame.head;self.Error(config,400,now);}}else if(self.phase<5){self.Error(config,502,now);}else{self.Finish();}return true;}
         if(self.phase==1){
+            self.buffered=false;
             const result=self.frame.ReadStep(self.client);if(result==-1){return false;}
-            if(result==-2){self.head=self.frame.head;self.Error(config,400,now);return true;}
+            if(result==-2){if(self.frame.used==0){self.Finish();}else{self.head=self.frame.head;self.Error(config,400,now);}return true;}
             if(result==0){return true;}
             self.head=self.frame.head;
             if(!self.frame.Matches(config.host,config.path)){self.Error(config,404,now);return true;}
+            self.requests+=1;self.persistent=!self.frame.connectionClose&&self.requests<64;
+            const end=self.frame.bodyOffset+self.frame.bodyLength;self.carryLength=self.frame.used-end;
+            if(self.carryLength<0||self.carryLength>self.carry.Len()||(self.frame.connectionClose&&self.carryLength>0)){self.Error(config,400,now);return true;}
+            if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[end+i];}}else{self.carryLength=0;}
             self.phase=2;self.deadline=now+frames.Timeout;return true;
         }
         if(self.phase==2){
@@ -122,14 +132,21 @@ class Slot {
         }
         if(self.phase==4){
             const result=self.frame.ReadStep(self.origin);if(result==-1){return false;}if(result==-2){self.Error(config,502,now);return true;}
-            if(result==1){self.CloseOrigin();if(!self.frame.StartWrite(false,config.upstreamBytes,config.proto)){self.Error(config,502,now);return true;}self.phase=5;self.deadline=now+frames.Timeout;}
+            if(result==1){self.CloseOrigin();if(!self.frame.StartWriteMode(false,config.upstreamBytes,config.proto,self.persistent)){self.Error(config,502,now);return true;}self.phase=5;self.deadline=now+frames.Timeout;}
             return true;
         }
-        const result=self.frame.WriteStep(self.client);if(result==-1){return false;}if(result==1||result==-2){self.Finish();}return true;
+        const result=self.frame.WriteStep(self.client);if(result==-1){return false;}
+        if(result==-2){self.Finish();return true;}
+        if(result==1){
+            if(!self.persistent){self.Finish();return true;}
+            if(!self.frame.ResumeRequest(self.carry,self.carryLength)){self.Finish();return true;}
+            self.buffered=self.carryLength>0;self.carryLength=0;self.phase=1;self.deadline=now+frames.Timeout;
+        }
+        return true;
     }
 }
 fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
-    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),client:-1,origin:-1,phase:0,head:false,deadline:0,pollHandle:0,pollInterest:0});}
+    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,persistent:false,buffered:false,client:-1,origin:-1,phase:0,head:false,deadline:0,pollHandle:0,pollInterest:0});}
     const table=new Readiness{data:Bytes.New((capacity+1)*16)};
     const window=table.data;
     Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;
@@ -138,6 +155,7 @@ fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
         var free=false;var nearest=(Time.NowUs()/1000)+1000;
         for j in 0..capacity{
             const slot=slots.Get(j);
+            if(slot.phase==1&&slot.buffered){slot.Step(config,Time.NowUs()/1000);}
             if(slot.phase==2){slot.Step(config,Time.NowUs()/1000);}
             if(slot.phase==0){free=true;}else{nearest=Math.Imin(nearest,slot.deadline);}
             slot.UpdateInterest(table,j+1);
@@ -153,7 +171,7 @@ fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
             if(slot.phase!=0){
                 const ready=table.Ready(index+1);const now=Time.NowUs()/1000;
                 if(ready>=16){Fail("invalid registered socket");return;}
-                if(ready>0||now>=slot.deadline){const progressed=slot.Step(config,now);if(!progressed&&ready>=4){slot.TerminalReady(config,now);}if(slot.phase==2){slot.Step(config,Time.NowUs()/1000);}}
+                if(ready>0||now>=slot.deadline||slot.buffered){const progressed=slot.Step(config,now);if(!progressed&&ready>=4){slot.TerminalReady(config,now);}if(slot.phase==2){slot.Step(config,Time.NowUs()/1000);}}
             }
         }
         cursor=(cursor+1)%capacity;

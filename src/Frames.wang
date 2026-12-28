@@ -25,9 +25,11 @@ pub class Frame {
     pathEnd:int32;
     hostIndex:int32;
     head:bool;
+    connectionClose:bool;
     status:int32;
     outLength:int32;
     used:int32;
+    scanStart:int32;
     parsed:bool;
     readRequest:bool;
     readHead:bool;
@@ -37,6 +39,8 @@ pub class Frame {
     hostPrefix:bytes;
     forwardedHost:bytes;
     finalHeaders:bytes;
+    persistentHeaders:bytes;
+    closeToken:bytes;
 
     fn ConnectionOptions(span:Span)->bool{
         var start=span.valueStart;const data=self.data;
@@ -44,6 +48,7 @@ pub class Frame {
             var stop=start;while(stop<span.valueEnd && data[stop]!=44){stop+=1;}
             var a=start;var b=stop;while(a<b&&(data[a]==32||data[a]==9)){a+=1;}while(b>a&&(data[b-1]==32||data[b-1]==9)){b-=1;}
             if(b<=a||b-a>128){return false;}for j in a..b{if(!Token(data[j])){return false;}}
+            if(Equal(data,a,b,self.closeToken,true)){self.connectionClose=true;}
             const kind=FindKind(self,a,b);if(kind==1||kind==2||kind==3){return false;}
             for j in 0..self.count{const h=self.headers.Get(j);if(SameSpan(data,a,b,h.start,h.colon)){h.skip=true;}}
             if(stop==span.valueEnd){return true;}start=stop+1;
@@ -52,7 +57,7 @@ pub class Frame {
     }
 
     pub fn Parse(end:int32,request:bool,headResponse:bool)->bool{
-        self.count=0;self.firstEnd=0;self.bodyOffset=0;self.bodyLength=0;self.length=0;self.pathStart=0;self.pathEnd=0;self.hostIndex=-1;self.head=false;self.status=0;
+        self.count=0;self.firstEnd=0;self.bodyOffset=0;self.bodyLength=0;self.length=0;self.pathStart=0;self.pathEnd=0;self.hostIndex=-1;self.head=false;self.connectionClose=false;self.status=0;
         if(end<1||end>MaximumHeader){return false;}
         const data=self.data;for i in 0..end{const c=data[i];if((c<32&&c!=9&&c!=10&&c!=13)||c>126){return false;}}
         const first=LineEnd(data,0,end+2);if(first<1){return false;}self.firstEnd=first;
@@ -102,32 +107,49 @@ pub class Frame {
         if(self.outLength+end-start>self.output.Len()){return false;}for i in start..end{self.output[self.outLength]=data[i];self.outLength+=1;}return true;
     }
 
-    pub fn Encode(request:bool,upstream:bytes,forwardedProto:bytes)->bool{
+    pub fn EncodeMode(request:bool,upstream:bytes,forwardedProto:bytes,persistent:bool)->bool{
         self.outLength=0;if(!self.Append(self.data,0,self.firstEnd+2)){return false;}
         if(request){
             const host=self.headers.Get(self.hostIndex);
             if(!self.Append(self.hostPrefix,0,self.hostPrefix.Len() as int32)||!self.Append(upstream,0,upstream.Len() as int32)||!self.Append(self.forwardedHost,0,self.forwardedHost.Len() as int32)||!self.Append(self.data,host.valueStart,host.valueEnd)||!self.Append(forwardedProto,0,forwardedProto.Len() as int32)){return false;}
         }
         for i in 0..self.count{const h=self.headers.Get(i);if(!h.skip&&!self.Append(self.data,h.start,h.end+2)){return false;}}
+        if(!request&&persistent){return self.Append(self.persistentHeaders,0,self.persistentHeaders.Len() as int32);}
         return self.Append(self.finalHeaders,0,self.finalHeaders.Len() as int32);
     }
 
+    pub fn Encode(request:bool,upstream:bytes,forwardedProto:bytes)->bool{return self.EncodeMode(request,upstream,forwardedProto,false);}
+
     // Step result: 1 complete, 0 positive progress, -1 would block, -2 error/EOF.
-    pub fn StartRead(request:bool,headResponse:bool){self.used=0;self.parsed=false;self.head=false;self.readRequest=request;self.readHead=headResponse;}
+    pub fn StartRead(request:bool,headResponse:bool){self.used=0;self.scanStart=0;self.parsed=false;self.head=false;self.connectionClose=false;self.readRequest=request;self.readHead=headResponse;}
+    pub fn ResumeRequest(carry:bytes,count:int32)->bool{
+        if(count<0||count>MaximumHeader+4||count>carry.Len()){return false;}
+        self.StartRead(true,false);for i in 0..count{self.data[i]=carry[i];}self.used=count;return true;
+    }
+    fn InspectRead()->int32{
+        if(!self.parsed){
+            const end=HeadEnd(self.data,self.scanStart,self.used);
+            if(end>=0){if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;}
+            else{self.scanStart=Math.Imax(0,self.used-3) as int32;if(self.used>=MaximumHeader+4){return -2;}}
+        }
+        if(self.parsed&&self.used>=self.bodyOffset+self.bodyLength){
+            if(!self.readRequest&&self.used!=self.bodyOffset+self.bodyLength){return -2;}
+            return 1;
+        }
+        return 0;
+    }
     pub fn ReadStep(conn:int64)->int32{
-        const buffer=self.data;
+        const buffered=self.InspectRead();if(buffered!=0){return buffered;}
         var allowed=MaximumHeader+4-self.used;if(self.parsed){allowed=self.bodyOffset+self.bodyLength-self.used;}
         if(allowed<=0){return -2;}
         const amount=Math.Imin(allowed,65536) as int32;
-        const n=Net.TryTcpRecvInto(conn,buffer,self.used,amount);if(n==-1){return -1;}if(n<=0){return -2;}
-        const before=self.used;self.used+=n;
-        if(!self.parsed){const end=HeadEnd(buffer,before-3,self.used);if(end>=0){if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;}}
-        if(self.parsed&&self.used>=self.bodyOffset+self.bodyLength){if(self.used==self.bodyOffset+self.bodyLength){return 1;}return -2;}
-        return 0;
+        const n=Net.TryTcpRecvInto(conn,self.data,self.used,amount);if(n==-1){return -1;}if(n<=0){return -2;}
+        self.used+=n;return self.InspectRead();
     }
-    pub fn StartWrite(request:bool,upstream:bytes,forwardedProto:bytes)->bool{
-        self.headSent=0;self.bodySent=0;return self.Encode(request,upstream,forwardedProto);
+    pub fn StartWriteMode(request:bool,upstream:bytes,forwardedProto:bytes,persistent:bool)->bool{
+        self.headSent=0;self.bodySent=0;return self.EncodeMode(request,upstream,forwardedProto,persistent);
     }
+    pub fn StartWrite(request:bool,upstream:bytes,forwardedProto:bytes)->bool{return self.StartWriteMode(request,upstream,forwardedProto,false);}
     pub fn StartReply(response:bytes)->bool{
         self.headSent=0;self.bodySent=0;self.bodyLength=0;self.outLength=0;
         return self.Append(response,0,response.Len() as int32);
@@ -179,7 +201,7 @@ pub fn New()->Frame {
     rules.Push(new Rule{name:b"keep-alive",kind:5});rules.Push(new Rule{name:b"proxy-connection",kind:5});rules.Push(new Rule{name:b"proxy-authorization",kind:5});rules.Push(new Rule{name:b"proxy-authenticate",kind:5});rules.Push(new Rule{name:b"te",kind:5});rules.Push(new Rule{name:b"trailer",kind:5});
     rules.Push(new Rule{name:b"forwarded",kind:6});rules.Push(new Rule{name:b"x-real-ip",kind:6});rules.Push(new Rule{name:b"true-client-ip",kind:6});rules.Push(new Rule{name:b"cf-connecting-ip",kind:6});rules.Push(new Rule{name:b"proxy",kind:6});rules.Push(new Rule{name:b"via",kind:6});rules.Push(new Rule{name:b"x-original-url",kind:6});rules.Push(new Rule{name:b"x-rewrite-url",kind:6});rules.Push(new Rule{name:b"x-http-method-override",kind:6});rules.Push(new Rule{name:b"x-method-override",kind:6});rules.Push(new Rule{name:b"x-http-method",kind:6});rules.Push(new Rule{name:b"x-forwarded-",kind:7});
     const methods:List<bytes> =List.New();methods.Push(b"GET");methods.Push(b"HEAD");methods.Push(b"POST");methods.Push(b"PUT");methods.Push(b"PATCH");methods.Push(b"DELETE");methods.Push(b"OPTIONS");
-    return new Frame{data:Bytes.New(BufferSize),output:Bytes.New(MaximumHeader+512),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,status:0,outLength:0,used:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n"};
+    return new Frame{data:Bytes.New(BufferSize),output:Bytes.New(MaximumHeader+512),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,connectionClose:false,status:0,outLength:0,used:0,scanStart:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n",persistentHeaders:b"Connection: keep-alive\r\n\r\n",closeToken:b"close"};
 }
 fn Lower(value:int32)->int32{if(value>=65 && value<=90){return value+32;}return value;}
 fn AlphaNum(value:int32)->bool{return (value>=48 && value<=57)||(value>=65 && value<=90)||(value>=97 && value<=122);}

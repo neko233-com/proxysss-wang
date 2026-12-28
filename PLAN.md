@@ -10,7 +10,8 @@
 
 ## P0: production fundamentals
 
-- [ ] HTTP/1.1 keepalive, bounded upstream pool and correct per-message framing. Add request/connection lifetime and idle caps; replay is opt-in only for safe idempotent requests. Validate mixed request sequence, upstream closes, no cross-request bytes or ambiguous framing. No automatic replay of POST.
+- [x] Downstream event-mode HTTP/1.1 keep-alive (64 exchange cap) and exact bounded FIFO pipeline carry, per-message/idle deadlines; Mac VM/native 5/5 and mixed GET/binary POST/HEAD, partial carry, cap, idle isolation and close smoke pass. Linux Kiri gate pending.
+- [ ] Bounded upstream keep-alive pool, correct response framing/reuse, stale close handling and safe idempotent retry policy. No automatic replay of POST. Validate no cross-request bytes or ambiguous framing.
 - [ ] Streaming body relay with bounded high/low watermarks; validate content-length and chunked encoding/trailers, partial write and slow downstream. Keep memory independent of arbitrary body size; test small synthetic fragments, malformed chunks, cancellation and oversized declared body without large files.
 - [ ] True async connect start/poll/finish with deadline and cancellation; retain literal origin allowlist. Validate pending/refused/connect-timeout and close exactly once. Current open is synchronously bounded 100 ms and loopback only.
 - [ ] Native readiness scale: first measure handle lookup/dup/poll syscall costs; evaluate epoll (Linux), kqueue (macOS), IOCP (Windows) with ownership-safe registration and stale completion rejection, not unconditional platform abstractions. Structured coroutine task cancellation, deadline timer queue, bounded admission and fair scheduling; compare against current fixed-slot reference with equivalent byte/framing contract.

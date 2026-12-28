@@ -41,3 +41,13 @@ fn TargetValidation(){
     Assert(!Parse(frame,"GET http://example.com/ HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET //example.com/ HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/../other HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/%2e%2e/other HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/%2Fother HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api#fragment HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api;param/other HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/%41 HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api?x=%0d%0a HTTP/1.1\r\nHost: localhost",true,false));
     Assert(frames.ValidPath(b"/"));Assert(frames.ValidPath(b"/api"));Assert(!frames.ValidPath(b"/api?x=1"));
 }
+
+@Test
+fn PersistentConnectionHeader(){
+    const frame=frames.New();
+    Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Foo",true,false));Assert(!frame.connectionClose);
+    Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nConnection: CLOSE",true,false));Assert(frame.connectionClose);
+    Assert(Parse(frame,"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close",false,false));
+    Assert(frame.EncodeMode(false,b"",b"",true));Assert(frame.output.Slice(0,frame.outLength).AsString().Contains("Connection: keep-alive\r\n\r\n"));
+    Assert(frame.Encode(false,b"",b""));Assert(frame.output.Slice(0,frame.outLength).AsString().Contains("Connection: close\r\n\r\n"));
+}
