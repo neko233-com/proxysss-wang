@@ -50,6 +50,17 @@ class Serial {
         frame.WriteSerial(conn,false,config.upstreamBytes,config.proto,(Time.NowUs()/1000)+frames.Timeout);
     }
 }
+// Stable 16-byte little-endian readiness records. High bytes and ready bits
+// remain zero until Net.TcpPoll writes a fresh readiness mask.
+class Readiness {
+    data:bytes;
+    fn Set(index:int32,handle:int64,interest:int32){
+        const offset=index*16;var value=handle;
+        for k in 0..8{self.data[offset+k]=(value%256) as int32;value=value/256;}
+        self.data[offset+8]=interest;self.data[offset+9]=0;self.data[offset+10]=0;self.data[offset+11]=0;
+    }
+    fn Ready(index:int32)->int32{return self.data[index*16+12] as int32;}
+}
 // Fixed slot states: 0 idle, 1 read request, 2 bounded loopback connect,
 // 3 write upstream, 4 read upstream response, 5 write client response.
 class Slot {
@@ -59,6 +70,8 @@ class Slot {
     phase:int32;
     head:bool;
     deadline:int64;
+    pollHandle:int64;
+    pollInterest:int32;
     fn Begin(client:int64,now:int64){
         self.client=client;self.origin=-1;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;
         self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
@@ -71,6 +84,19 @@ class Slot {
         else if(status==404){if(self.head){ok=self.frame.StartReply(config.missingHead);}else{ok=self.frame.StartReply(config.missing);}}
         else{if(self.head){ok=self.frame.StartReply(config.failedHead);}else{ok=self.frame.StartReply(config.failed);}}
         if(!ok){self.Finish();return;}self.deadline=now+frames.Timeout;self.phase=5;
+    }
+    fn TerminalReady(config:Gateway,now:int64){
+        if(self.phase==1){self.head=self.frame.head;self.Error(config,400,now);}
+        else if(self.phase==3||self.phase==4){self.Error(config,502,now);}
+        else{self.Finish();}
+    }
+    fn UpdateInterest(table:Readiness,index:int32){
+        var handle:int64=0;var interest:int32=0;
+        if(self.phase==1){handle=self.client;interest=1;}
+        else if(self.phase==3){handle=self.origin;interest=2;}
+        else if(self.phase==4){handle=self.origin;interest=1;}
+        else if(self.phase==5){handle=self.client;interest=2;}
+        if(handle!=self.pollHandle||interest!=self.pollInterest){table.Set(index,handle,interest);self.pollHandle=handle;self.pollInterest=interest;}
     }
     fn Step(config:Gateway,now:int64)->bool{
         if(self.phase==0){return false;}
@@ -86,7 +112,7 @@ class Slot {
         if(self.phase==2){
             // Recoverable literal IPv4 open is currently bounded blocking. Only
             // loopback origins are admitted; this 100ms bound is not an async connect.
-            self.origin=Net.TryTcpOpen(config.upstream,100);
+            self.origin=Net.TryTcpOpen(config.upstream,Math.Imin(100,self.deadline-now) as int32);
             if(self.origin<=0||!self.frame.StartWrite(true,config.upstreamBytes,config.proto)){self.Error(config,502,now);return true;}
             Net.TcpSetNonblocking(self.origin,true);self.phase=3;return true;
         }
@@ -103,16 +129,40 @@ class Slot {
     }
 }
 fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
-    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),client:-1,origin:-1,phase:0,head:false,deadline:0});}
-    Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var idlePolls:int32=0;
+    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),client:-1,origin:-1,phase:0,head:false,deadline:0,pollHandle:0,pollInterest:0});}
+    const table=new Readiness{data:Bytes.New((capacity+1)*16)};
+    const window=table.data;
+    Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
-        var progress=false;var active=false;
-        for j in 0..capacity{const slot=slots.Get((cursor+j)%capacity);if(slot.phase!=0){active=true;if(slot.Step(config,Time.NowUs()/1000)){progress=true;}}}
+        var free=false;var nearest=(Time.NowUs()/1000)+1000;
+        for j in 0..capacity{
+            const slot=slots.Get(j);
+            if(slot.phase==2){slot.Step(config,Time.NowUs()/1000);}
+            if(slot.phase==0){free=true;}else{nearest=Math.Imin(nearest,slot.deadline);}
+            slot.UpdateInterest(table,j+1);
+        }
+        if(free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
+        const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
+        const result=Net.TcpPoll(window,0,capacity+1,wait);
+        if(result<0){Fail("readiness wait failed");return;}
+        // One step per ready slot per turn; a completed request may start its
+        // bounded loopback connect immediately, avoiding a pointless poll.
+        for j in 0..capacity{
+            const index=(cursor+j)%capacity;const slot=slots.Get(index);
+            if(slot.phase!=0){
+                const ready=table.Ready(index+1);const now=Time.NowUs()/1000;
+                if(ready>=16){Fail("invalid registered socket");return;}
+                if(ready>0||now>=slot.deadline){const progressed=slot.Step(config,now);if(!progressed&&ready>=4){slot.TerminalReady(config,now);}if(slot.phase==2){slot.Step(config,Time.NowUs()/1000);}}
+            }
+        }
         cursor=(cursor+1)%capacity;
-        var accepted=0;
-        for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(slot.phase==0){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,Time.NowUs()/1000);accepted+=1;progress=true;}}}
-        if(progress){idlePolls=0;}else if(active&&idlePolls<4){idlePolls+=1;}else{Time.SleepMs(1);idlePolls=0;}
+        const listenerReady=table.Ready(0);
+        if(listenerReady>=4){Fail("listener readiness error");return;}
+        if(listenerReady>0){
+            var accepted=0;
+            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(slot.phase==0){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,Time.NowUs()/1000);accepted+=1;}}}
+        }
     }
 }
 fn Failure(status:string,reason:string,head:bool)->bytes{
@@ -120,12 +170,12 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
 }
 
 fn main(){
-    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=16;var serial=false;var i:int32=0;
+    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=16;var serial=true;var i:int32=0;
     while(i<args.Len()){
         const key=args.Get(i);if(key=="--version"){Io.Println("proxysss-wang 0.1.0");return;}
         if(i+1>=args.Len()){Fail("missing flag value");return;}
         i+=1;const value=args.Get(i);
-        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value!="event"){Fail("mode must be event or serial");return;}}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{Fail("mode must be event or serial");return;}}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
         i+=1;
     }
     if(!Loopback(listen,true)||!Loopback(upstream,false)||!HostValid(host)||!frames.ValidPath(prefix.AsBytes())||prefix.Contains("?")||(prefix!="/" && prefix.EndsWith("/"))||listen==upstream){Fail("require explicit loopback upstream, valid host and path");return;}

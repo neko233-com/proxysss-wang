@@ -53,11 +53,12 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
     do_GET = do_POST = do_HEAD = respond
 
-def call(port, request, suffix=b''):
+def call(port, request, suffix=b'', half_close=False):
     with socket.create_connection(('127.0.0.1', port), timeout=4) as conn:
         conn.settimeout(5)
         conn.sendall(request)
         if suffix: conn.sendall(suffix)
+        if half_close: conn.shutdown(socket.SHUT_WR)
         chunks = []
         while True:
             try: chunk = conn.recv(65536)
@@ -107,6 +108,7 @@ def main():
         assert call(port, b'GET /api/short HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
         assert call(port, b'GET /api/reset HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 502
         assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n')[0] == 200
+        assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n', half_close=True)[0] == 200
         if args.mode == 'event':
             partial = b'GET /api HTTP/1.1\r\nHost: localhost\r\n'
             valid = b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n'
