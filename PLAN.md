@@ -1,15 +1,29 @@
 # Wang gateway parity plan
 
-- [x] Independent project; upstream Rust `neko233-com/proxysss` main observed `ff232396937f09bca33e7d4524086831c85e5df4` is a contract/performance comparison, not copied or modified.
-- [x] Native macOS baseline, bounded HTTP/1.1 bytes, exact host and segment path route, fixed loopback origin, failure isolation and synthetic smoke.
-- [x] Fixed reusable frame parser: VM/native 4/4 on exact production parser; numeric self-loop guard; allocation-free monotonic timing.
-- [x] Static Linux x64 serial gateway: Linux musl cannot dynamically load `libc.so.6` from the initial FFI-based TCP transport (`f626761`); replacement using recoverable native APIs passes Mac ownership, native/VM parser tests 4/4 each and actual localhost smoke; Kiri 5,000 sequential replies and fixed 5,672 KiB RSS with zero cgroup OOM; comparison C=1/8/32 all zero errors (see bench evidence).
-- [ ] Fair baseline benchmarks with exact artifacts, fixed 1 KiB response, C=1/8/32 and matched connection life cycles. No Rust or nginx performance superiority claimed.
-- [x] Fixed-slot event loop: native macOS slow client isolation, bounded cap, timeout and reuse; serial comparison mode retained.
-- [x] Initial event loop Kiri: slow-client isolation, timeout and stable 15,332 KiB RSS for 5,000 requests. C=1/8/32: 348/2166/15420 req/s; low-concurrency performance gate failed. Keep serial default.
-- [ ] Readiness-driven event mode with `Net.TcpPoll`, then exact Kiri performance/RSS and fairness; asynchronous connect, longer load and resource/FD acceptance. No unlimited per-client processes or threads.
-- [ ] Zero-copy or bounded streaming HTTP body forwarding, chunked framing, persistent connection pools and WebSocket upgrade with protocol invariants.
-- [ ] Strict multi-route configuration, hostname/path normalization policy, explicit origins, graceful reload and health/weighted routing. Add access logs without credential/body disclosure.
-- [ ] TLS termination and upstream trust, HTTP/2/3 where justified, TCP/UDP forwarding, rate/connection/memory limits, security review and adversarial tests.
-- [ ] Static sites/ranges, caching, compression, optional scripts/plugins, administration/observability; compare Rust configuration and deployment semantics.
-- [ ] Production Linux x64 acceptance and sustained resource/throughput validation; Windows/macOS parity second. No deployment or release before security and reliability gates.
+## Verified baseline
+
+- [x] Independent local project. Public Rust `neko233-com/proxysss` main observed `ff232396937f09bca33e7d4524086831c85e5df4` is a contract reference, not changed or copied.
+- [x] Bounded HTTP/1.1 byte-exact reverse proxy; exact host and path segment matching, one fixed loopback IPv4 origin, strict framing and failure isolation. Native macOS synthetic protocol smoke and 4/4 parser tests VM/native.
+- [x] Static Linux x64 serial mode: replaced initial FFI failure with Wang native recoverable networking. Kiri 5,000 sequential requests all success, RSS 5,672 KiB, cgroup OOM counters zero.
+- [x] Fixed-slot event loop slow-peer isolation, cap, deadline and slot reuse on Mac and Kiri. Initial timer-based event loop failed C1/C8 performance; retained historical evidence only.
+- [x] Readiness event mode with caller-owned `Net.TcpPoll` records, bounded monotonic deadlines, rotating slot fairness, write interest only for pending output. Exact benchmark candidate `5ca0d17e7addc3110875b3649dbbed3b8f8408b0` with Wang `8883c00f`. Kiri C1/8/32 Wang 6,917/15,443/16,540 QPS vs same-run minimal Go 6,279/13,361/13,684; P95 .180/.830/3.100 ms vs .214/1.163/4.242 ms; zero errors; 5,000 requests RSS stable ~15 MiB; slow peer isolated. See [receipts](bench/README.md) for actual conditions. Default 32-slot readiness mode now matches the tested settings, `--mode serial` remains available with lower RSS.
+
+## P0: production fundamentals
+
+- [ ] HTTP/1.1 keepalive, bounded upstream pool and correct per-message framing. Add request/connection lifetime and idle caps; replay is opt-in only for safe idempotent requests. Validate mixed request sequence, upstream closes, no cross-request bytes or ambiguous framing. No automatic replay of POST.
+- [ ] Streaming body relay with bounded high/low watermarks; validate content-length and chunked encoding/trailers, partial write and slow downstream. Keep memory independent of arbitrary body size; test small synthetic fragments, malformed chunks, cancellation and oversized declared body without large files.
+- [ ] True async connect start/poll/finish with deadline and cancellation; retain literal origin allowlist. Validate pending/refused/connect-timeout and close exactly once. Current open is synchronously bounded 100 ms and loopback only.
+- [ ] Native readiness scale: first measure handle lookup/dup/poll syscall costs; evaluate epoll (Linux), kqueue (macOS), IOCP (Windows) with ownership-safe registration and stale completion rejection, not unconditional platform abstractions. Structured coroutine task cancellation, deadline timer queue, bounded admission and fair scheduling; compare against current fixed-slot reference with equivalent byte/framing contract.
+- [ ] TLS termination and verified upstream TLS (certificate/SNI/trust, bounded handshake, expiry and rotation; no bypass); security review before any non-loopback listener. Explicit host/path/config validation, virtual-host routing, reload with rollback and scoped config permissions.
+- [ ] Rate and connection limits (per route/peer, max headers/body/in-flight, handshake/idle budget), bounded failure behavior, no secret leakage. Test malformed/duplicate headers, abusive slow peers, reset, backpressure and overload with small controlled samples.
+- [ ] Observability: structured logs excluding credentials and bodies; request ID handling, counters, latency buckets, current/peak connections, errors/timeout/overload, memory and FD counts; local health and readiness. Avoid unbounded labels or per-request retained state.
+- [ ] Sustained Linux x64 load and mixed keepalive/streaming acceptance with exact artifacts, matched Go and real Rust proxysss/native nginx where feasible, fixed source/settings, RSS/CPU/FD and tail latency. No production parity inferred from current short emulated loopback test. Windows/macOS/mobile policy separately.
+
+## P1: protocol and operation
+
+- [ ] HTTP/2 (multiplexing, per-stream flow control, HPACK bounds, cancellation); HTTP/3/QUIC only after TLS and HTTP/2 correctness / review, use mature interoperable primitives, not handwritten crypto. Validate interoperability and resource caps before performance claims.
+- [ ] WebSocket bounded duplex forwarding and TCP/UDP routes with explicit destinations, idle limits, backpressure and authorization. No open relay.
+- [ ] Multi-route pools, health/weighted routing, bounded retries, graceful drain/reload; static sites/ranges, caching and compression with explicit resource budgets.
+- [ ] Optional scripts/plugins and administration only after sandbox, audit permissions and configuration safety are defined. Rust YAML/configuration/operations migration checklist; no full nginx/Rust replacement claim before contract and acceptance gates.
+
+No public deployment, release, GitHub Actions or paid service is authorized by this checklist. 本阶段只验证回环负载，后续优先连接复用、流式转发、真异步连接、TLS、限流与可观测性；未经安全验收不开放公网。
