@@ -14,7 +14,9 @@ fn RequestFraming(){
     Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: content-length",true,false));
     Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length : 1",true,false));
     Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\n folded",true,false));
-    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262145",true,false));
+    Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262145",true,false));
+    Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 67108864",true,false));
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 67108865",true,false));
     Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262144",true,false));
 }
 @Test

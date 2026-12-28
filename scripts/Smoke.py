@@ -11,13 +11,32 @@ from pathlib import Path
 
 received = []
 payload = bytes([0, 255, 128, 13, 10, 42])
+stream_payload = bytes(range(256)) * 1200  # 300 KiB in memory, no disk fixture
+upload_started = threading.Event()
+download_continue = threading.Event()
 
 class Origin(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *args): pass
     def respond(self):
-        body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        length = int(self.headers.get('Content-Length', '0'))
+        if self.path.endswith('/stream-upload'):
+            first = self.rfile.read(4096)
+            upload_started.set()
+            body = first + self.rfile.read(length-len(first))
+        else:
+            body = self.rfile.read(length)
         received.append((self.command, self.path, dict(self.headers), body))
+        if self.path.endswith('/stream-download') or self.path.endswith('/stream-truncated'):
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(stream_payload)))
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.end_headers()
+            self.wfile.write(stream_payload[:4096]); self.wfile.flush()
+            if self.path.endswith('/stream-download'):
+                if download_continue.wait(2): self.wfile.write(stream_payload[4096:])
+            self.close_connection = True
+            return
         if self.path.endswith('/reset'):
             self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
             self.close_connection = True
@@ -129,6 +148,44 @@ def keepalive_smoke(port):
             assert reader.read(1)==b''
     print('keepalive/pipeline passed: FIFO mixed methods/binary body, partial header carry, request cap 64, reused slow-peer isolation')
 
+
+def streaming_smoke(port):
+    prefix=stream_payload[:4096]
+    last=b'GET /api?after-stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+    before=len(received)
+    with socket.create_connection(('127.0.0.1',port),timeout=4) as conn:
+        conn.settimeout(4)
+        with conn.makefile('rb') as reader:
+            request=(f'POST /api/stream-upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(stream_payload)}\r\n\r\n').encode()
+            conn.sendall(request+prefix)
+            assert upload_started.wait(1.5), 'origin did not receive prefix before upload completed'
+            conn.sendall(stream_payload[len(prefix):]+last)
+            assert read_response(reader)[0:3:2]==(201,payload)
+            assert read_response(reader)[0:3:2]==(200,payload)
+            assert reader.read(1)==b''
+    assert received[before][3]==stream_payload and received[before+1][1]=='/api?after-stream'
+    with socket.create_connection(('127.0.0.1',port),timeout=4) as conn:
+        conn.settimeout(4)
+        with conn.makefile('rb') as reader:
+            conn.sendall(b'GET /api/stream-download HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            assert reader.readline().startswith(b'HTTP/1.1 200 ')
+            fields={}
+            while True:
+                line=reader.readline();assert line
+                if line==b'\r\n':break
+                name,value=line.split(b':',1);fields[name.lower()]=value.strip()
+            assert int(fields[b'content-length'])==len(stream_payload)
+            assert reader.read(len(prefix))==prefix, 'client did not receive prefix before origin completed'
+            download_continue.set()
+            assert reader.read(len(stream_payload)-len(prefix))==stream_payload[len(prefix):]
+            conn.sendall(last);assert read_response(reader)[0:3:2]==(200,payload);assert reader.read(1)==b''
+    status, header, partial=call(port,b'GET /api/stream-truncated HTTP/1.1\r\nHost: localhost\r\n\r\n')
+    assert status==200 and b'content-length: 307200' in header and partial==prefix, (status,len(partial))
+    assert b'HTTP/1.1' not in partial
+    assert call(port,b'POST /api HTTP/1.1\r\nHost: localhost\r\nContent-Length: 67108865\r\n\r\n')[0]==400
+    assert call(port,b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n')[0]==200
+    print('streaming passed: early producer and consumer prefix, exact 300 KiB binary bodies, pipeline/keepalive tail, late truncation close, oversized declaration rejected')
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('binary', type=Path)
@@ -172,6 +229,7 @@ def main():
         assert call(port, b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n', half_close=True)[0] == 200
         if args.mode == 'event':
             keepalive_smoke(port)
+            streaming_smoke(port)
             partial = b'GET /api HTTP/1.1\r\nHost: localhost\r\n'
             valid = b'GET /api HTTP/1.1\r\nHost: localhost\r\n\r\n'
             with socket.create_connection(('127.0.0.1', port), timeout=4) as slow:

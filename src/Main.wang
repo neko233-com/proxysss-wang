@@ -62,12 +62,18 @@ class Readiness {
     fn Ready(index:int32)->int32{return self.data[index*16+12] as int32;}
 }
 // Fixed slot states: 0 idle, 1 read request, 2 bounded loopback connect,
-// 3 write upstream, 4 read upstream response, 5 write client response, 6 pending origin connect.
+// 3 write upstream prefix, 4 read upstream response, 5 write client prefix, 6 pending origin connect.
+const ReadRequestChunk:int32=7;
+const WriteRequestChunk:int32=8;
+const ReadResponseChunk:int32=9;
+const WriteResponseChunk:int32=10;
 class Slot {
     frame:frames.Frame;
     carry:bytes;
     carryLength:int32;
     requests:int32;
+    requestRemaining:int32;
+    responseRemaining:int32;
     persistent:bool;
     buffered:bool;
     client:int64;
@@ -79,13 +85,13 @@ class Slot {
     pollHandle:int64;
     pollInterest:int32;
     fn Begin(client:int64,now:int64){
-        self.client=client;self.origin=-1;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.persistent=false;self.buffered=false;
+        self.client=client;self.origin=-1;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.requestRemaining=0;self.responseRemaining=0;self.persistent=false;self.buffered=false;
         self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
     }
     fn CloseOrigin(){if(self.origin>0){Net.Close(self.origin);self.origin=-1;}}
-    fn Finish(){self.CloseOrigin();if(self.client>0){Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;}
+    fn Finish(){self.CloseOrigin();if(self.client>0){Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;}
     fn Error(config:Gateway,status:int32,now:int64){
-        self.CloseOrigin();self.persistent=false;self.carryLength=0;self.buffered=false;var ok=false;
+        self.CloseOrigin();self.persistent=false;self.carryLength=0;self.buffered=false;self.requestRemaining=0;self.responseRemaining=0;var ok=false;
         if(status==400){if(self.head){ok=self.frame.StartReply(config.badHead);}else{ok=self.frame.StartReply(config.bad);}}
         else if(status==404){if(self.head){ok=self.frame.StartReply(config.missingHead);}else{ok=self.frame.StartReply(config.missing);}}
         else{if(self.head){ok=self.frame.StartReply(config.failedHead);}else{ok=self.frame.StartReply(config.failed);}}
@@ -93,15 +99,17 @@ class Slot {
     }
     fn TerminalReady(config:Gateway,now:int64){
         if(self.phase==1){if(self.frame.used==0){self.Finish();}else{self.head=self.frame.head;self.Error(config,400,now);}}
-        else if(self.phase==3||self.phase==4||self.phase==6){self.Error(config,502,now);}
+        else if(self.phase==ReadRequestChunk){self.Error(config,400,now);}
+        else if(self.phase==3||self.phase==4||self.phase==6||self.phase==WriteRequestChunk){self.Error(config,502,now);}
+        // After any response prefix may have been sent, never emit a second HTTP status.
         else{self.Finish();}
     }
     fn UpdateInterest(table:Readiness,index:int32){
         var handle:int64=0;var interest:int32=0;
-        if(self.phase==1){handle=self.client;interest=1;}
-        else if(self.phase==3||self.phase==6){handle=self.origin;interest=2;}
-        else if(self.phase==4){handle=self.origin;interest=1;}
-        else if(self.phase==5){handle=self.client;interest=2;}
+        if(self.phase==1||self.phase==ReadRequestChunk){handle=self.client;interest=1;}
+        else if(self.phase==3||self.phase==6||self.phase==WriteRequestChunk){handle=self.origin;interest=2;}
+        else if(self.phase==4||self.phase==ReadResponseChunk){handle=self.origin;interest=1;}
+        else if(self.phase==5||self.phase==WriteResponseChunk){handle=self.client;interest=2;}
         if(handle!=self.pollHandle||interest!=self.pollInterest){table.Set(index,handle,interest);self.pollHandle=handle;self.pollInterest=interest;}
     }
     fn CompleteConnect(config:Gateway,now:int64)->bool{
@@ -112,7 +120,7 @@ class Slot {
     }
     fn Step(config:Gateway,now:int64)->bool{
         if(self.phase==0){return false;}
-        if(now>=self.deadline){if(self.phase==1){if(self.frame.used==0){self.Finish();}else{self.head=self.frame.head;self.Error(config,400,now);}}else if(self.phase!=5){self.Error(config,502,now);}else{self.Finish();}return true;}
+        if(now>=self.deadline){if(self.phase==1){if(self.frame.used==0){self.Finish();}else{self.head=self.frame.head;self.Error(config,400,now);}}else if(self.phase==ReadRequestChunk){self.Error(config,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk){self.Finish();}else{self.Error(config,502,now);}return true;}
         if(self.phase==1){
             self.buffered=false;
             const result=self.frame.ReadStep(self.client);if(result==-1){return false;}
@@ -121,9 +129,15 @@ class Slot {
             self.head=self.frame.head;
             if(!self.frame.Matches(config.host,config.path)){self.Error(config,404,now);return true;}
             self.requests+=1;self.persistent=!self.frame.connectionClose&&self.requests<64;
-            const end=self.frame.bodyOffset+self.frame.bodyLength;self.carryLength=self.frame.used-end;
-            if(self.carryLength<0||self.carryLength>self.carry.Len()||(self.frame.connectionClose&&self.carryLength>0)){self.Error(config,400,now);return true;}
-            if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[end+i];}}else{self.carryLength=0;}
+            const declared=self.frame.bodyLength;
+            const available=self.frame.used-self.frame.bodyOffset;
+            const prefix=Math.Imin(declared,available) as int32;
+            self.requestRemaining=declared-prefix;self.carryLength=available-prefix;
+            if(prefix<0||self.carryLength<0||self.carryLength>self.carry.Len()||(self.frame.connectionClose&&self.carryLength>0)){self.Error(config,400,now);return true;}
+            if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[self.frame.bodyOffset+prefix+i];}}else{self.carryLength=0;}
+            // Only the already-read prefix is sent by WriteStep; raw Content-Length
+            // remains the validated full declared value in the encoded header.
+            self.frame.bodyLength=prefix;
             self.phase=2;self.deadline=now+frames.Timeout;self.exchangeDeadline=self.deadline;return true;
         }
         if(self.phase==2){
@@ -138,16 +152,39 @@ class Slot {
         if(self.phase==6){return self.CompleteConnect(config,now);}
         if(self.phase==3){
             const result=self.frame.WriteStep(self.origin);if(result==-1){return false;}if(result==-2){self.Error(config,502,now);return true;}
-            if(result==1){self.frame.StartRead(false,self.head);self.phase=4;}return true;
+            if(result==1){if(self.requestRemaining>0){self.phase=ReadRequestChunk;}else{self.frame.StartRead(false,self.head);self.phase=4;}}return true;
+        }
+        if(self.phase==ReadRequestChunk){
+            const count=self.frame.ReadChunk(self.client,self.requestRemaining);if(count==-1){return false;}
+            if(count<=0){self.Error(config,400,now);return true;}
+            self.requestRemaining-=count;self.frame.StartChunk(count);self.phase=WriteRequestChunk;return true;
+        }
+        if(self.phase==WriteRequestChunk){
+            const result=self.frame.WriteStep(self.origin);if(result==-1){return false;}if(result==-2){self.Error(config,502,now);return true;}
+            if(result==1){if(self.requestRemaining>0){self.phase=ReadRequestChunk;}else{self.frame.StartRead(false,self.head);self.phase=4;}}return true;
         }
         if(self.phase==4){
             const result=self.frame.ReadStep(self.origin);if(result==-1){return false;}if(result==-2){self.Error(config,502,now);return true;}
-            if(result==1){self.CloseOrigin();if(!self.frame.StartWriteMode(false,config.upstreamBytes,config.proto,self.persistent)){self.Error(config,502,now);return true;}self.phase=5;self.deadline=now+frames.Timeout;}
+            if(result==1){
+                const declared=self.frame.bodyLength;const prefix=Math.Imin(declared,self.frame.used-self.frame.bodyOffset) as int32;
+                if(prefix<0){self.Error(config,502,now);return true;}
+                self.responseRemaining=declared-prefix;self.frame.bodyLength=prefix;
+                if(self.responseRemaining==0){self.CloseOrigin();}
+                if(!self.frame.StartWriteMode(false,config.upstreamBytes,config.proto,self.persistent)){self.Error(config,502,now);return true;}
+                self.phase=5;self.deadline=now+frames.Timeout;
+            }
             return true;
+        }
+        if(self.phase==ReadResponseChunk){
+            const count=self.frame.ReadChunk(self.origin,self.responseRemaining);if(count==-1){return false;}
+            if(count<=0){self.Finish();return true;}
+            self.responseRemaining-=count;self.frame.StartChunk(count);self.phase=WriteResponseChunk;return true;
         }
         const result=self.frame.WriteStep(self.client);if(result==-1){return false;}
         if(result==-2){self.Finish();return true;}
         if(result==1){
+            if(self.responseRemaining>0){self.phase=ReadResponseChunk;return true;}
+            self.CloseOrigin();
             if(!self.persistent){self.Finish();return true;}
             if(!self.frame.ResumeRequest(self.carry,self.carryLength)){self.Finish();return true;}
             self.buffered=self.carryLength>0;self.carryLength=0;self.phase=1;self.deadline=now+frames.Timeout;
@@ -156,7 +193,7 @@ class Slot {
     }
 }
 fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
-    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,persistent:false,buffered:false,client:-1,origin:-1,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}
+    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,persistent:false,buffered:false,client:-1,origin:-1,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}
     const table=new Readiness{data:Bytes.New((capacity+1)*16)};
     const window=table.data;
     Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;

@@ -2,6 +2,8 @@
 
 pub const MaximumHeader:int32=16384;
 pub const MaximumBody:int32=262144;
+pub const MaximumContentLength:int32=67108864;
+pub const StreamWindow:int32=65536;
 pub const BufferSize:int32=MaximumHeader+MaximumBody+4;
 pub const Timeout:int64=2500;
 const MaximumHeaders:int32=100;
@@ -84,7 +86,7 @@ pub class Frame {
             if(kind==1){if(self.hostIndex>=0||a==b){return false;}self.hostIndex=self.count;}
             if(kind==2){
                 if(hasLength||a==b||b-a>10){return false;}hasLength=true;
-                for j in a..b{if(data[j]<48||data[j]>57){return false;}if(self.length>MaximumBody/10){return false;}self.length=self.length*10+data[j]-48;if(self.length>MaximumBody){return false;}}
+                for j in a..b{if(data[j]<48||data[j]>57){return false;}if(self.length>MaximumContentLength/10){return false;}self.length=self.length*10+data[j]-48;if(self.length>MaximumContentLength){return false;}}
             }
             self.count+=1;position=stop+2;
         }
@@ -132,6 +134,9 @@ pub class Frame {
             if(end>=0){if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;}
             else{self.scanStart=Math.Imax(0,self.used-3) as int32;if(self.used>=MaximumHeader+4){return -2;}}
         }
+        // Large messages hand off the parsed header and currently received prefix;
+        // subsequent body windows are forwarded with backpressure by the slot.
+        if(self.parsed&&self.bodyLength>MaximumBody){return 1;}
         if(self.parsed&&self.used>=self.bodyOffset+self.bodyLength){
             if(!self.readRequest&&self.used!=self.bodyOffset+self.bodyLength){return -2;}
             return 1;
@@ -142,10 +147,17 @@ pub class Frame {
         const buffered=self.InspectRead();if(buffered!=0){return buffered;}
         var allowed=MaximumHeader+4-self.used;if(self.parsed){allowed=self.bodyOffset+self.bodyLength-self.used;}
         if(allowed<=0){return -2;}
-        const amount=Math.Imin(allowed,65536) as int32;
+        const amount=Math.Imin(allowed,StreamWindow) as int32;
         const n=Net.TryTcpRecvInto(conn,self.data,self.used,amount);if(n==-1){return -1;}if(n<=0){return -2;}
         self.used+=n;return self.InspectRead();
     }
+    // Read at most one bounded fragment of the declared remaining body.
+    // The previous fragment has already been completely sent before reuse.
+    pub fn ReadChunk(conn:int64,remaining:int32)->int32{
+        if(remaining<=0){return -2;}
+        return Net.TryTcpRecvInto(conn,self.data,0,Math.Imin(StreamWindow,remaining));
+    }
+    pub fn StartChunk(count:int32){self.outLength=0;self.headSent=0;self.bodySent=0;self.bodyOffset=0;self.bodyLength=count;}
     pub fn StartWriteMode(request:bool,upstream:bytes,forwardedProto:bytes,persistent:bool)->bool{
         self.headSent=0;self.bodySent=0;return self.EncodeMode(request,upstream,forwardedProto,persistent);
     }
@@ -175,7 +187,7 @@ pub class Frame {
             if(allowed<=0){break;}
             const remaining=deadline-(Time.NowUs()/1000);if(remaining<=0){break;}Net.SetTimeout(conn,remaining as int32);
             const n=Net.TryTcpRecvInto(conn,buffer,used,allowed);if(n<=0){break;}const before=used;used+=n;
-            if(!parsed){const end=HeadEnd(buffer,before-3,used);if(end>=0){if(!self.Parse(end,request,headResponse)){return false;}parsed=true;}}
+            if(!parsed){const end=HeadEnd(buffer,before-3,used);if(end>=0){if(!self.Parse(end,request,headResponse)||self.bodyLength>MaximumBody){return false;}parsed=true;}}
             if(parsed&&used>=self.bodyOffset+self.bodyLength){return used==self.bodyOffset+self.bodyLength;}
         }
         return false;
