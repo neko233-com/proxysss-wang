@@ -1,35 +1,43 @@
-import "../src/Http.wang" as http;
-@Version("1")
+import "../src/Frames.wang" as frames;
+
+fn Parse(frame:frames.Frame,head:string,request:bool,headResponse:bool)->bool{
+    return frame.ParseBytes((head+"\r\n\r\n").AsBytes(),request,headResponse);
+}
 @Test
 fn RequestFraming(){
-    const good=http.Parse("POST /api?q=a HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3",true,false);
-    AssertEq(good.error,"");AssertEq(good.length,3);AssertEq(good.target,"/api?q=a");
-    Assert(http.Parse("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\ncontent-length: 0",true,false).error!="");
-    Assert(http.Parse("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 0",true,false).error!="");
-    Assert(http.Parse("GET / HTTP/1.1\r\nHost: localhost\r\nHost: other",true,false).error!="");
-    Assert(http.Parse("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: content-length",true,false).error!="");
-    Assert(http.Parse("GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length : 1",true,false).error!="");
-    Assert(http.Parse("GET / HTTP/1.1\r\nHost: localhost\r\n folded",true,false).error!="");
+    const frame=frames.New();
+    Assert(Parse(frame,"POST /api?q=a HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3",true,false));
+    AssertEq(frame.bodyLength,3);Assert(frame.Matches(b"localhost",b"/api"));
+    Assert(!Parse(frame,"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\ncontent-length: 0",true,false));
+    Assert(!Parse(frame,"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 0",true,false));
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nHost: other",true,false));
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: content-length",true,false));
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length : 1",true,false));
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\n folded",true,false));
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262145",true,false));
+    Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 262144",true,false));
 }
 @Test
 fn StripHeadersPreserveRepeatedEndToEnd(){
-    const request=http.Parse("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: foo, close\r\nFoo: secret\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\nCookie: x\r\nCookie: y",true,false);
-    AssertEq(request.error,"");const encoded=http.EncodeHead(request,true,"127.0.0.1:80");
-    Assert(!encoded.Contains("secret"));Assert(!encoded.Contains("spoof"));Assert(encoded.Contains("Host: 127.0.0.1:80\r\n"));Assert(encoded.Contains("cookie: x\r\ncookie: y\r\n"));
-    const response=http.Parse("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2",false,false);
-    AssertEq(response.error,"");Assert(http.EncodeHead(response,false,"").Contains("set-cookie: a=1\r\nset-cookie: b=2\r\n"));
+    const frame=frames.New();Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: LOCALHOST\r\nConnection: foo, close\r\nFoo: secret\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\nX-Original-URL: /hidden\r\nCookie: x\r\nCookie: y",true,false));
+    Assert(frame.Matches(b"localhost",b"/"));Assert(frame.Encode(true,b"127.0.0.1:80",b"\r\nX-Forwarded-Proto: http\r\n"));
+    const encoded=frame.output.Slice(0,frame.outLength).AsString();
+    Assert(!encoded.Contains("secret"));Assert(!encoded.Contains("spoof"));Assert(!encoded.Contains("/hidden"));Assert(encoded.Contains("Host: 127.0.0.1:80\r\n"));Assert(encoded.Contains("Cookie: x\r\nCookie: y\r\n"));
+    Assert(Parse(frame,"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2",false,false));
+    Assert(frame.Encode(false,b"",b""));Assert(frame.output.Slice(0,frame.outLength).AsString().Contains("Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n"));
 }
 @Test
 fn ResponseFraming(){
-    AssertEq(http.Parse("HTTP/1.1 200 OK\r\nContent-Length: 4",false,true).error,"");
-    AssertEq(http.Parse("HTTP/1.1 204 No Content",false,false).error,"");
-    AssertEq(http.Parse("HTTP/1.1 304 Not Modified\r\nContent-Length: 4",false,false).error,"");
-    Assert(http.Parse("HTTP/1.1 204 No Content\r\nContent-Length: 0",false,false).error!="");
-    Assert(http.Parse("HTTP/1.1 200 OK",false,false).error!="");
-    Assert(http.Parse("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket",false,false).error!="");
+    const frame=frames.New();Assert(Parse(frame,"HTTP/1.1 200 OK\r\nContent-Length: 4",false,true));AssertEq(frame.bodyLength,0);
+    Assert(Parse(frame,"HTTP/1.1 204 No Content",false,false));AssertEq(frame.bodyLength,0);
+    Assert(Parse(frame,"HTTP/1.1 304 Not Modified\r\nContent-Length: 4",false,false));AssertEq(frame.bodyLength,0);
+    Assert(!Parse(frame,"HTTP/1.1 204 No Content\r\nContent-Length: 0",false,false));
+    Assert(!Parse(frame,"HTTP/1.1 200 OK",false,false));
+    Assert(!Parse(frame,"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket",false,false));
 }
 @Test
 fn TargetValidation(){
-    Assert(http.SafeTarget("/api/room?name=a%20b"));AssertEq(http.RoutePath("/api?x=1"),"/api");
-    Assert(!http.SafeTarget("http://example.com/"));Assert(!http.SafeTarget("//example.com/"));Assert(!http.SafeTarget("/api/../other"));Assert(!http.SafeTarget("/api/%2e%2e/other"));Assert(!http.SafeTarget("/api/%2Fother"));Assert(!http.SafeTarget("/api#fragment"));Assert(!http.SafeTarget("/api;param/other"));Assert(!http.SafeTarget("/api/%41"));Assert(!http.SafeTarget("/api?x=%0d%0a"));
+    const frame=frames.New();Assert(Parse(frame,"GET /api/room?name=a%20b HTTP/1.1\r\nHost: localhost",true,false));Assert(frame.Matches(b"localhost",b"/api"));Assert(!frame.Matches(b"localhost",b"/ap"));Assert(!frame.Matches(b"wrong",b"/api"));
+    Assert(!Parse(frame,"GET http://example.com/ HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET //example.com/ HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/../other HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/%2e%2e/other HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/%2Fother HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api#fragment HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api;param/other HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api/%41 HTTP/1.1\r\nHost: localhost",true,false));Assert(!Parse(frame,"GET /api?x=%0d%0a HTTP/1.1\r\nHost: localhost",true,false));
+    Assert(frames.ValidPath(b"/"));Assert(frames.ValidPath(b"/api"));Assert(!frames.ValidPath(b"/api?x=1"));
 }

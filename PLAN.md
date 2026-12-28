@@ -1,8 +1,9 @@
 # Wang gateway parity plan
 
-- [x] Independent project; upstream Rust `neko233-com/proxysss` is a contract/performance comparison, not copied or modified.
+- [x] Independent project; upstream Rust `neko233-com/proxysss` main observed `ff232396937f09bca33e7d4524086831c85e5df4` is a contract/performance comparison, not copied or modified.
 - [x] Native macOS baseline, bounded HTTP/1.1 bytes, exact host and segment path route, fixed loopback origin, failure isolation and synthetic smoke.
-- [ ] Static Linux x64 gateway: Linux musl cannot dynamically load `libc.so.6` from the current FFI-based TCP transport; replace with recoverable Wang native networking APIs and verify identical smoke on Kiri.
+- [x] Fixed reusable frame parser: VM/native 4/4 on exact production parser; numeric self-loop guard; allocation-free monotonic timing.
+- [ ] Static Linux x64 gateway: Linux musl cannot dynamically load `libc.so.6` from the initial FFI-based TCP transport (`f626761`); replacement using recoverable native APIs passes Mac ownership, native/VM parser tests 4/4 each and actual localhost smoke; Kiri verification and bounded RSS remain pending.
 - [ ] Fair baseline benchmarks with exact artifacts, fixed 1 KiB response, C=1/8/32 and matched connection life cycles. No Rust or nginx performance superiority claimed.
 - [ ] Reactor/worker ownership and backpressure, bounded concurrency, deadlines/cancellation; no per-connection unbounded processes; measurable latency and peak memory.
 - [ ] Zero-copy or bounded streaming HTTP body forwarding, chunked framing, persistent connection pools and WebSocket upgrade with protocol invariants.

@@ -1,38 +1,56 @@
 import os;
-import "Http.wang" as http;
-import "../vendor/blackengine/Tcp.wang" as tcp;
+import "Frames.wang" as frames;
 @Version("1")
 
 fn Fail(message:string){Io.Println("proxysss-wang: "+message);os.exit(2);}
+fn Decimal(text:string,max:int64)->int64 {
+    if(text.Len()<1||text.Len()>10){return -1;}const raw=text.AsBytes();var value:int64=0;
+    for i in 0..raw.Len(){if(raw[i]<48||raw[i]>57){return -1;}value=value*10+raw[i]-48;if(value>max){return -1;}}
+    return value;
+}
 fn Loopback(endpoint:string,listen:bool)->bool {
     if(!endpoint.StartsWith("127.0.0.1:")){return false;}
-    const port=http.Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535);
+    const port=Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535);
     return port>=0 && (listen || port>0);
 }
 fn HostValid(host:string)->bool {
     if(host.Len()==0 || host.Len()>253){return false;}
     const parts=host.Split(":");if(parts.Len()>2){return false;}
-    if(parts.Len()==2 && http.Decimal(parts.Get(1),65535)<1){return false;}
+    if(parts.Len()==2 && Decimal(parts.Get(1),65535)<1){return false;}
     const labels=parts.Get(0).Split(".");for j in 0..labels.Len(){const label=labels.Get(j);if(label.Len()==0 || label.Len()>63 || label.StartsWith("-") || label.EndsWith("-")){return false;}const raw=label.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48 && c<=57)||(c>=97 && c<=122)||c==45)){return false;}}}
     return true;
 }
-fn Matches(target:string,prefix:string)->bool {
-    const path=http.RoutePath(target);if(prefix=="/"){return true;}
-    return path==prefix || path.StartsWith(prefix+"/");
+class Gateway {
+    frame:frames.Frame;
+    upstream:string;
+    upstreamBytes:bytes;
+    host:bytes;
+    path:bytes;
+    proto:bytes;
+    bad:bytes;
+    badHead:bytes;
+    missing:bytes;
+    missingHead:bytes;
+    failed:bytes;
+    failedHead:bytes;
+    fn Serve(conn:int64){
+        const frame=self.frame;
+        if(!frame.Read(conn,true,false,(Time.NowUs()/1000)+frames.Timeout)){if(frame.head){frames.Reply(conn,self.badHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.bad,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        const head=frame.head;
+        if(!frame.Matches(self.host,self.path)){if(head){frames.Reply(conn,self.missingHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.missing,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        const origin=Net.TryTcpOpen(self.upstream,1000);
+        if(origin<=0){if(head){frames.Reply(conn,self.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        const deadline=(Time.NowUs()/1000)+frames.Timeout;
+        const sent=frame.Write(origin,true,self.upstreamBytes,self.proto,deadline);
+        var received=false;if(sent){received=frame.Read(origin,false,head,deadline);}Net.Close(origin);
+        if(!received){if(head){frames.Reply(conn,self.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.Reply(conn,self.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        frame.Write(conn,false,self.upstreamBytes,self.proto,(Time.NowUs()/1000)+frames.Timeout);
+    }
 }
-fn Serve(conn:tcp.Socket,upstream:string,host:string,prefix:string){
-    const req=http.Read(conn,true,false,os.monotonic_ms()+http.Timeout);
-    const head=req.method=="HEAD";
-    if(req.error!=""){http.Error(conn,400,"Bad Request",head);return;}
-    if(req.Get("host").ToLower()!=host || !Matches(req.target,prefix)){http.Error(conn,404,"Not Found",head);return;}
-    const origin=tcp.Connect(upstream,1000);
-    if(!tcp.Valid(origin)){http.Error(conn,502,"Bad Gateway",head);return;}
-    const deadline=os.monotonic_ms()+http.Timeout;
-    if(!http.Write(origin,req,true,upstream,deadline)){tcp.Close(origin);http.Error(conn,502,"Bad Gateway",head);return;}
-    const response=http.Read(origin,false,head,deadline);tcp.Close(origin);
-    if(response.error!=""){http.Error(conn,502,"Bad Gateway",head);return;}
-    http.Write(conn,response,false,"",os.monotonic_ms()+http.Timeout);
+fn Failure(status:string,reason:string,head:bool)->bytes{
+    var response="HTTP/1.1 "+status+" "+reason+"\r\nContent-Type: text/plain\r\nContent-Length: "+ToString(reason.Len())+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";if(!head){response+=reason;}return response.AsBytes();
 }
+
 fn main(){
     const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var i:int32=0;
     while(i<args.Len()){
@@ -42,9 +60,14 @@ fn main(){
         if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else{Fail("unknown option");return;}
         i+=1;
     }
-    if(!Loopback(listen,true)||!Loopback(upstream,false)||!HostValid(host)||!http.SafeTarget(prefix)||prefix.Contains("?")||(prefix!="/" && prefix.EndsWith("/"))||listen==upstream){Fail("require explicit loopback upstream, valid host and path");return;}
-    const listener=tcp.Listen(listen,250);if(!tcp.Valid(listener)){Fail(listener.error);return;}
-    const bound="127.0.0.1:"+ToString(tcp.LocalPort(listener));if(bound==upstream){tcp.Close(listener);Fail("self upstream");return;}
+    if(!Loopback(listen,true)||!Loopback(upstream,false)||!HostValid(host)||!frames.ValidPath(prefix.AsBytes())||prefix.Contains("?")||(prefix!="/" && prefix.EndsWith("/"))||listen==upstream){Fail("require explicit loopback upstream, valid host and path");return;}
+    const listenPort=Decimal(listen.Substr(10,(listen.Len()-10) as int32),65535);
+    const upstreamPort=Decimal(upstream.Substr(10,(upstream.Len()-10) as int32),65535);
+    listen="127.0.0.1:"+ToString(listenPort);upstream="127.0.0.1:"+ToString(upstreamPort);
+    if(listen==upstream){Fail("self upstream");return;}
+    const listener=Net.TcpListen(listen);
+    const bound=Net.LocalAddr(listener);if(bound==upstream){Net.Close(listener);Fail("self upstream");return;}
+    const gateway=new Gateway{frame:frames.New(),upstream:upstream,upstreamBytes:upstream.AsBytes(),host:host.AsBytes(),path:prefix.AsBytes(),proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true)};
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
-    while(true){const conn=tcp.Accept(listener);if(tcp.Valid(conn)){Serve(conn,upstream,host,prefix);tcp.Close(conn);}}
+    while(true){const conn=Net.TcpAccept(listener);if(conn>0){gateway.Serve(conn);Net.Close(conn);}}
 }
