@@ -74,3 +74,27 @@ The following single short sweep passed every request, with no errors in any pha
 This serial candidate was 20.7% above the minimal Go reference at C1, but 18.8% and 19.0% below it at C8 and C32 by measured throughput. Child RSS was about 90% lower under this synthetic test. These short, fixed-size, connection-close, emulated-x64 measurements do not show sustained production performance, real-server performance, physical x64 performance, or equivalence to full Go or Rust gateway features. Further concurrent implementation is warranted.
 
 中文：原生静态版 5,000 次顺序小请求全部成功，进程 RSS 始终约 5.54 MiB，未观察到增长或 OOM 事件。短时同条件下 Wang 单并发吞吐比 Go 参考高约 20.7%，8/32 并发则低约 19%。不是全功能、长期压力或者真实物理 x64 生产验收，也不能说明优于 Rust proxysss。
+
+## Fixed-slot event candidate, Dec 28
+
+Exact candidate `8499fa986132e9ba9a5be3745393402f2a11305a` (same compiler as static serial), binary SHA256 `90669daca53cf2579f8c7f67ed3c2654397a11475c0cd7dc107f20ab1f8519c5`. Explicit `--gateway-mode event --slots 32` passes those flags through to the gateway. The 32-slot cap permits every client at C32 to have an active connection; the default 16-slot event configuration is not measured here.
+
+For the same isolated container command above, append `--gateway-mode event --slots 32 --rss-diagnose --slow-smoke` after the executable path to run the slow-peer and memory checks instead of performance. The Linux Go fixture (no Python available in cached images) held one incomplete HTTP header, completed a second valid request in 1.957 ms, read the held client's 400 timeout, and checked another successful request. With 32 allocated slots, all 5,000 sequential requests then succeeded; RSS was **15,332 KiB** before, after 100, 1,000 and 5,000 requests, including peak sample. Container memory.current 70,742,016 → 79,437,824 bytes; cgroup events remained zero. This is a focused Linux slow-client isolation receipt, not the full Mac protocol/cap smoke.
+
+| Candidate | C | Success count | Success req/s | Errors | P50 ms | P95 ms | P99 ms | Sampled RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 1 | 43929 | 21964 | 0 | .041 | .060 | .103 | n/a |
+| Direct | 8 | 82981 | 41476 | 0 | .168 | .396 | .578 | n/a |
+| Direct | 32 | 86470 | 43215 | 0 | .680 | 1.310 | 1.634 | n/a |
+| Go reference | 1 | 12475 | 6237 | 0 | .150 | .219 | .414 | 54168 |
+| Go reference | 8 | 27170 | 13582 | 0 | .498 | 1.128 | 2.047 | 54544 |
+| Go reference | 32 | 27730 | 13855 | 0 | 2.178 | 3.975 | 5.933 | 56380 |
+| Wang static event 32 | 1 | 696 | 348 | 0 | 3.122 | 3.672 | 4.419 | 15328 |
+| Wang static event 32 | 8 | 4335 | 2166 | 0 | 3.745 | 5.239 | 6.092 | 15328 |
+| Wang static event 32 | 32 | 30883 | 15420 | 0 | 1.686 | 3.950 | 5.436 | 15332 |
+
+At C32 event mode achieved +11.3% throughput versus the same-run Go reference and improved against the earlier static serial receipt (11,003 QPS, separate run). However C1 and C8 regressed sharply versus both Go and the earlier static serial receipt: -94.4% and -84.1% versus Go, respectively. **This candidate does not pass a general-purpose high-performance gate.** All response checks and memory counters passed; throughput is the limiting issue.
+
+The event loop polls for progress, then sleeps at least 1 ms after four consecutive active no-progress polls. The roughly 3 ms C1 latency is consistent with sleeps between network phases; this is a source-based hypothesis, not a CPU/scheduler trace. A readiness-driven wait across actual active sockets is preferable to repeated fixed sleeps. An adaptive bounded active spin experiment would also need CPU/idle-cost measurement and fairness preservation; no change to memory cap is justified.
+
+中文：当前事件循环解决了慢连接阻塞问题；32 并发比同次 Go 参考快约 11.3%，但单并发/8 并发大幅变慢，判定未通过通用高性能验收。应优先修正网络阶段间固定 1ms 休眠，而非提高资源限制。5,000 顺序请求期间 RSS 保持约 14.97 MiB，未观察到 OOM 事件。

@@ -194,6 +194,31 @@ func diagnose(base string, pid int) bool {
 	}
 	return true
 }
+func slowSmoke(addr string) bool {
+	slow, err := net.DialTimeout("tcp4", addr, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	defer slow.Close()
+	_ = slow.SetDeadline(time.Now().Add(5 * time.Second))
+	_, err = io.WriteString(slow, "GET /bench HTTP/1.1\r\nHost: localhost\r\n")
+	if err != nil {
+		return false
+	}
+	// The partial header deliberately holds one slot while a peer completes.
+	time.Sleep(30 * time.Millisecond)
+	start := time.Now()
+	fast := once(client(), "http://"+addr)
+	elapsed := time.Since(start)
+	if !fast || elapsed >= 1500*time.Millisecond {
+		fmt.Printf("slow_smoke_failed peer_ok=%t peer_ms=%.3f\n", fast, float64(elapsed)/float64(time.Millisecond))
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(slow, 4096))
+	timeout := strings.HasPrefix(string(raw), "HTTP/1.1 400 ")
+	fmt.Printf("slow_smoke peer_ms=%.3f slow_received_400=%t read_error=%v\n", float64(elapsed)/float64(time.Millisecond), timeout, err)
+	return timeout && err == nil && once(client(), "http://"+addr)
+}
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "reference" {
 		u, _ := url.Parse("http://" + os.Args[2])
@@ -217,10 +242,44 @@ func main() {
 		fmt.Println("ready " + ln.Addr().String())
 		panic(s.Serve(ln))
 	}
-	if len(os.Args) != 2 && !(len(os.Args) == 3 && os.Args[2] == "--rss-diagnose") {
-		panic("usage: bench gateway-binary [--rss-diagnose]")
+	if len(os.Args) < 2 {
+		panic("usage: bench gateway-binary [--rss-diagnose] [--gateway-mode event|serial] [--slots 1..32] [--slow-smoke]")
 	}
-	diagnostic := len(os.Args) == 3
+	diagnostic, slow := false, false
+	gatewayMode := ""
+	slots := 0
+	for i := 2; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "--rss-diagnose":
+			diagnostic = true
+		case "--slow-smoke":
+			slow = true
+		case "--gateway-mode":
+			i++
+			if i >= len(os.Args) || (os.Args[i] != "event" && os.Args[i] != "serial") {
+				panic("invalid gateway mode")
+			}
+			gatewayMode = os.Args[i]
+		case "--slots":
+			i++
+			if i >= len(os.Args) {
+				panic("missing slots")
+			}
+			slots, _ = strconv.Atoi(os.Args[i])
+			if slots < 1 || slots > 32 {
+				panic("invalid slots")
+			}
+		default:
+			panic("unknown benchmark option")
+		}
+	}
+	if slow && (!diagnostic || gatewayMode != "event") {
+		panic("--slow-smoke requires --rss-diagnose --gateway-mode event")
+	}
+	if slots > 0 && gatewayMode != "event" {
+		panic("--slots requires event mode")
+	}
+
 	direct, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		panic(e)
@@ -257,7 +316,15 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		command := exec.CommandContext(ctx, os.Args[0], "reference", upstream)
 		if mode == "wang" {
-			command = exec.CommandContext(ctx, os.Args[1], "--listen", "127.0.0.1:0", "--upstream", upstream, "--host", "localhost", "--path", "/")
+			args := []string{"--listen", "127.0.0.1:0", "--upstream", upstream, "--host", "localhost", "--path", "/"}
+			if gatewayMode != "" {
+				args = append(args, "--mode", gatewayMode)
+			}
+			if slots > 0 {
+				args = append(args, "--slots", strconv.Itoa(slots))
+			}
+			command = exec.CommandContext(ctx, os.Args[1], args...)
+			fmt.Printf("wang_gateway_mode=%s slots=%d\n", gatewayMode, slots)
 		}
 		command.Stderr = os.Stderr
 		out, e := command.StdoutPipe()
@@ -303,6 +370,10 @@ func main() {
 				panic(mode + " failed correctness")
 			}
 			if diagnostic {
+				if slow && !slowSmoke(addr) {
+					failed = true
+					return
+				}
 				if !diagnose("http://"+addr, command.Process.Pid) {
 					failed = true
 				}
