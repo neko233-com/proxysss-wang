@@ -35,3 +35,16 @@ fn OriginAcceptProtocolAndFraming(){
     AssertEq(Response(head+"\r\nTransfer-Encoding: chunked","").status,502);
     AssertEq(Response(head.Replace("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=","wrong"),"").status,502);
 }
+
+@Test
+fn ExplicitBrowserOriginPolicy(){
+    const head="GET /game/a HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+    const allow:List<string> = List.New();allow.Push("https://example.invalid");allow.Push("http://localhost:5173");
+    Assert(ws.OriginAllowed(Request(head+"\r\nOrigin: https://EXAMPLE.invalid"),allow,false));
+    Assert(ws.OriginAllowed(Request(head+"\r\nOrigin: http://localhost:5173"),allow,false));
+    Assert(!ws.OriginAllowed(Request(head+"\r\nOrigin: https://wrong.invalid"),allow,false));
+    Assert(!ws.OriginAllowed(Request(head+"\r\nOrigin: null"),allow,true));
+    Assert(!ws.OriginAllowed(Request(head),allow,false));Assert(ws.OriginAllowed(Request(head),allow,true));
+    AssertEq(Request(head+"\r\nOrigin: https://example.invalid\r\nOrigin: https://wrong.invalid").status,400);
+    Assert(!ws.OriginValid("https://example.invalid/path"));Assert(!ws.OriginValid("https://*"));Assert(!ws.OriginValid("https://user@example.invalid"));Assert(!ws.OriginValid("http://localhost:0"));
+}

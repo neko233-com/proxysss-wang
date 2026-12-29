@@ -53,7 +53,9 @@ class Origin(socketserver.BaseRequestHandler):
                     k,v=line.split(b':',1);fields[k.lower()]=v.strip()
                 assert fields[b'host']==f'127.0.0.1:{self.server.server_address[1]}'.encode()
                 assert fields[b'x-forwarded-host']==b'LOCALHOST' and fields[b'x-forwarded-proto']==b'http'
-                assert fields[b'origin']==b'https://example.invalid' and fields[b'cookie']==b'a=b'
+                assert fields[b'cookie']==b'a=b'
+                if path==b'/game/native-no-origin':assert b'origin' not in fields
+                else:assert fields[b'origin']==b'https://example.invalid'
                 assert fields[b'sec-websocket-key']==key and fields[b'sec-websocket-protocol']==b'game, chat'
                 assert b'sec-websocket-extensions' not in fields and b'x-forwarded-for' not in fields
                 with lock:received.append(path)
@@ -77,8 +79,8 @@ class Origin(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
     daemon_threads=True
-def launch(binary,origin):
-    child=subprocess.Popen([str(binary.resolve()),'--upstream',f'127.0.0.1:{origin.server_address[1]}','--slots','4'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+def launch(binary,origin,*extra):
+    child=subprocess.Popen([str(binary.resolve()),'--upstream',f'127.0.0.1:{origin.server_address[1]}','--slots','4',*extra],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:
         assert select.select([child.stdout],[],[],5)[0];line=child.stdout.readline().strip();assert line.startswith('ready 127.0.0.1:'),line
         return child,int(line.rsplit(':',1)[1])
@@ -96,7 +98,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('binary',type=Path);args=p.parse_args()
     origin=Server(('127.0.0.1',0),Origin);owner=threading.Thread(target=origin.serve_forever,daemon=True);owner.start();child=None
     try:
-        child,port=launch(args.binary,origin)
+        child,port=launch(args.binary,origin,"--allow-origin","https://example.invalid")
         with connect(port) as c:
             c.sendall(request())
             with c.makefile('rb') as r:
@@ -113,6 +115,10 @@ def main():
         failure(port,request().replace(key,b'bad'),400)
         failure(port,request().replace(b'keep-alive, Upgrade',b'X-Foo, Upgrade'),400)
         failure(port,request()+frame(2,b'optimistic',True),400)
+        failure(port,request().replace(b'https://example.invalid',b'https://wrong.invalid'),403)
+        failure(port,request().replace(b'https://example.invalid',b'null'),403)
+        failure(port,request().replace(b'Origin: https://example.invalid\r\n',b''),403)
+        failure(port,request(extra=b'Origin: https://example.invalid\r\n'),400)
         assert len(received)==before,received
         for path in (b'/game/badaccept',b'/game/badprotocol',b'/game/badext'):failure(port,request(path),502)
         with connect(port) as slow:
@@ -124,7 +130,12 @@ def main():
             elapsed=time.monotonic()-start;assert elapsed<1.5
             release.set()
             with slow.makefile('rb') as r:upgraded(r)
-        print(f'WebSocket gate: RFC upgrade/accept, early origin bytes, masked fragmented/control/binary {len(binary)} exact, close FIN, bad requests no origin, bad origin 502 before upgrade, held handshake peer {elapsed*1000:.3f} ms')
+        stop(child);child=None
+        child,port=launch(args.binary,origin,"--allow-origin","https://example.invalid","--allow-no-origin","true")
+        with connect(port) as c:
+            c.sendall(request(b'/game/native-no-origin').replace(b'Origin: https://example.invalid\r\n',b''))
+            with c.makefile('rb') as r:upgraded(r)
+        print(f'WebSocket gate: Origin allowlist denial (missing/wrong/null), duplicates rejected, explicit native no-Origin pass; RFC upgrade/accept, early origin bytes, masked fragmented/control/binary {len(binary)} exact, close FIN, bad requests no origin, bad origin 502 before upgrade, held handshake peer {elapsed*1000:.3f} ms')
     finally:
         release.set();stop(child);origin.shutdown();origin.server_close();owner.join(3)
 if __name__=='__main__':main()

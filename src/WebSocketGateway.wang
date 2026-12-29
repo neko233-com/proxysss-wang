@@ -21,8 +21,10 @@ class HeadReader {
 pub class Config {
     host:string;path:string;upstream:string;
     idleMs:int64;maxMs:int64;
+    origins:List<string>;allowMissingOrigin:bool;
 }
 fn ErrorBytes(status:int32)->bytes{
+    if(status==403){return b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";}
     if(status==404){return b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";}
     if(status==502){return b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";}
     return b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -90,6 +92,7 @@ pub class Slot {
             if(self.reader.used!=self.reader.end+4){self.Error(400,now,counters);return;}
             self.request=handshake.Request(self.reader.data,self.reader.end,config.host,config.path,config.upstream);
             if(self.request.status!=101){self.Error(self.request.status,now,counters);return;}
+            if(!handshake.OriginAllowed(self.request,config.origins,config.allowMissingOrigin)){self.Error(403,now,counters);return;}
             self.origin=Net.TryTcpOpenStart(config.upstream,100);self.connectDeadline=now+100;self.phase=2;
             if(self.origin<=0){self.Error(502,now,counters);return;}self.Connect(now,counters);return;
         }
