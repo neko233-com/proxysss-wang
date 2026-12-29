@@ -1,0 +1,165 @@
+// Fixed-route H2C protocol termination; no arbitrary target or replay.
+const Chunk:int32=16384;
+const QueueBytes:int32=98304;
+pub fn ValidAddress(address:string,listen:bool)->bool{
+    if(!address.StartsWith("127.0.0.1:")||address.Len()<11||address.Len()>15){return false;}
+    const b=address.AsBytes();var port:int32=0;for i in 10..b.Len(){if(b[i]<48||b[i]>57){return false;}port=port*10+b[i]-48;}
+    return port<=65535&&(listen||port>0);
+}
+fn BadRequest(link:int64,id:int32){
+    const h=Bytes.New(16);h[1]=1;h[3]=7;h[5]=3;const name=b":status";const value=b"400";
+    for i in 0..7{h[6+i]=name[i];}for i in 0..3{h[13+i]=value[i];}
+    if(Net.H2Response(link,id,h,0,h.Len(),true)!=1){Net.H2Reset(link,id,8);}
+}
+fn U32(b:bytes,p:int32)->int32{return b[p]*16777216+b[p+1]*65536+b[p+2]*256+b[p+3];}
+
+fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{
+    // Header block already parsed by h2. Preserve exact raw values; replace
+    // only :authority. Reject ambiguous alternative target/forwarding fields.
+    if(length<2){return Bytes.New(0);}
+    const n=event[16]*256+event[17];var p:int32=18;var method="";var path="";var seenAuthority=false;const newHost=origin.AsBytes();var size=length;
+    for i in 0..n{
+        if(p+4>length+16){return Bytes.New(0);}
+        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;if(p+a+b>length+16){return Bytes.New(0);}
+        const key=event.Slice(p,p+a).AsString();const valueStart=p+a;
+        if(key==":authority"){if(event.Slice(valueStart,valueStart+b).AsString()!=authority){return Bytes.New(0);}seenAuthority=true;size+=newHost.Len()-b;}
+        if(key==":path"){path=event.Slice(valueStart,valueStart+b).AsString();}
+        if(key==":method"){method=event.Slice(valueStart,valueStart+b).AsString();}
+        if(key=="host"||key=="forwarded"||key.StartsWith("x-forwarded-")||key=="proxy-authorization"){return Bytes.New(0);}
+        p+=a+b;
+    }
+    if(p!=length+16||!seenAuthority||!path.StartsWith("/")||path.StartsWith("//")||path.Contains("\\")||path.Contains("#")||!(method=="GET"||method=="HEAD"||method=="POST")||size<2||size>Chunk){return Bytes.New(0);}
+    const out=Bytes.New(size);out[0]=event[16];out[1]=event[17];p=18;var q:int32=2;
+    for i in 0..n{
+        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;
+        const key=event.Slice(p,p+a).AsString();var valueLen=b;if(key==":authority"){valueLen=newHost.Len();}
+        out[q]=a/256;out[q+1]=a%256;out[q+2]=valueLen/256;out[q+3]=valueLen%256;q+=4;
+        for j in 0..a{out[q+j]=event[p+j];}q+=a;p+=a;
+        if(key==":authority"){for j in 0..valueLen{out[q+j]=newHost[j];}}
+        else{for j in 0..b{out[q+j]=event[p+j];}}q+=valueLen;p+=b;
+    }return out;
+}
+class Link{
+    socket:int64;handle:int64;input:bytes;output:bytes;event:bytes;
+    iStart:int32;iEnd:int32;oStart:int32;oEnd:int32;failed:bool;closed:bool;kind:int32;stream:int32;length:int32;code:int32;
+    fn Pump()->bool{
+        var progress=false;const state=Net.H2Drive(self.handle);if(state<0||state%32>=16){self.failed=true;return false;}
+        if(self.oStart==self.oEnd){
+            const n=Net.H2Drain(self.handle,self.output,0,Chunk);
+            if(n>0){self.oStart=0;self.oEnd=n;}else if(n!=-1){self.failed=true;return false;}
+        }
+        if(self.oStart<self.oEnd){const n=Net.TryTcpSendWindow(self.socket,self.output,self.oStart,self.oEnd-self.oStart);
+            if(n>0){self.oStart+=n;progress=true;}else if(n!=-1){self.failed=true;return false;}}
+        if(self.iStart==self.iEnd&&state%64<32&&!self.closed){
+            const n=Net.TryTcpRecvInto(self.socket,self.input,0,Chunk);
+            if(n>0){self.iStart=0;self.iEnd=n;progress=true;}
+            else if(n==0){self.closed=true;Net.H2TransportEof(self.handle);progress=true;}else if(n!=-1){self.failed=true;return false;}
+        }
+        if(self.iStart<self.iEnd){
+            const n=Net.H2Feed(self.handle,self.input,self.iStart as int64,(self.iEnd-self.iStart) as int64);
+            if(n>0){self.iStart+=n;progress=true;}else if(n!=-1){self.failed=true;return false;}
+        }
+        const end=Net.H2Drive(self.handle);if(end<0||end%32>=16){self.failed=true;}
+        if(end%64>=32&&end%16<8&&self.oStart==self.oEnd){self.closed=true;}
+        return progress;
+    }
+    fn Event()->bool{
+        const n=Net.H2NextEvent(self.handle,self.event,0,Chunk+16);if(n==-1){return false;}
+        if(n<16){self.failed=true;return false;}self.kind=self.event[0];self.stream=U32(self.event,4);self.length=U32(self.event,12);self.code=U32(self.event,8);
+        if(self.length<0||self.length>Chunk||self.length+16!=n){self.failed=true;return false;}return true;
+    }
+    fn Close(){if(self.handle>0){Net.H2Close(self.handle);self.handle=-1;}if(self.socket>0){Net.Close(self.socket);self.socket=-1;}}
+}
+fn NewLink(socket:int64,server:bool)->Link{
+    const h=Net.H2Open(server);if(server){Net.TcpSetNonblocking(socket,true);}
+    return new Link{socket:socket,handle:h,input:Bytes.New(Chunk),output:Bytes.New(Chunk),event:Bytes.New(Chunk+16),iStart:0,iEnd:0,oStart:0,oEnd:0,failed:h<=0,closed:false,kind:0,stream:0,length:0,code:0};
+}
+class Frame{kind:int32;data:bytes;offset:int32;}
+class Direction{
+    items:List<Frame>;queued:int32;ended:bool;
+    fn Add(kind:int32,payload:bytes)->bool{
+        if(self.ended||self.items.Len()>=24||self.queued+payload.Len()>QueueBytes){return false;}
+        if(kind==4||kind==5){self.ended=true;}
+        const owned=Bytes.New(payload.Len());for i in 0..payload.Len(){owned[i]=payload[i];}self.items.Push(new Frame{kind:kind,data:owned,offset:0});self.queued+=payload.Len();return true;
+    }
+    fn Flush(from:Link,to:Link,fromId:int32,toId:int32)->int32{
+        if(self.items.Len()==0){return 0;}
+        const f=self.items.Get(0);var result:int32=-2;
+        if(f.kind==2){result=Net.H2Response(to.handle,toId,f.data,0,f.data.Len(),false);}
+        else if(f.kind==3){
+            result=Net.H2Data(to.handle,toId,f.data,f.offset as int64,(f.data.Len()-f.offset) as int64,false);
+            if(result>0){if(Net.H2Consume(from.handle,fromId,result)!=1){return -2;}f.offset+=result;self.queued-=result;if(f.offset==f.data.Len()){self.items.RemoveAt(0);}return 1;}
+        }else if(f.kind==4){result=Net.H2Trailers(to.handle,toId,f.data,0,f.data.Len());}
+        else if(f.kind==5){result=Net.H2Data(to.handle,toId,f.data,0,0,true);if(result==0){result=1;}}
+        if(result==-1){return 0;}if(result!=1){return -2;}
+        self.queued-=f.data.Len();self.items.RemoveAt(0);return 1;
+    }
+}
+fn NewDirection()->Direction{const items:List<Frame> = List.New();return new Direction{items:items,queued:0,ended:false};}
+class Exchange{downId:int32;upId:int32;headers:bytes;up:Direction;down:Direction;dead:bool;}
+class Connection{
+    down:Link;up:Link;streams:List<Exchange>;authority:string;origin:string;deadline:int64;lifetime:int64;connecting:bool;admit:bool;failed:bool;
+    fn Close(){self.down.Close();self.up.Close();self.streams.Clear();}
+    fn Lookup(down:bool,id:int32)->int32{
+        for i in 0..self.streams.Len(){const s=self.streams.Get(i);if((down&&s.downId==id)||(!down&&s.upId==id)){return i;}}return -1;
+    }
+    fn Reject(index:int32,code:int32){const s=self.streams.Get(index);Net.H2Reset(self.down.handle,s.downId,code);if(s.upId>0){Net.H2Reset(self.up.handle,s.upId,code);}s.dead=true;}
+    fn ReadEvents(link:Link,down:bool)->bool{
+        var progress=false;for i in 0..32{
+            if(!link.Event()){break;}progress=true;const kind=link.kind;
+            if(kind==7){self.admit=false;Net.H2GoAway(self.down.handle);continue;}if(kind==8){self.failed=true;break;}
+            if(down&&kind==1){
+                if(!self.admit||self.streams.Len()>=8){Net.H2Reset(link.handle,link.stream,7);continue;}
+                const h=Metadata(link.event,link.length,self.authority,self.origin);
+                if(h.Len()==0){BadRequest(link.handle,link.stream);continue;}
+                self.streams.Push(new Exchange{downId:link.stream,upId:-1,headers:h,up:NewDirection(),down:NewDirection(),dead:false});continue;
+            }
+            const index=self.Lookup(down,link.stream);if(index<0){if(kind!=5&&kind!=6){Net.H2Reset(link.handle,link.stream,8);}continue;}
+            const s=self.streams.Get(index);if(s.dead){continue;}
+            if(kind==6){var code=link.code;if(code<0||code>13){code=8;}self.Reject(index,code);continue;}
+            var dir=s.down;if(down){dir=s.up;}
+            if(kind==5&&dir.ended){continue;}
+            if(kind==3&&link.length==0){continue;}
+            if((kind==2&&!down)||kind==3||kind==4||kind==5){
+                if(!dir.Add(kind,link.event.Slice(16,16+link.length))){self.Reject(index,11);}
+            }else{self.Reject(index,1);}
+        }return progress;
+    }
+    fn Step(now:int64)->bool{
+        if(now>=self.deadline||now>=self.lifetime||self.failed){return false;}
+        if(self.connecting){const r=Net.TryTcpOpenFinish(self.up.socket);if(r==0){return true;}if(r!=1){return false;}self.connecting=false;}
+        var progress=self.down.Pump();if(self.up.Pump()){progress=true;}
+        if(self.down.failed||self.up.failed||self.down.closed||self.up.closed){return false;}
+        if(self.ReadEvents(self.down,true)){progress=true;}if(self.ReadEvents(self.up,false)){progress=true;}
+        if(self.down.failed||self.up.failed||self.failed){return false;}
+        for i in 0..self.streams.Len(){
+            const s=self.streams.Get(i);if(s.dead){continue;}
+            if(s.upId<0){
+                if(Net.H2Status(self.up.handle)%4<2){continue;}
+                const id=Net.H2Request(self.up.handle,s.headers,0,s.headers.Len(),false);
+                if(id>0){s.upId=id;progress=true;}else if(id!=-1){self.Reject(i,7);}continue;
+            }
+            const a=s.up.Flush(self.down,self.up,s.downId,s.upId);const b=s.down.Flush(self.up,self.down,s.upId,s.downId);
+            if(a<0||b<0){self.Reject(i,2);}else if(a>0||b>0){progress=true;}
+            if(s.up.ended&&s.down.ended&&s.up.items.Len()==0&&s.down.items.Len()==0){s.dead=true;}
+        }
+        var j:int32=self.streams.Len() as int32-1;while(j>=0){if(self.streams.Get(j).dead){self.streams.RemoveAt(j);}j-=1;}
+        if(progress){self.deadline=now+15000;}return true;
+    }
+}
+pub fn Run(bind:string,origin:string){
+    const listener=Net.TcpListen(bind);if(listener<=0){return;}Net.TcpSetNonblocking(listener,true);const authority=Net.LocalAddr(listener);if(authority==origin){Net.Close(listener);Sys.OsStdioWrite("stderr","self origin rejected\n");return;}
+    const connections:List<Connection> =List.New();Sys.OsStdioWrite("stdout","ready "+authority+"\n");
+    while(true){
+        const now=Time.NowUs()/1000;
+        if(connections.Len()<4){
+            const client=Net.TcpAccept(listener);
+            if(client>0){const upstream=Net.TryTcpOpenStart(origin,1000);if(upstream<=0){Net.Close(client);}else{
+                const down=NewLink(client,true);const up=NewLink(upstream,false);
+                if(down.failed||up.failed){down.Close();up.Close();}else{const streams:List<Exchange> = List.New();connections.Push(new Connection{down:down,up:up,streams:streams,authority:authority,origin:origin,deadline:now+15000,lifetime:now+120000,connecting:true,admit:true,failed:false});}
+            }}
+        }
+        var i:int32=connections.Len() as int32-1;while(i>=0){const c=connections.Get(i);if(!c.Step(now)){c.Close();connections.RemoveAt(i);}i-=1;}
+        Time.SleepMs(1);
+    }
+}

@@ -582,3 +582,15 @@ Affected shared single-origin `bash scripts/RunTlsGate.sh --dual` actual Linux s
 ## Combined weighted/active HEAD actual Linux x64 closure
 
 Public weighted source `5d0000af9659cdd7d538538750391b7360489f69`, independently compiled frozen CLI `546060c2127f7725bba93022a9638747a0abf554a5c5e5949152d618c4f40189` SHA256 unchanged before/after, Linux static gateway ELF `d8ecf2edc6dba2353c5121b8bb1a1a4ea516ee7df19a3c2f766872e9a2bd0e38`, independent Go fixture source/ELF `1206f1b22233d1d2ff481fb7b7896973b9ec1118d428897c83ac481e1c3a23a5` / `161b77877d7bc5f56068ae0d6e1b2404c7784b1f1a33c2fa28b2b17a66dc844d`. Kiri cached Ubuntu Linux x64 network-none loopback, 1CPU/128MiB, pids64, 40s cap. Actual exact twenty requests smooth3:1 (15/5), per-origin pooled peers, rate denial no rotation, selected reset POST one attempt/no replay, passive recovery, one user slot independent held HEAD and weighted recovery, malformed/non2xx all-down503 before origin, surviving B recovery; child/owned scratch/container removed. This closes actual Linux grouped and active functional scope (Mac separate stale-generation pool/drain fixture remains its own evidence). No throughput, public ingress, TLS weighted or full production claim.
+
+## Native Linux x64 fixed H2C gateway
+
+Wang core pin `ff66de5f9b1f7dcd7bd6b830ed8d424c097bccb7`, explicit archive only (see upstream docs/native-h2.md). Strict/ownership check and real static Linux x64 Kiri independent Go H2C origin + client, isolated network none 1CPU/256MiB/pids64, 20s cap. Same one client TCP and one origin TCP through all tests: held request stream while independent fast completes, exact 256KiB in both directions, request/response trailers, invalid authority or method or spoofed forwarding field 400 before origin dispatch, cancel/reset isolated and subsequent stream survives. Exactly four admitted origin requests, no retries. First attempt tried changing mode on pending origin handle and trapped (corrected). Protocol-reset policy made Go reopen a connection on invalid authority, rejected candidate; final local 400 stays same connection. No general H2/ALPN/H3/public or sustained throughput claim; caps exercised are bounded protocol lane, not maximum saturation.
+
+- Compiler SHA256 `4f940aed20630df90c8b32c869541f9eb2814d22dbcdb0903e45e769111fb2fd`
+- Archive `e293b6c3b2c1247092297d0211c91d93ab8c8a02beca87031846139c44f12655`
+- Native gateway static ELF `bea3d6b132fb17d39129a9e2f4e9b1161a564ad85aefe39b4307af767fa474b0`
+- Independent Go gate ELF `697975cba3b8226b3a63c1ad14f43c3cf7696dcd7f8a63bb99e2d0c72e28fb30`
+- Gateway source `68913977069d10283d5610a5de30f1285a8995447fb6e2a5484a2317cc667505`, Main `19c591b261577ba34c83663b4fb72fbf49b97b4146a940823b07dd2b724a2d06`, Go source `64ca042d3b93fca29c7f25565d9b81bc5107103a5cba44a40bfdc9b3176915b6`.
+
+Reproduce: `WANG_BIN=... WANG_H2_STATIC_ARCHIVE=... WANG_H2_UNWIND_ARCHIVE=... bash scripts/RunH2Gate.sh`. Exact trusted archive build upstream. Only local disposable scratch, no external traffic or GitHub Actions.

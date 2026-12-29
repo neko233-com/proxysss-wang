@@ -1,0 +1,10 @@
+// Opt-in fixed loopback prior-knowledge H2C gateway.
+import os;
+import "H2Gateway.wang" as h2;
+fn main(){
+    const args=os.args();
+    if(args.Len()!=2||!h2.ValidAddress(args.Get(0),true)||!h2.ValidAddress(args.Get(1),false)){
+        Sys.OsStdioWrite("stderr","usage: proxysss-wang-h2 127.0.0.1:<listen-port> 127.0.0.1:<origin-port>\n");os.exit(2);
+    }
+    h2.Run(args.Get(0),args.Get(1));
+}
