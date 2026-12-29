@@ -54,3 +54,8 @@ Fixed raw loopback TCP tunnel lives in `MainTunnel.wang` / `Tunnel.wang`. Indepe
 ### Fixed UDP / 固定 UDP
 
 `MainUdp.wang` flags: `--listen 127.0.0.1:0`, required `--upstream 127.0.0.1:PORT`, `--slots 1..32`, `--idle-ms 100..60000` (default30000), `--quarantine-ms 100..60000` (default3000), `--metrics-ms 0|1000..60000`, `--stop-file NAME` optional. Uses exact IPv4 peer records and nonblocking whole-datagram APIs, max4096 bytes, empty packets valid, independent upstream socket per admitted client, 32 active+retired maximum and finite quarantine; cumulative equal packet/byte credit must be available for exact configured-origin replies. No queue/replay, no arbitrary destination, no public bind or authentication. Stop marker closes sockets immediately and is not deleted. Actual Mac/Linux x64 gate only; no throughput or public deployment claim. / 固定上游，仅本机回环，逐客户端独立来源，有限包长/信用/空闲/隔离，保留空包，无转发队列或重试，停止标记不删除。
+
+
+### Fixed WSS ingress / 固定 WSS 入口
+
+`MainWss.wang`: explicit static TLS1.3 HTTP/1.1 ingress and fixed plaintext loopback WS origin. WS flags and bounded marker/metrics plus required `--tls-cert PATH` DER certificate, `--tls-key PATH` PKCS#8 DER private key; 1..16 slots (default8), explicit optional Origin exact allowlist. After established TLS, request forwarding scheme is HTTPS; client spoofable scheme stripped. Bounded cipher + application windows, nonblocking exact upgrade and opaque frames, authenticated close_notify before propagating source FIN, reverse queued data completes before server close_notify; truncation fails closed, no retry/queue beyond fixed windows. Linux x64 static independent Go gate only; no WSS upstream/mTLS/rotation/public bind/throughput claim. / 独立 TLS1.3 WSS 入口、固定明文上游、严格认证关闭及有限窗口，已验证 Linux x64，不宣称公网。

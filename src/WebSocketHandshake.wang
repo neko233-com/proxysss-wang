@@ -99,7 +99,8 @@ pub fn Empty(status:int32)->Result{return new Result{status:status,key:"",protoc
 // A request must have exactly these three start-line words. Validate all
 // fields before opening the configured fixed origin; never forward identity
 // spoofing, framing fields, arbitrary connection nominations or extensions.
-pub fn Request(raw:bytes,end:int32,host:string,prefix:string,upstream:string)->Result{
+pub fn Request(raw:bytes,end:int32,host:string,prefix:string,upstream:string)->Result{return RequestWithTransport(raw,end,host,prefix,upstream,false);}
+pub fn RequestWithTransport(raw:bytes,end:int32,host:string,prefix:string,upstream:string,secure:bool)->Result{
     const text=HeaderText(raw,end);if(text==""){return Empty(400);}
     const lines=text.Split("\r\n");if(lines.Len()<2||lines.Len()>101){return Empty(400);}
     const words=lines.Get(0).Split(" ");if(words.Len()!=3||words.Get(0)!="GET"||words.Get(2)!="HTTP/1.1"){return Empty(400);}
@@ -124,7 +125,8 @@ pub fn Request(raw:bytes,end:int32,host:string,prefix:string,upstream:string)->R
     }
     if(requestHost==""||key==""||!connection||!upgrade||!version){return Empty(400);}
     if(requestHost.ToLower()!=host||!(prefix=="/"||path==prefix||path.StartsWith(prefix+"/"))){return Empty(404);}
-    var wire="GET "+target+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+requestHost+"\r\nX-Forwarded-Proto: http\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+key+"\r\n";
+    var scheme="http";if(secure){scheme="https";}
+    var wire="GET "+target+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+requestHost+"\r\nX-Forwarded-Proto: "+scheme+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+key+"\r\n";
     if(offer!=""){wire+="Sec-WebSocket-Protocol: "+offer+"\r\n";}
     wire+=headers+"\r\n";if(wire.Len()>frames.MaximumHeader+512){return Empty(400);}
     return new Result{status:101,key:key,protocols:offer,origin:originValue,hasOrigin:seenOrigin,wire:wire.AsBytes()};

@@ -106,6 +106,22 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 
 **Persistent game transport performance caveat:** real static Linux x64 half-close and WS functional gates passed. The matched 32 persistent-connection raw TCP test (25 idle, 4 fixed low-rate, 2 stalled, 1 active 64-byte roundtrip) had zero errors but mean active throughput Wang 6,041 vs minimal Go 37,849 messages/s (-84%), Wang ~96–98% one-core CPU vs Go ~44–46%. This is a failed performance gate, not a winner claim; prior HTTP connection-close results do not apply. See [exact receipt](bench/README.md). Ownership-safe persistent readiness registration is the next priority.
 
+## Fixed WSS ingress / WSS 游戏网关
+
+A separate opt-in native static Linux x64 entrypoint, `src/MainWss.wang`, terminates TLS 1.3 with ALPN HTTP/1.1 then validates the WebSocket upgrade to a fixed **plaintext** loopback WS origin. It does not replace the existing plain HTTP/WS or TLS HTTP entrypoints. Reuse the explicit opt-in TLS archive build in `scripts/RunTlsGate.sh --wss` (offline, bounded Kiri, disposable key materials removed). With a built TLS archive, explicitly configure private DER certificate/key files:
+
+```sh
+# WANG_TLS_STATIC_ARCHIVE and WANG_TLS_UNWIND_ARCHIVE must be set as documented in the TLS section.
+wang build-bin src/MainWss.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/wss
+./build/wss/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --tls-cert server.der --tls-key server-key.der --host localhost --path /game --allow-origin https://example.invalid --slots 4
+```
+
+Run the Linux binary inside the verified Linux runtime, not directly on unsupported host platforms. Trusted regular explicit DER cert and private PKCS#8 DER key only (each max16KiB, no group/world key permissions, no key logging or embedding). No fallback to plaintext. Up to 16 slots (default8), bounded TLS cipher/read windows and two 64KiB reusable application windows. TLS handshake/upgrade deadline 2.5s and 100ms async fixed origin connect; idle/lifetime caps as raw WS. Existing exact Host/path and optional Origin allowlist, key/accept/subprotocol validation and extension refusal apply. Only after TLS is established does the trusted origin request receive `X-Forwarded-Proto: https`; any client-supplied forwarding identity is stripped. Opaque frames after upgrade, no frame-level enforcement or compression. Readiness-driven bounded duplex preserves partial sends and authenticated TLS close_notify; propagate raw origin FIN only after authenticated client close and queued bytes drain, flush reverse data before server close_notify and TCP FIN. Missing authenticated TLS close on raw EOF fails closed rather than reporting normal FIN or replaying. Forced/failed/handshaking close may be abrupt. Optional marker drain and aggregate metrics are implemented as for WS; WSS-specific marker/soak acceptance remains open.
+
+Actual static Linux x64 Kiri independent Go TLS client+plaintext WS origin passed TLS1.3/HTTP1.1, wrong CA/name and plaintext fallback refused, missing/wrong/opaque Origin denied before origin, invalid upstream 101 encrypted502, early frame and masked256KiB exact, origin-first close frames/close_notify/reverse FIN twice, client-first authenticated close reverse256KiB, raw truncation no replay, silent TLS handshake isolated independent peer 101.3ms. Plain native WebSocket regression gate also passed; no WSS throughput or public deployment claim. WSS upstream TLS, mTLS, certificate rotation, production security/physical load and broader OS support remain separate.
+
+中文：独立 WSS 入口仅 Linux x64 静态原生与回环，显式证书/私钥、TLS1.3 后严格 WS 握手和 Origin 策略、固定明文上游；已由独立 Go 客户端实际验证证书拒绝、明文不回退、双向256KiB 与双顺序认证关闭、截断不重放、慢握手隔离。未宣称公网、WSS 上游、吞吐或全平台。
+
 ## Fixed UDP datagram gateway / UDP 游戏网关
 
 ```sh

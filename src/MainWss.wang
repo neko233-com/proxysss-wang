@@ -1,0 +1,106 @@
+// Separate opt-in WSS ingress, fixed plaintext WebSocket origin.
+import os;
+import "Tunnel.wang" as tunnel;
+import "WebSocketGateway.wang" as ws;
+import "WssGateway.wang" as wss;
+import "EventTls.wang" as tls;
+import "Frames.wang" as frames;
+import "WebSocketHandshake.wang" as handshake;
+@Version("1")
+fn Fail(message:string){Io.Println("proxysss-wang-wss: "+message);os.exit(2);}
+fn Decimal(text:string,max:int64)->int64{
+    if(text.Len()<1||text.Len()>10){return -1;}const raw=text.AsBytes();var value:int64=0;
+    for i in 0..raw.Len(){if(raw[i]<48||raw[i]>57){return -1;}value=value*10+raw[i]-48;if(value>max){return -1;}}
+    return value;
+}
+fn Port(endpoint:string,listen:bool)->int64{
+    if(!endpoint.StartsWith("127.0.0.1:")){return -1;}
+    const port=Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535);
+    if(port<0||(!listen&&port==0)){return -1;}return port;
+}
+fn HostValid(host:string)->bool{
+    if(host.Len()<1||host.Len()>253){return false;}const parts=host.Split(":");if(parts.Len()>2){return false;}
+    if(parts.Len()==2&&Decimal(parts.Get(1),65535)<1){return false;}
+    const labels=parts.Get(0).Split(".");
+    for j in 0..labels.Len(){const label=labels.Get(j);if(label.Len()<1||label.Len()>63||label.StartsWith("-")||label.EndsWith("-")){return false;}const raw=label.AsBytes();for k in 0..raw.Len(){const ch=raw[k];if(!((ch>=48&&ch<=57)||(ch>=97&&ch<=122)||ch==45)){return false;}}}return true;
+}
+fn DrainNameValid(name:string)->bool{
+    if(name.Len()<1||name.Len()>128||name=="."||name==".."){return false;}
+    const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
+    return true;
+}
+fn Run(listener:int64,bound:string,config:ws.Config,provider:tls.TlsProvider,capacity:int32,metricsMs:int64,drainFile:string,drainMs:int64){
+    const slots:List<wss.Slot> = List.New();for i in 0..capacity{slots.Push(wss.NewSlot());}
+    const table=tunnel.NewReadiness(capacity*2+1);const counters=tunnel.NewCounters();
+    Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
+    var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
+    Sys.OsStdioWrite("stdout","ready "+bound+"\n");
+    while(true){
+        const tick=Time.NowUs()/1000;
+        if(!draining&&drainFile!=""&&tick>=nextDrain){
+            const state=Sys.FsExists(drainFile);
+            if(!Json.AsBool(Json.Get(state,"ok"))||Json.AsBool(Json.Get(state,"value"))){
+                const meta=Sys.FsStat(drainFile,false);
+                if(!Json.AsBool(Json.Get(meta,"ok"))||!Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_file"))||Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_symlink"))){Sys.OsStdioWrite("stderr","drain marker invalid; fail closed\n");}
+                draining=true;drainDeadline=tick+drainMs;table.Set(0,0,0);listenerEnabled=false;Net.Close(listener);for i in 0..capacity{slots.Get(i).BeginDrain();}Sys.OsStdioWrite("stderr","draining\n");
+            }else{nextDrain=tick+100;}
+        }
+        if(draining&&tick>=drainDeadline){
+            var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.Active()){forced+=1;slot.Close();}}
+            provider.Shutdown();counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
+        }
+        var active:int32=0;var nearest=tick+1000;var drive=false;
+        for i in 0..capacity{
+            const slot=slots.Get(i);if(slot.Active()){if(tick>=slot.Deadline()){slot.Step(config,0,0,tick,counters);}if(slot.Active()){active+=1;nearest=Math.Imin(nearest,slot.Deadline());if(slot.Drive()){drive=true;}}}
+            slot.Update(table,i*2+1);
+        }
+        counters.Peak(active);
+        if(draining&&active==0){provider.Shutdown();counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
+        if(draining){nearest=Math.Imin(nearest,drainDeadline);}else if(drainFile!=""){nearest=Math.Imin(nearest,nextDrain);}
+        if(metricsMs>0){if(tick>=nextMetrics){counters.Emit(active,capacity);nextMetrics=tick+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        const free=active<capacity;
+        if(!draining&&free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
+        var wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;if(drive){wait=0;}
+        if(Net.TcpPoll(table.data,0,capacity*2+1,wait)<0){
+            for i in 0..capacity{slots.Get(i).Close();}if(!draining){Net.Close(listener);}provider.Shutdown();Fail("readiness wait failed");return;
+        }
+        for j in 0..capacity{
+            const i=(cursor+j)%capacity;const slot=slots.Get(i);
+            if(slot.Active()){const now=Time.NowUs()/1000;const cr=table.Ready(i*2+1);const or=table.Ready(i*2+2);if(cr>0||or>0||slot.Drive()||now>=slot.Deadline()){slot.Step(config,cr,or,now,counters);}}
+        }
+        cursor=(cursor+1)%capacity;const lr=table.Ready(0);
+        if(!draining&&lr>=4){for i in 0..capacity{slots.Get(i).Close();}Net.Close(listener);provider.Shutdown();Fail("listener readiness failed");return;}
+        if(!draining&&lr>0){
+            var accepted:int32=0;
+            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(!slot.Active()){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,provider.serverConfig,Time.NowUs()/1000,counters);accepted+=1;}}}
+        }
+    }
+}
+fn main(){
+    const args=os.args();var listen="127.0.0.1:0";var upstream="";var slots:int32=8;var certPath="";var keyPath="";var idleMs:int64=30000;var maxMs:int64=300000;var metricsMs:int64=0;var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var host="localhost";var path="/game";const origins:List<string> = List.New();var allowMissingOrigin=false;
+    var i:int32=0;while(i<args.Len()){
+        const key=args.Get(i);i+=1;if(i>=args.Len()){Fail("missing option value");return;}const value=args.Get(i);i+=1;
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){path=value;}else if(key=="--allow-origin"){const o=value.ToLower();if(origins.Len()>=8||!handshake.OriginValid(o)||origins.Contains(o)){Fail("invalid or duplicate allowed origin");return;}origins.Push(o);}
+        else if(key=="--allow-no-origin"){if(value=="true"){allowMissingOrigin=true;}else if(value=="false"){allowMissingOrigin=false;}else{Fail("allow-no-origin true or false");return;}}
+        else if(key=="--tls-cert"){certPath=value;}else if(key=="--tls-key"){keyPath=value;}else if(key=="--slots"){const n=Decimal(value,16);if(n<1){Fail("slots 1..16");return;}slots=n as int32;}
+        else if(key=="--idle-ms"){idleMs=Decimal(value,60000);if(idleMs<100){Fail("idle deadline 100..60000 ms");return;}}
+        else if(key=="--lifetime-ms"){maxMs=Decimal(value,600000);if(maxMs<100){Fail("lifetime 100..600000 ms");return;}}
+        else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){Fail("metrics 0 or 1000..60000 ms");return;}}
+        else if(key=="--drain-file"){drainFile=value;}else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){Fail("drain deadline 100..30000 ms");return;}}
+        else{Fail("unknown option");return;}
+    }
+    const lp=Port(listen,true);const up=Port(upstream,false);
+    if(lp<0||up<1||lp==up||!HostValid(host)||!frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){Fail("explicit fixed loopback upstream required; no self route");return;}
+    if(allowMissingOrigin&&origins.Len()==0){Fail("allow-no-origin requires explicit origin allowlist");return;}
+    if(drainFile!=""){
+        if(!DrainNameValid(drainFile)){Fail("drain file must be simple cwd filename");return;}
+        const state=Sys.FsExists(drainFile);
+        if(!Json.AsBool(Json.Get(state,"ok"))||Json.AsBool(Json.Get(state,"value"))){Fail("drain marker must be accessible and absent");return;}
+    }else if(drainExplicit){Fail("drain deadline requires marker");return;}
+    listen="127.0.0.1:"+ToString(lp);upstream="127.0.0.1:"+ToString(up);
+    const provider=tls.New();if(!provider.ConfigureServer(certPath,keyPath,slots)){Fail("invalid TLS certificate/key or configuration");return;}
+    const listener=Net.TcpListen(listen);const bound=Net.LocalAddr(listener);
+    if(bound==upstream){Net.Close(listener);provider.Shutdown();Fail("self route");return;}
+    const config=new ws.Config{host:host,path:path,upstream:upstream,idleMs:idleMs,maxMs:maxMs,origins:origins,allowMissingOrigin:allowMissingOrigin};
+    Run(listener,bound,config,provider,slots,metricsMs,drainFile,drainMs);
+}
