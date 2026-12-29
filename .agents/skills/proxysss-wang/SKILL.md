@@ -125,3 +125,12 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   `bench/epoll-owner-proof/README.md` actually verified 64/64 socket and
   owner close wakes, exact same owned FD recycle64/64 and FD8→8. Do not
   substitute this for checked Wang AOT support or a gateway benchmark.
+
+- Linux x64 explicit persistent readiness gateway: `src/MainTunnelReady.wang`,
+  Wang core native `65e6d65f`, same config and Slot windows as portable default.
+  `--check-config` adds `readiness_backend: epoll`; no bind/connect, no
+  platform fallback. Actual independent Go `ready-gate` and mirrored
+  `ready-ab` (candidate,current portable,original portable,Go): CPU mean
+  35.06% vs58.81%, active mean26,859 vs23,559 but noisy, Go45,491.
+  Keep portable default, no production or throughput parity claim. Read
+  `bench/README.md` exact receipts before repeating or optimizing.

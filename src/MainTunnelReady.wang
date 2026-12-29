@@ -1,0 +1,132 @@
+// Explicit opt-in native Linux x64 epoll tunnel. No portable fallback.
+import "Tunnel.wang" as tunnel;
+import "TunnelLaunch.wang" as launch;
+
+fn Sync(owner:int64,slot:tunnel.Slot,index:int32)->bool{
+    const changed=slot.RefreshInterest();
+    if(changed%2==1&&Net.TcpReadySet(owner,index,slot.WatchedClient(),slot.ClientInterest())!=1){return false;}
+    if(changed/2==1&&Net.TcpReadySet(owner,index+1,slot.WatchedOrigin(),slot.OriginInterest())!=1){return false;}
+    return true;
+}
+
+fn Cleanup(owner:int64,listener:int64,draining:bool,slots:List<tunnel.Slot>,capacity:int32){
+    // Retire registrations first. Active logical sockets remain owned by slots.
+    Net.TcpReadyClose(owner);
+    for i in 0..capacity{slots.Get(i).Close();}
+    if(!draining){Net.Close(listener);}
+}
+fn Failed(owner:int64,listener:int64,draining:bool,slots:List<tunnel.Slot>,capacity:int32){
+    Cleanup(owner,listener,draining,slots,capacity);launch.Fail("persistent readiness failed");
+}
+
+fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,maxMs:int64,metricsMs:int64,drainFile:string,drainMs:int64){
+    const created=Net.TcpReadyCreate(capacity*2+1);
+    if(!Result.IsOk(created)){Net.Close(listener);launch.Fail("persistent readiness create failed: "+Result.ErrorOr(created,"IoError"));return;}
+    const owner=Result.UnwrapOr(created,0 as int64);
+    const slots:List<tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(tunnel.NewSlot());}
+    const output=Bytes.New((capacity*2+1)*16);
+    // Small per-owner reusable compact dispatch scratch; no heap per wake.
+    const masks=Bytes.New(capacity*2+1);
+    const queued=Bytes.New(capacity);
+    const pairs=Bytes.New(capacity);
+    const counters=tunnel.NewCounters();
+    Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
+    var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
+    var active:int32=0;var deadlineBound:int64=Time.NowUs()/1000+1000;
+    var polls:int64=0;var readySteps:int64=0;var deadlineSweeps:int64=0;
+    Sys.OsStdioWrite("stdout","ready "+bound+"\n");
+    while(true){
+        const tick=Time.NowUs()/1000;
+        if(!draining&&drainFile!=""&&tick>=nextDrain){
+            const meta=Sys.FsStat(drainFile,false);
+            if(Json.AsBool(Json.Get(meta,"ok"))||Json.AsString(Json.Get(meta,"kind"))!="NotFound"){
+                if(!Json.AsBool(Json.Get(meta,"ok"))||!Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_file"))||Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_symlink"))){Sys.OsStdioWrite("stderr","drain marker invalid; fail closed\n");}
+                if(Net.TcpReadySet(owner,0,0,0)!=1){Failed(owner,listener,draining,slots,capacity);return;}
+                draining=true;drainDeadline=tick+drainMs;listenerEnabled=false;Net.Close(listener);Sys.OsStdioWrite("stderr","draining\n");
+            }else{nextDrain=tick+100;}
+        }
+        if(draining&&tick>=drainDeadline){
+            var forced:int32=0;for i in 0..capacity{if(slots.Get(i).Active()){forced+=1;}}
+            Cleanup(owner,listener,draining,slots,capacity);counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
+        }
+        if(tick>=deadlineBound){
+            deadlineBound=tick+1000;
+            if(metricsMs>0){deadlineSweeps+=1;}
+            for i in 0..capacity{
+                const slot=slots.Get(i);
+                if(slot.Active()){
+                    if(tick>=slot.Deadline()){
+                        slot.Step(0,0,tick,counters);
+                        if(!Sync(owner,slot,i*2+1)){Failed(owner,listener,draining,slots,capacity);return;}
+                        if(!slot.Active()){active-=1;}
+                    }
+                    if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}
+                }
+            }
+        }
+        var nearest=deadlineBound;
+        if(draining&&active==0){Cleanup(owner,listener,draining,slots,capacity);counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
+        if(draining){nearest=Math.Imin(nearest,drainDeadline);}else if(drainFile!=""){nearest=Math.Imin(nearest,nextDrain);}
+        if(metricsMs>0){if(tick>=nextMetrics){counters.Emit(active,capacity);Sys.OsStdioWrite("stderr","tunnel_dispatch polls="+ToString(polls)+" ready_steps="+ToString(readySteps)+" deadline_sweeps="+ToString(deadlineSweeps)+"\n");nextMetrics=tick+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        const free=active<capacity;
+        if(!draining&&free!=listenerEnabled){
+            var registered:int32=-2;
+            if(free){registered=Net.TcpReadySet(owner,0,listener,1);}else{registered=Net.TcpReadySet(owner,0,0,0);}
+            if(registered!=1){Failed(owner,listener,draining,slots,capacity);return;}
+            listenerEnabled=free;
+        }
+        const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
+        if(metricsMs>0){polls+=1;}
+        const ready=Net.TcpReadyWait(owner,output,wait);
+        if(ready<0||ready>capacity*2+1){Failed(owner,listener,draining,slots,capacity);return;}
+        const now=Time.NowUs()/1000;
+        var count:int32=0;
+        for record in 0..ready{
+            const offset=record*16;const index=output[offset] as int32;const mask=output[offset+4] as int32;
+            // A checked native owner emits unique compact indices and exact
+            // logical IDs, never raw descriptors. Reject impossible records.
+            if(index<0||index>capacity*2||output[offset+1]!=0||output[offset+2]!=0||output[offset+3]!=0||mask<1||mask>31||output[offset+5]!=0||output[offset+6]!=0||output[offset+7]!=0||masks[index]!=0){Failed(owner,listener,draining,slots,capacity);return;}
+            masks[index]=mask;
+            if(index>0){
+                const pair=(index-1)/2;
+                if(queued[pair]==0){queued[pair]=1;pairs[count]=pair;count+=1;}
+            }
+        }
+        // All ready records fit in this owner's output. Every ready pair gets
+        // one bounded duplex step, independent of kernel event ordering; no
+        // idle-slot scan. Admission retains rotating free-slot order.
+        for position in 0..count{
+            const i=pairs[position] as int32;queued[i]=0;
+            const cr=masks[i*2+1] as int32;const or=masks[i*2+2] as int32;masks[i*2+1]=0;masks[i*2+2]=0;
+            const slot=slots.Get(i);
+            if(slot.Active()){
+                if(metricsMs>0){readySteps+=1;}
+                slot.Step(cr,or,now,counters);
+                if(!Sync(owner,slot,i*2+1)){Failed(owner,listener,draining,slots,capacity);return;}
+                if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}else{active-=1;}
+            }
+        }
+        cursor=(cursor+1)%capacity;const lr=masks[0] as int32;masks[0]=0;
+        if(!draining&&lr>=4){Failed(owner,listener,draining,slots,capacity);return;}
+        if(!draining&&lr>0){
+            var accepted:int32=0;
+            for j in 0..capacity{
+                if(accepted>=8){break;}
+                const index=(cursor+j)%capacity;const slot=slots.Get(index);
+                if(!slot.Active()){
+                    const conn=Net.TcpAccept(listener);if(conn<0){break;}
+                    if(conn>0){
+                        slot.Begin(conn,upstream,Time.NowUs()/1000,idleMs,maxMs,counters);accepted+=1;
+                        if(!Sync(owner,slot,index*2+1)){Failed(owner,listener,draining,slots,capacity);return;}
+                        if(slot.Active()){active+=1;counters.Peak(active);deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}
+                    }
+                }
+            }
+        }
+    }
+}
+fn main(){
+    const config=launch.Prepare(true);
+    if(config.listener<=0){return;}
+    Run(config.listener,config.bound,config.upstream,config.capacity,config.idleMs,config.maxMs,config.metricsMs,config.drainFile,config.drainMs);
+}

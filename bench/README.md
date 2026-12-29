@@ -797,3 +797,37 @@ Pinned CLI `35f2e625b11b2976bb646ea1b2ea1d656bec898b7ce970b9dbd0c335d49573df` ve
 ### UDP no-network preflight and ownership parity (Wang1.0.10)
 
 Exact compiled Wang1.0.10 SHA `35f2e625b11b2976bb646ea1b2ea1d656bec898b7ce970b9dbd0c335d49573df`; native Mac UDP binary `1527997df8649a449e785b1bdece7ec5a52815dd6b5d1c220cc936b0173567a0`, static Linux x64 ELF `d00e090ba5dd8073ee5ae8c06fe7509dff59932b6ee460d7712225e9caace9bc`, link only. Strict 5 modules/87 functions/8 structs after preexisting E_BORROW_WRITE cached List mutation repaired as owned PollHandles. Independent `UdpConfigSmoke.py` actual occupied local binder config-only valid cap/credit/deadline fields/no labels/no traffic, 13 invalid flags/values plus stale/dangling refusal, actual occupied startup fails closed exit1 E_TRAP_IO_UNAVAILABLE from current Net.UdpBind (no recoverable API), runtime dangling stop marker retained/closed. Existing `UdpSmoke.py` exact 4096/zero/split/wrong peer/truncation/credits/cap/expiry/quarantine/late drop/stop: forwarded7 replied7 oversized2 denied4 capacity_drops2 send_drops0. No Kiri execution while user CI busy, no performance or graceful bind recovery claim.
+
+## Persistent Linux epoll opt-in gateway — current matched gate
+
+Wang core public `65e6d65f778cdf8aa5486ff6b3dc23f7a8e5d3ea` now has a checked persistent Linux x64 epoll owner. Separate `MainTunnelReady.wang` ships as explicit opt-in, not the portable default. Shared pure Slot interest state and config parsing avoid duplicated transport behavior; registration only on state transitions, bounded compact ready pair dispatch. Native compiler SHA256 `9c37a0ce1e2886d7769869aae94ce58ac96599669b7429c9028bdc2b37442483` immutable copy (grouped build included disjoint Task draft; not stock release provenance). Original prior proxy **same compiler** portable source at public `1c8803879355db432651f71c31135e1fe0182f88` MainTunnel `7ef58ca780faeaf752f04460b0e1d1b088a9c46f8931648db526ae7cb5154d92` and Tunnel `10908796f982ca24e29265741d5dac4747912866a951fd785bc67bc5d1d31421`. Current portable MainTunnel `20b2848f8070aeabd529c18c17fcbcd27f40ffa357bd592cff65e1a35ad6b929`; epoll MainTunnelReady `7aeef8de569b690315683080635ab78bd3a877eb3310fa4e5f6dedd0344a902e`; shared TunnelLaunch `82ce75ac6c566cd384512dac10a154bd487fa53744dca05823e669b89fb80a10`, Tunnel `071ea8fedc0fb31db27b2c8c785ca3ffd5b29a359dc6aa403fadbbd718831d91`.
+- Same frozen compiler static Linux x64 ELF: original `43b2111a246554d41996cd6ff9e75051c857642201fcf764d5f12905880ca0ac`, current portable `a7e9f4de7d1992bb4b932abf3b917f75938affa2598d9f578b90f7be81d0d05f`, epoll `58f1e3d7d2defcd5b02aab45b8f948b6267b2969b467441399651a3ad4cfd97f`, adjacent WS `d4f8907608bec58ca13f158e662d0404edeb2408a214e5f973f48ea898fe5f9f`.
+- Independent Go fixture `90f2c36d75d7c7730e1610ad49cbab168659424c383b5c40c7e0635b68b1a8b9` / ELF `78158afb37802a868969ab973951a6c5c8e4947dafd7483990e490e12e34ea58` (new ready-gate/ready-ab modes, exact original measure workload retained).
+- Before timing: actual current portable Mac native config-only 14 negatives and no-follow marker/occupied legacy trap, duplex256KiB each /2MiB pressure / independent0.631ms / both FIN/idle/reuse/drain passed. Independent Linux Kiri1CPU/256MiB network-none ready-gate: epoll 256KiB both FIN, no-bind/no-origin config-only and duplicate refuse, one-slot no extra origin, idle timeout/reuse, exact2 accepts and graceful forced0, separate invalid no-follow symlink forced1 retained, exact1 origin/no replay/cleanup. Adjacent portable FIN and WebSocket upgrade/256KiB binary/close all passed.
+- Then exclusive Kiri x64 2CPU/384MiB network none, pids128, timeout90s, peak memory safety stop300MiB. Same 32-peer mixture (25 idle, 4 low-rate×10/s, 2 deliberately stalled 32MiB each from reusable64KiB, 1 active64B), 0.5s warmup then 8s measured each. Mirrored order Go/original/current portable/epoll then epoll/current/original/Go. Pressure held throughout, resumed exact bytes, no errors; independent 320 low-rate per phase; no physical machine/production extrapolation.
+
+| Mode | Active msgs/s R1/R2 | Active P99 ms R1/R2 | Low P99 ms R1/R2 | Child CPU% one core R1/R2 | Peak RSS KiB R1/R2 |
+|---|---:|---:|---:|---:|---:|
+| Go | 45,776 / 45,206 | .060 / .061 | .405 / .474 | 45.37 / 46.12 | 51776 / 51800 |
+| Original portable | 22,515 / 22,109 | .103 / .099 | .479 / .219 | 58.37 / 58.99 | 9740 / 9740 |
+| Current portable | 23,388 / 23,730 | .097 / .087 | 1.056 / .456 | 58.37 / 59.25 | 9744 / 9744 |
+| Epoll opt-in | 20,297 / 33,421 | .108 / .062 | .600 / .224 | 32.62 / 37.50 | 9764 / 9764 |
+
+All 8 rounds exact no errors, low-rate320 each, stalled payloads released only after measured phase, cgroup low/high/max/oom/oom_kill/oom_group_kill all0. FD before/sessions/peak/after each round: Go13/77/77/13; original and current portable10/74/74/10; epoll12/76/76/12 (epoll/eventfd). CPU mean **epoll35.06% opposite portable58.81% (-40.4% relative)**, original58.68%, Go45.75%. Same-run mean active26,858.87 epoll vs current23,559.21 (+14.0%) but R1 -13.2%, R2 +40.8%; noisy throughput, not a reliable win. Original22,311.90 and Go45,491.17; epoll still -41.0% versus Go. Current portable mean +5.6% vs original, CPU essentially unchanged, no default performance regression established. Keep epoll explicit opt-in and portable poll default. No production performance/long soak or broad protocol claim.
+
+Reproduce ready-gate and ready-ab with exact compiler/targets in owned scratch:
+```sh
+# Build exact original portable artifact BEFORE shared source changes (public pinned previous main),
+# then current portable, epoll and adjacent WS with the identical immutable compiler.
+# Use their distinct paths inside the same cached Linux x64 container.
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/game-ready" bench/GameTunnelGate.go
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+ --memory 256m --cpus 1 --pids-limit 64 --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 2s 15s /bench/game-ready ready-gate /bench/tunnel-ready/proxysss-wang /bench/tunnel-default-current/proxysss-wang /bench/ws-current/proxysss-wang
+# Only after functional success and exclusive idle Kiri:
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+ --memory 384m --cpus 2 --pids-limit 128 --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 5s 90s /bench/game-ready ready-ab /bench/tunnel-ready/proxysss-wang /bench/tunnel-default-current/proxysss-wang /bench/tunnel-baseline/proxysss-wang
+```
+
+中文：实测 CPU 两轮均明显降低（平均约40.4%），吞吐两轮差异较大且同机仍低于 Go 41.0%，保留可选入口不切换默认。全部8轮数据、背压、低频、FD和内存限制通过，不能替代生产压力验收。

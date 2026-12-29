@@ -161,7 +161,7 @@ pub class Slot {
         }
         self.PropagateFin(now,counters);
     }
-    pub fn Update(table:Readiness,index:int32){
+    pub fn RefreshInterest()->int32{
         var ci:int32=0;var oi:int32=0;
         if(self.phase==1){oi=2;}
         if(self.phase==2){if(!self.clientEof&&self.upper.Empty()){ci=1;}if(!self.originEof&&self.lower.Empty()){oi=1;}}
@@ -169,8 +169,19 @@ pub class Slot {
         // An inactive direction is not registered, avoiding repeated HUP
         // polling while its bounded window is blocked on the other endpoint.
         var ch:int64=0;var oh:int64=0;if(ci>0){ch=self.client;}if(oi>0){oh=self.origin;}
-        if(ci!=self.clientInterest||ch!=self.clientPoll){table.Set(index,ch,ci);self.clientInterest=ci;self.clientPoll=ch;}
-        if(oi!=self.originInterest||oh!=self.originPoll){table.Set(index+1,oh,oi);self.originInterest=oi;self.originPoll=oh;}
+        var changed=0;
+        if(ci!=self.clientInterest||ch!=self.clientPoll){self.clientInterest=ci;self.clientPoll=ch;changed+=1;}
+        if(oi!=self.originInterest||oh!=self.originPoll){self.originInterest=oi;self.originPoll=oh;changed+=2;}
+        return changed;
+    }
+    pub fn WatchedClient()->int64{return self.clientPoll;}
+    pub fn WatchedOrigin()->int64{return self.originPoll;}
+    pub fn ClientInterest()->int32{return self.clientInterest;}
+    pub fn OriginInterest()->int32{return self.originInterest;}
+    pub fn Update(table:Readiness,index:int32){
+        const changed=self.RefreshInterest();
+        if(changed%2==1){table.Set(index,self.clientPoll,self.clientInterest);}
+        if(changed/2==1){table.Set(index+1,self.originPoll,self.originInterest);}
     }
 }
 pub fn NewSlot()->Slot{return new Slot{client:-1,origin:-1,phase:0,clientEof:false,originEof:false,clientWriteClosed:false,originWriteClosed:false,upper:NewWindow(),lower:NewWindow(),deadline:0,lifetime:0,idleMs:0,clientPoll:0,originPoll:0,clientInterest:0,originInterest:0};}

@@ -1,4 +1,4 @@
-# Persistent native TCP readiness owner (design, not shipped)
+# Persistent native TCP readiness owner (Linux opt-in shipped; broader design)
 
 ## Measured motivation and boundaries
 
@@ -15,11 +15,11 @@ Independent native Mac C diagnostic (bench/ReadinessKernelMac.c) uses 32 actual 
 
 ## Proposed opt-in API
 
-Names and operation IDs are proposed; confirm actual available append IDs and shared compiler/runtime owner at implementation handoff. Existing TcpPoll contract and its duplicate-record semantics stay unchanged. Native Linux x64 GNU/musl epoll first, Mac kqueue separately; Windows IOCP/dependent backend and VM/WBC/wasm remain unsupported until explicit evidence. No silent fallback or default behavior change.
+The exact checked API below shipped in Wang public `65e6d65f778cdf8aa5486ff6b3dc23f7a8e5d3ea` using a separate native host symbol (no legacy syscall IDs). Existing TcpPoll contract and its duplicate-record semantics stay unchanged. Native Linux x64 GNU/musl epoll first, Mac kqueue separately; Windows IOCP/dependent backend and VM/WBC/wasm remain unsupported until explicit evidence. No silent fallback or default behavior change.
 
 - Net.TcpReadyCreate(capacity:int32) -> Result<int64,string>: capacity1..256, process owner cap16 (max4096 total slots), distinct monotonic opaque owner ID namespace, checked InvalidCapacity/CapacityExceeded/IoError. Kernel interest set created with CLOEXEC and a dedicated nonblocking wake fd. Not a socket handle or user pointer.
 - Net.TcpReadySet(owner:int64,slot:int32,socket:int64,interest:int32) -> int32: 1 applied/idempotent, -2 invalid/error. Exact READ1/WRITE2 mask; socket0+interest0 removes slot, no ownership of socket transferred. Only existing nonblocking TCP listener/stream, pending WRITE only, no UDP or duplicate same socket across owners/slots. No silent arbitrary descriptor registrations. Disabling interest removes registration. Failed update preserves prior live state where kernel change was not made; irreversible partial failure marks readiness owner failed and closes its registrations, no misleading live state.
-- Net.TcpReadyWait(owner:int64,output:bytes,timeoutMs:int32) -> int32: one waiter per owner; exact owned mutable byte buffer capacity*16, timeout0..1000ms. Returns nonnegative number of compact records; -2 invalid/owner closed/OS failure. Only first returned records valid, never interpret stale tail. Each record 16B LE: slot u32, mask u32 (READ1/WRITE2/ERR4/HUP8/INVALID16), exact logical socket i64. No user descriptor pointers; interest-masked level triggers, no ET/ONESHOT, kernel order unspecified. Merge duplicate kernel events per slot, no dropped ready edge; level readiness persists. No poll-time all-descriptor marshaling/dup/pins. Connection half-close remains independently valid; do not infer full close from read EOF.
+- Net.TcpReadyWait(owner:int64,output:bytes,timeoutMs:int32) -> int32: one waiter per owner; exact owned mutable byte buffer capacity*16, timeout0..1000ms. Returns nonnegative number of compact records; -2 invalid/owner closed/OS failure. Only first returned records valid, never interpret stale tail. Each record 16B LE: slot u32, mask u32 (READ1/WRITE2/HUP4/ERROR8/INVALID16), exact logical socket i64. No user descriptor pointers; interest-masked level triggers, no ET/ONESHOT, kernel order unspecified. Merge duplicate kernel events per slot, no dropped ready edge; level readiness persists. No poll-time all-descriptor marshaling/dup/pins. Connection half-close remains independently valid; do not infer full close from read EOF.
 - Net.TcpReadyClose(owner:int64) -> int32: release registrations and wake any waiter, do not close live socket handles. 1 success, -2 stale/invalid; no abort of unrelated owner. Socket Net.Close remains authoritative and triggers registration invalidation, ownership does not persist past closed socket.
 
 ## Lifetime, stale events and resource safety
@@ -43,5 +43,18 @@ Mac backend eventually same API using level kqueue EVFILT_READ/WRITE, EVFILT_USE
 The first C-only stage is now actual: [bounded proof and exact receipt](../bench/epoll-owner-proof/README.md).
 Linux x64 Kiri network-none (1CPU/128MiB), real loopback and exact registry
 input, 64/64 socket-close wakes, 64/64 owner-close wakes, 64/64 forced reuse
-of the fixture's own descriptor with fresh logical IDs, FD8→8. No Wang native
-lowering, gateway readiness mode, Mac backend or performance claim yet.
+of the fixture's own descriptor with fresh logical IDs, FD8→8. This historical prototype predates typed lowering; its draft ERR/HUP bit order was corrected to match existing TcpPoll before shipment.
+
+
+## Integrated Linux native and gateway
+
+Wang public `65e6d65f778cdf8aa5486ff6b3dc23f7a8e5d3ea`: actual native
+GNU and musl Linux x64, checked byte owner and explicit unsupported backend
+gates, exact logical close/FD reuse fixture passed, adjacent poll pins intact.
+Gateway opt-in `MainTunnelReady.wang` shares fixed config and duplex Slot
+with portable default; registration only changes on interest transitions,
+bounded compact pair dispatch and each ready pair one step per wait. No
+unconditional default switch. Actual independent Linux Go functional and
+matched 8-round performance receipt in `bench/README.md`: robust lower CPU,
+variable throughput and still below Go. Mac kqueue/Windows and production
+soak remain open.

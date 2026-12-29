@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,8 +195,12 @@ type child struct {
 }
 
 func launch(path string, args ...string) (*child, error) {
+	return launchIn(path, "", args...)
+}
+func launchIn(path, dir string, args ...string) (*child, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = dir
 	cmd.Stderr = os.Stderr
 	out, e := cmd.StdoutPipe()
 	if e != nil {
@@ -766,6 +771,200 @@ func wsGate(binaryPath string) error {
 	fmt.Println("Linux WebSocket: verified 101/accept/subprotocol, early frame, masked 256 KiB binary exact both directions, close/FIN")
 	return nil
 }
+
+// Targeted actual opt-in lifecycle. Uses only fixture-owned cwd, one
+// configured origin, finite logical slots and small binary messages.
+func readinessLifecycle(binary string, o *origin) error {
+	root, e := os.MkdirTemp("", "proxy-ready-lifecycle-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(root)
+	marker := filepath.Join(root, "ready.stop")
+	base := []string{"--upstream", o.listener.Addr().String(), "--slots", "1", "--drain-file", "ready.stop"}
+	before := o.accepted.Load()
+	occupied, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return e
+	}
+	defer occupied.Close()
+	cfg := exec.Command(binary, "--check-config", "--listen", occupied.Addr().String(), "--upstream", o.listener.Addr().String())
+	cfg.Dir = root
+	report, e := cfg.Output()
+	if e != nil {
+		return e
+	}
+	var fields map[string]any
+	if e = json.Unmarshal(report, &fields); e != nil || fields["ok"] != true || fields["readiness_backend"] != "epoll" || fields["network_verified"] != false || fields["bind_verified"] != false || o.accepted.Load() != before {
+		return errors.New("readiness config-only policy")
+	}
+	cfg = exec.Command(binary, "--check-config", "--upstream", o.listener.Addr().String(), "--slots", "1", "--slots", "2")
+	cfg.Dir = root
+	if e = cfg.Run(); e == nil {
+		return errors.New("readiness duplicate config allowed")
+	}
+	p, e := launchIn(binary, root, append(append([]string{}, base...), "--idle-ms", "500", "--drain-ms", "150")...)
+	if e != nil {
+		return e
+	}
+	defer p.close()
+	first, e := dial(p.addr, false)
+	if e != nil {
+		return e
+	}
+	defer first.Close()
+	if !waitFor(func() bool { return o.accepted.Load() == before+1 }, time.Second) {
+		return errors.New("first origin not admitted")
+	}
+	next, e := dial(p.addr, false)
+	if e != nil {
+		return e
+	}
+	defer next.Close()
+	_ = next.SetDeadline(time.Now().Add(3 * time.Second))
+	if e = put(next, append([]byte{'E'}, message...)); e != nil {
+		return e
+	}
+	time.Sleep(75 * time.Millisecond)
+	if o.accepted.Load() != before+1 {
+		return errors.New("full slot admitted another origin")
+	}
+	if e = readEqual(next, message); e != nil {
+		return fmt.Errorf("reuse after idle deadline: %w", e)
+	}
+	_ = first.SetDeadline(time.Now().Add(time.Second))
+	var one [1]byte
+	if n, re := first.Read(one[:]); n != 0 || !errors.Is(re, io.EOF) {
+		return fmt.Errorf("idle close: %d %v", n, re)
+	}
+	if o.accepted.Load() != before+2 {
+		return errors.New("slot reuse origin count")
+	}
+	_ = next.Close()
+	if !waitFor(func() bool { return o.live.Load() == 0 }, time.Second) {
+		return errors.New("idle/reuse origins not reclaimed")
+	}
+	if e = os.WriteFile(marker, []byte("operator"), 0600); e != nil {
+		return e
+	}
+	if e = p.cmd.Wait(); e != nil {
+		return fmt.Errorf("idle drain exit: %w", e)
+	}
+	if b, re := os.ReadFile(marker); re != nil || string(b) != "operator" {
+		return errors.New("marker changed")
+	}
+	if e = os.Remove(marker); e != nil {
+		return e
+	}
+	before = o.accepted.Load()
+	forced, e := launchIn(binary, root, append(append([]string{}, base...), "--idle-ms", "5000", "--drain-ms", "150")...)
+	if e != nil {
+		return e
+	}
+	defer forced.close()
+	held, e := dial(forced.addr, false)
+	if e != nil {
+		return e
+	}
+	defer held.Close()
+	_ = held.SetDeadline(time.Now().Add(3 * time.Second))
+	if e = put(held, append([]byte{'E'}, message...)); e != nil {
+		return e
+	}
+	if e = readEqual(held, message); e != nil {
+		return e
+	}
+	// Invalid no-follow marker also initiates fail-closed bounded drain.
+	if e = os.Symlink("missing-never-followed", marker); e != nil {
+		return e
+	}
+	notAdmitted := waitFor(func() bool {
+		c, err := dial(forced.addr, false)
+		if err != nil {
+			return true
+		}
+		_ = c.Close()
+		return false
+	}, time.Second)
+	if !notAdmitted {
+		return errors.New("draining listener still admitted")
+	}
+	if e = forced.cmd.Wait(); e != nil {
+		return fmt.Errorf("forced drain exit: %w", e)
+	}
+	if _, e = held.Read(one[:]); e == nil {
+		return errors.New("forced drain retained active stream")
+	}
+	if !waitFor(func() bool { return o.live.Load() == 0 }, time.Second) || o.accepted.Load() != before+1 {
+		return errors.New("forced drain replay or leak")
+	}
+	link, e := os.Readlink(marker)
+	if e != nil || link != "missing-never-followed" {
+		return errors.New("invalid marker not retained")
+	}
+	fmt.Println("Linux readiness: checked config-only/no origin, duplicate reject, one-slot admission, idle reuse, both marker drains, no replay, exact cleanup")
+	return nil
+}
+
+func readyGate(candidate, portable, ws string) error {
+	o, e := startOrigin()
+	if e != nil {
+		return e
+	}
+	defer o.listener.Close()
+	if e = halfGate(candidate, o); e != nil {
+		return e
+	}
+	if !waitFor(func() bool { return o.live.Load() == 0 }, time.Second) {
+		return errors.New("candidate half-close origin leak")
+	}
+	if e = readinessLifecycle(candidate, o); e != nil {
+		return e
+	}
+	if e = halfGate(portable, o); e != nil {
+		return e
+	}
+	if !waitFor(func() bool { return o.live.Load() == 0 }, time.Second) {
+		return errors.New("portable half-close origin leak")
+	}
+	return wsGate(ws)
+}
+
+func readyAB(candidate, portable, original string) error {
+	o, e := startOrigin()
+	if e != nil {
+		return e
+	}
+	defer o.listener.Close()
+	b, e := exec.Command("getconf", "CLK_TCK").Output()
+	if e != nil {
+		return e
+	}
+	hz, e := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+	if e != nil || hz <= 0 {
+		return errors.New("CLK_TCK unavailable")
+	}
+	for round := 1; round <= 2; round++ {
+		order := []string{"go", "original", "portable", "candidate"}
+		if round == 2 {
+			order = []string{"candidate", "portable", "original", "go"}
+		}
+		for _, mode := range order {
+			path := candidate
+			if mode == "portable" {
+				path = portable
+			}
+			if mode == "original" {
+				path = original
+			}
+			if e = measure(path, mode, round, o, hz); e != nil {
+				return e
+			}
+		}
+	}
+	return nil
+}
+
 func run(tunnelPath, wsPath, baselinePath string) error {
 	o, e := startOrigin()
 	if e != nil {
@@ -925,7 +1124,11 @@ func profileMac(binary, output string) error {
 }
 func main() {
 	var e error
-	if len(os.Args) == 4 && os.Args[1] == "profile-mac" {
+	if len(os.Args) == 5 && os.Args[1] == "ready-gate" {
+		e = readyGate(os.Args[2], os.Args[3], os.Args[4])
+	} else if len(os.Args) == 5 && os.Args[1] == "ready-ab" {
+		e = readyAB(os.Args[2], os.Args[3], os.Args[4])
+	} else if len(os.Args) == 4 && os.Args[1] == "profile-mac" {
 		e = profileMac(os.Args[2], os.Args[3])
 	} else if len(os.Args) == 3 && os.Args[1] == "reference" {
 		e = reference(os.Args[2])
