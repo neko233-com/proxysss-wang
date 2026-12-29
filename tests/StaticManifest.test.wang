@@ -1,0 +1,23 @@
+import "../src/StaticManifest.wang" as manifests;
+import "../src/Frames.wang" as frames;
+fn Catalog(rows:string)->manifests.Catalog{return manifests.Parse(("STATIC-MANIFEST/1\n"+rows).AsBytes());}
+@Test
+fn ExactManifestSelection(){
+    const c=Catalog("asset=/assets/abc|maps/world.bin|maps/world.gz|stream|9223372036854775807\nasset=/assets/abcd|maps/world.bin|-|bounded|1048576\n");
+    Assert(c.valid);AssertEq(c.entries.Len(),2);Assert(c.HasStream());AssertEq(c.entries.Get(0).maximum,9223372036854775807 as int64);AssertEq(c.entries.Get(1).identity,"maps/world.bin");
+    Assert(c.Controls("catalog.txt","stop.marker"));Assert(!c.Controls("maps/WORLD.BIN","stop.marker"));
+    const f=frames.New();Assert(f.ParseBytes(b"GET /assets/abc HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),0);
+    Assert(f.ParseBytes(b"GET /assets/abcd HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),1);AssertEq(c.Find(f,b"other"),-1);
+    Assert(f.ParseBytes(b"GET /assets/abc?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),-1);
+    Assert(f.ParseBytes(b"GET /assets/abc/child HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),-1);
+}
+@Test
+fn RejectManifestAmbiguity(){
+    const row="asset=/a|dir/A.bin|-|stream|9\n";const bad:List<string> = List.New();
+    bad.Push(row+row);bad.Push(row+"asset=/a/b|B.bin|-|bounded|9\n");bad.Push("asset=/a/b|B.bin|-|bounded|9\n"+row);bad.Push("asset=/a%2Fb|A.bin|-|bounded|9\n");bad.Push("asset=/a/../b|A.bin|-|bounded|9\n");bad.Push("asset=/a?x=1|A.bin|-|bounded|9\n");bad.Push("asset=/a/|A.bin|-|bounded|9\n");bad.Push("asset=/|A.bin|-|bounded|9\n");
+    bad.Push("asset=/a|../A.bin|-|bounded|9\n");bad.Push("asset=/a|dir/../A.bin|-|bounded|9\n");bad.Push("asset=/a|/A.bin|-|bounded|9\n");bad.Push("asset=/a|dir//A.bin|-|bounded|9\n");bad.Push("asset=/a|C:A.bin|-|bounded|9\n");bad.Push("asset=/a|dir\\A.bin|-|bounded|9\n");bad.Push("asset=/a|dir/A.bin.|-|bounded|9\n");bad.Push("asset=/a|dir/CON.bin|-|bounded|9\n");bad.Push("asset=/a|dir/LPT9.bin|-|bounded|9\n");bad.Push("asset=/a|A.bin|a.BIN|bounded|9\n");
+    bad.Push("asset=/a|A.bin|-|bounded|1048577\n");bad.Push("asset=/a|A.bin|-|stream|9223372036854775808\n");bad.Push("asset=/a|A.bin|-|stream|0\n");bad.Push("asset=/a|A.bin|-|stream|01\n");bad.Push("asset=/a|A.bin|-|other|9\n");bad.Push("asset=/a|A.bin|-|stream|9");bad.Push("asset=/a|A.bin|-|stream|9\n\n");
+    for i in 0..bad.Len(){Assert(!Catalog(bad.Get(i)).valid);}
+    var rows="";for i in 0..16{rows+="asset=/id"+ToString(i)+"|A.bin|-|bounded|9\n";}Assert(Catalog(rows).valid);Assert(!Catalog(rows+"asset=/extra|A.bin|-|bounded|9\n").valid);
+    const control=Catalog("asset=/a|stop.marker|-|stream|100\n");Assert(control.valid);Assert(!control.Controls("catalog.txt","STOP.MARKER"));
+}
