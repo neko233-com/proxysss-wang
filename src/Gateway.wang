@@ -333,7 +333,7 @@ class Slot {
         const result=Net.TryTcpOpenFinish(self.origin);
         if(result==0){return false;}
         if(result!=1){self.Error(config,provider,502,now);return true;}
-        if(config.tlsOn){if(!provider.Begin(self.slotIndex,self.origin)){self.Error(config,provider,502,now);return true;}self.phase=TlsHandshake;self.deadline=self.exchangeDeadline;return true;}
+        if(config.tlsOn){if(!provider.BeginRoute(self.slotIndex,self.origin,self.routeIndex)){self.Error(config,provider,502,now);return true;}self.phase=TlsHandshake;self.deadline=self.exchangeDeadline;return true;}
         if(!self.frame.StartWriteMode(true,config.routes.Get(self.routeIndex).origins.Get(self.originIndex).upstreamBytes,config.proto,config.routes.Get(self.routeIndex).origins.Get(self.originIndex).pool.Enabled())){self.Error(config,provider,502,now);return true;}
         self.phase=3;self.deadline=self.exchangeDeadline;return true;
     }
@@ -697,12 +697,12 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
 
 fn ConfigFail(check:bool,message:string){if(check){configReport.Fail(message);}else{Fail(message);}}
 pub fn Main(provider:transport.Provider,requireTls:bool){
-    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var observe=false;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var reloadFile="";var threshold:int32=0;var cooldown:int64=2000;var cooldownExplicit=false;var probePath="";var probeMs:int64=1000;var probeExplicit=false;var i:int32=0;if(check){i=1;}const routeSpecs:List<string> = List.New();
+    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var observe=false;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var reloadFile="";var threshold:int32=0;var cooldown:int64=2000;var cooldownExplicit=false;var probePath="";var probeMs:int64=1000;var probeExplicit=false;var i:int32=0;if(check){i=1;}const routeSpecs:List<string> = List.New();const secureSpecs:List<string> = List.New();
     while(i<args.Len()){
         const key=args.Get(i);if(key=="--version"){if(check){ConfigFail(check,"version flag cannot combine with check-config");return;}Io.Println("proxysss-wang 0.1.0");return;}
         if(i+1>=args.Len()){ConfigFail(check,"missing flag value");return;}
         i+=1;const value=args.Get(i);
-        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--tls-name"){tlsName=value;}else if(key=="--tls-ca"){tlsCa=value;}else if(key=="--tls-cert"){tlsCert=value;}else if(key=="--tls-key"){tlsKey=value;}else if(key=="--drain-file"){drainFile=value;}else if(key=="--reload-file"){if(reloadFile!=""||!DrainNameValid(value)){ConfigFail(check,"reload file must be simple cwd filename");return;}reloadFile=value;}else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){ConfigFail(check,"drain deadline must be 100..30000 ms");return;}}else if(key=="--failure-threshold"){const n=Decimal(value,100);if(n<0){ConfigFail(check,"failure threshold 0..100");return;}threshold=n as int32;}else if(key=="--failure-cooldown-ms"){cooldown=Decimal(value,60000);cooldownExplicit=true;if(cooldown<100){ConfigFail(check,"failure cooldown 100..60000 ms");return;}}else if(key=="--health-probe-path"){probePath=value;}else if(key=="--health-probe-ms"){probeExplicit=true;probeMs=Decimal(value,60000);if(probeMs<1000){ConfigFail(check,"health probe interval 1000..60000 ms");return;}}else if(key=="--route"){if(routeSpecs.Len()>=7||value.Len()>4500){ConfigFail(check,"at most 8 configured routes");return;}routeSpecs.Push(value);}else if(key=="--observe"){if(value=="1"){observe=true;}else if(value=="0"){observe=false;}else{ConfigFail(check,"observe must be 0 or 1");return;}}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{ConfigFail(check,"mode must be event or serial");return;}}else if(key=="--rate"){rate=Decimal(value,1000000);if(rate<0){ConfigFail(check,"rate must be 0..1000000 requests/s");return;}}else if(key=="--burst"){burst=Decimal(value,1000000);if(burst<0){ConfigFail(check,"burst must be 0..1000000 requests");return;}}else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){ConfigFail(check,"metrics interval must be 0 or 1000..60000 ms");return;}}else if(key=="--origin-pool"){const parsed=Decimal(value,32);if(parsed<0){ConfigFail(check,"origin pool must be 0..32");return;}originPool=parsed as int32;}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){ConfigFail(check,"slots must be 1..32");return;}capacity=parsed as int32;}else{ConfigFail(check,"unknown option");return;}
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--tls-name"){tlsName=value;}else if(key=="--tls-ca"){tlsCa=value;}else if(key=="--tls-cert"){tlsCert=value;}else if(key=="--tls-key"){tlsKey=value;}else if(key=="--drain-file"){drainFile=value;}else if(key=="--reload-file"){if(reloadFile!=""||!DrainNameValid(value)){ConfigFail(check,"reload file must be simple cwd filename");return;}reloadFile=value;}else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){ConfigFail(check,"drain deadline must be 100..30000 ms");return;}}else if(key=="--failure-threshold"){const n=Decimal(value,100);if(n<0){ConfigFail(check,"failure threshold 0..100");return;}threshold=n as int32;}else if(key=="--failure-cooldown-ms"){cooldown=Decimal(value,60000);cooldownExplicit=true;if(cooldown<100){ConfigFail(check,"failure cooldown 100..60000 ms");return;}}else if(key=="--health-probe-path"){probePath=value;}else if(key=="--health-probe-ms"){probeExplicit=true;probeMs=Decimal(value,60000);if(probeMs<1000){ConfigFail(check,"health probe interval 1000..60000 ms");return;}}else if(key=="--tls-route"){if(secureSpecs.Len()>=3||value.Len()>4500){ConfigFail(check,"at most four fixed TLS routes");return;}secureSpecs.Push(value);}else if(key=="--route"){if(routeSpecs.Len()>=7||value.Len()>4500){ConfigFail(check,"at most 8 configured routes");return;}routeSpecs.Push(value);}else if(key=="--observe"){if(value=="1"){observe=true;}else if(value=="0"){observe=false;}else{ConfigFail(check,"observe must be 0 or 1");return;}}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{ConfigFail(check,"mode must be event or serial");return;}}else if(key=="--rate"){rate=Decimal(value,1000000);if(rate<0){ConfigFail(check,"rate must be 0..1000000 requests/s");return;}}else if(key=="--burst"){burst=Decimal(value,1000000);if(burst<0){ConfigFail(check,"burst must be 0..1000000 requests");return;}}else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){ConfigFail(check,"metrics interval must be 0 or 1000..60000 ms");return;}}else if(key=="--origin-pool"){const parsed=Decimal(value,32);if(parsed<0){ConfigFail(check,"origin pool must be 0..32");return;}originPool=parsed as int32;}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){ConfigFail(check,"slots must be 1..32");return;}capacity=parsed as int32;}else{ConfigFail(check,"unknown option");return;}
         i+=1;
     }
     if(!Loopback(listen,true)||!RouteValid(host,prefix,upstream)){ConfigFail(check,"require explicit loopback upstream, valid host and path");return;}
@@ -713,18 +713,14 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
         if(!configReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent at startup");return;}
     }else if(drainExplicit){ConfigFail(check,"drain deadline requires a drain file");return;}
     const tlsOn=tlsName!=""||tlsCa!="";const tlsDownOn=tlsCert!=""||tlsKey!="";
+    if(secureSpecs.Len()>0&&(!requireTls||!tlsOn||routeSpecs.Len()>0)){ConfigFail(check,"explicit TLS routes require the secure upstream TLS entrypoint and default CA/name, no plain route mixture");return;}
     if((probePath==""&&probeExplicit)||(probePath!=""&&(serial||tlsOn||tlsDownOn||probePath.Len()>1024||!frames.ValidPath(probePath.AsBytes())||probePath.Contains("?")))){ConfigFail(check,"active HEAD probe requires plain event mode, safe exact path");return;}
     if(reloadFile!=""&&(serial||tlsOn||tlsDownOn||reloadFile==drainFile)){ConfigFail(check,"reload requires plain event mode without TLS; distinct operator marker");return;}
     if(requireTls&&!tlsOn&&!tlsDownOn){ConfigFail(check,"TLS event binary requires explicit TLS options");return;}
     if(tlsOn||tlsDownOn){
-        if(serial||originPool>0||routeSpecs.Len()>0||upstream.Contains(",")||capacity>16||(tlsOn&&tlsDownOn&&capacity>8)){ConfigFail(check,"TLS requires event mode, one route, no pool, <=16 slots (dual <=8)");return;}
-        if(tlsOn&&(tlsName==""||tlsCa=="")){ConfigFail(check,"TLS upstream name and CA required");return;}
-        if(check){
-            if(!requireTls){ConfigFail(check,"TLS requires explicit TLS gateway entrypoint");return;}
-            if(tlsOn&&(tlsName.Contains(":")||!HostValid(tlsName.ToLower())||!configReport.FileMetadata(tlsCa,1,16384,false))){ConfigFail(check,"invalid TLS name or CA metadata");return;}
-            if(tlsDownOn&&(!configReport.FileMetadata(tlsCert,1,16384,false)||!configReport.FileMetadata(tlsKey,1,16384,true))){ConfigFail(check,"invalid TLS certificate or private key metadata");return;}
-        }else if(tlsOn&&!provider.Configure(tlsName,tlsCa,capacity)){ConfigFail(check,"TLS upstream unavailable or invalid configuration");return;}
-        if(tlsDownOn&&(tlsCert==""||tlsKey==""||(!check&&!provider.ConfigureServer(tlsCert,tlsKey,capacity)))){ConfigFail(check,"TLS listener unavailable or invalid certificate/key configuration");return;}
+        if(!requireTls||serial||originPool>0||routeSpecs.Len()>0||upstream.Contains(",")||upstream.Contains("@")||capacity>16||(tlsOn&&tlsDownOn&&capacity>8)){ConfigFail(check,"TLS requires explicit event entrypoint, fixed routes, no pool, <=16 slots (dual <=8)");return;}
+        if(tlsOn&&(tlsName==""||tlsCa==""||tlsName.Contains(":")||!HostValid(tlsName.ToLower())||!configReport.FileMetadata(tlsCa,1,16384,false))){ConfigFail(check,"invalid TLS name or CA metadata");return;}
+        if(tlsDownOn&&(tlsCert==""||tlsKey==""||!configReport.FileMetadata(tlsCert,1,16384,false)||!configReport.FileMetadata(tlsKey,1,16384,true))){ConfigFail(check,"invalid TLS certificate or private key metadata");return;}
     }
     var clientOffset:int32=0;if(tlsOn&&tlsDownOn){clientOffset=capacity;}
     var policyOn=rate>0||metricsMs>0;
@@ -747,6 +743,19 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
         if(!route.policy.Valid()){ConfigFail(check,"invalid route policy");return;}
         routes.Push(route);
     }
+    const tlsNames:List<string> = List.New();const tlsCas:List<string> = List.New();
+    for i in 0..secureSpecs.Len(){
+        const fields=secureSpecs.Get(i).Split("|");if(fields.Len()!=5&&fields.Len()!=7){ConfigFail(check,"TLS route must be HOST|PATH|UPSTREAM|NAME|CA[|RATE|BURST]");return;}
+        const routeHost=fields.Get(0).ToLower();const routePath=fields.Get(1);const endpoint=fields.Get(2);const name=fields.Get(3);const ca=fields.Get(4);
+        if(endpoint.Contains(",")||endpoint.Contains("@")||!RouteValid(routeHost,routePath,endpoint)||name.Contains(":")||!HostValid(name.ToLower())||!configReport.FileMetadata(ca,1,16384,false)){ConfigFail(check,"invalid fixed TLS route or trust metadata");return;}
+        for j in 0..routes.Len(){const previous=routes.Get(j);if(previous.hostName==routeHost&&previous.pathPrefix==routePath){ConfigFail(check,"duplicate route host/path");return;}}
+        var routeRate=rate;var routeBurst=burst;if(fields.Len()==7){routeRate=Decimal(fields.Get(5),1000000);routeBurst=Decimal(fields.Get(6),1000000);}
+        if(routeRate<0||routeBurst<0||(routeRate==0)!=(routeBurst==0)){ConfigFail(check,"invalid route rate/burst");return;}
+        if(routeRate>0){policyOn=true;}
+        const route=NewRoute(routeHost,routePath,endpoint,0,routeRate,routeBurst,threshold,cooldown,Time.NowUs()/1000);
+        if(!route.policy.Valid()){ConfigFail(check,"invalid route policy");return;}
+        routes.Push(route);tlsNames.Push(name);tlsCas.Push(ca);
+    }
     if(serial&&policyOn){ConfigFail(check,"traffic policy requires event mode");return;}
     const origins:List<Origin> = List.New();
     for i in 0..routes.Len(){const route=routes.Get(i);if(route.origins.Len()>1&&(serial||tlsOn||tlsDownOn)){ConfigFail(check,"weighted origins need plain event mode");return;}
@@ -758,7 +767,7 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
         for j in 0..routes.Len(){if(routes.Get(j).origins.Len()>1){weightedRoutes+=1;}}
         Json.Set(report,"routes",Json.FromI64(routes.Len()as int64));Json.Set(report,"origins",Json.FromI64(origins.Len()as int64));Json.Set(report,"slots",Json.FromI64(capacity as int64));Json.Set(report,"idle_pool_capacity",Json.FromI64(origins.Len()as int64*originPool));Json.Set(report,"weighted_routes",Json.FromI64(weightedRoutes));
         Json.Set(report,"traffic_policy",Json.FromBool(policyOn));Json.Set(report,"active_health",Json.FromBool(probePath!=""));Json.Set(report,"passive_health",Json.FromBool(threshold>0));Json.Set(report,"observe",Json.FromBool(observe));Json.Set(report,"drain",Json.FromBool(drainFile!=""));
-        Json.Set(report,"tls_upstream",Json.FromBool(tlsOn));Json.Set(report,"tls_downstream",Json.FromBool(tlsDownOn));Json.Set(report,"tls_material_verified",Json.FromBool(false));var tlsScope="none";if(tlsOn||tlsDownOn){tlsScope="single_fixed_route_metadata_only";}Json.Set(report,"tls_scope",Json.FromString(tlsScope));
+        Json.Set(report,"tls_upstream",Json.FromBool(tlsOn));Json.Set(report,"tls_downstream",Json.FromBool(tlsDownOn));Json.Set(report,"tls_material_verified",Json.FromBool(false));var tlsScope="none";if(tlsOn||tlsDownOn){tlsScope="single_fixed_route_metadata_only";}if(secureSpecs.Len()>0){tlsScope="fixed_route_isolated_trust_metadata_only";}Json.Set(report,"tls_upstream_trusts",Json.FromI64(0));if(tlsOn){Json.Set(report,"tls_upstream_trusts",Json.FromI64(1+secureSpecs.Len() as int64));}Json.Set(report,"tls_scope",Json.FromString(tlsScope));
         var reloadState="not_configured";if(reloadFile!=""){
             if(configReport.Absent(reloadFile)){reloadState="absent";}else{
                 const candidateState=new GatewayReloadState{lastDigest:"",fault:"",quiet:true};
@@ -769,8 +778,16 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
         }
         Json.Set(report,"reload_descriptor",Json.FromString(reloadState));configReport.Emit(report);return;
     }
-    const listener=Net.TcpListen(listen);
-    const bound=Net.LocalAddr(listener);for i in 0..origins.Len(){if(bound==origins.Get(i).upstream){Net.Close(listener);ConfigFail(check,"self upstream");return;}}
+    // Only after every route, cap, endpoint and trust metadata has validated
+    // do we load distinct TLS configs. Any failure drops all previously
+    // loaded configs and returns before binding or connecting.
+    if(tlsOn){
+        if(!provider.Configure(tlsName,tlsCa,capacity)){provider.Shutdown();ConfigFail(check,"TLS upstream unavailable or invalid configuration");return;}
+        for i in 0..tlsNames.Len(){if(!provider.ConfigureRoute(tlsNames.Get(i),tlsCas.Get(i),i+1,capacity)){provider.Shutdown();ConfigFail(check,"TLS route trust unavailable or invalid configuration");return;}}
+    }
+    if(tlsDownOn&&!provider.ConfigureServer(tlsCert,tlsKey,capacity)){provider.Shutdown();ConfigFail(check,"TLS listener unavailable or invalid certificate/key configuration");return;}
+    const listener=Net.TcpListen(listen);if(listener<=0){provider.Shutdown();ConfigFail(check,"listener unavailable");return;}
+    const bound=Net.LocalAddr(listener);for i in 0..origins.Len(){if(bound==origins.Get(i).upstream){Net.Close(listener);provider.Shutdown();ConfigFail(check,"self upstream");return;}}
     var proto=b"\r\nX-Forwarded-Proto: http\r\n";if(tlsDownOn){proto=b"\r\nX-Forwarded-Proto: https\r\n";}
     const probes:List<activeHealth.Probe> = List.New();
     if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len() as int32;probes.Push(activeHealth.New(origin.upstream,route.hostName,probePath,probeMs,Time.NowUs()/1000));}}}

@@ -97,24 +97,36 @@ class EventPipe {
 }
 fn NewPipe()->EventPipe{return new EventPipe{socket:-1,session:-1,input:Bytes.New(Window),output:Bytes.New(Window),plain:Bytes.New(Window),inputStart:0,inputEnd:0,outputStart:0,outputEnd:0,pendingPlain:0,interest:0,drive:false};}
 
+// Each explicit route gets a separate immutable native trust configuration.
+// The single-route/WSS fields remain the first config; no default fallback.
+class RouteTrust { config:int64; name:string; }
+fn LoadClientTrust(name:string,caPath:string)->int64{
+    if(name.Len()<1||name.Len()>253||name.Contains(":")){return -1;}
+    // One held bounded read; reject a file that grows beyond the configured
+    // DER cap rather than a stat/read race causing an unbounded whole read.
+    const page=Sys.FsReadByteRange(caPath,0,16385);if(!Result.IsOk(page)){return -1;}
+    const ca=Result.UnwrapOr(page,b"");if(ca.Len()<1||ca.Len()>16384){return -1;}
+    const config=Net.TlsClientConfig(ca);if(config<=0){return -1;}
+    const probe=Net.TlsOpenClient(config,name);if(probe<=0){Net.TlsCloseConfig(config);return -1;}
+    Net.TlsCloseSession(probe);return config;
+}
 pub class TlsProvider implements transport.Provider {
     pipes:List<EventPipe>;
     config:int64;
     serverConfig:int64;
     name:string;
+    routeTrust:List<RouteTrust>;
     fn Configure(name:string,caPath:string,capacity:int32)->bool{
-        if(self.config>0||name.Len()<1||name.Len()>253||name.Contains(":")||capacity<1||capacity>16){return false;}
-        const stat=Sys.FsStat(caPath,false);
-        const size=Json.AsI64(Json.Get(Json.Get(stat,"value"),"size"));
-        if(!Json.AsBool(Json.Get(stat,"ok"))||!Json.AsBool(Json.Get(Json.Get(stat,"value"),"is_file"))||size<1||size>16384){return false;}
-        const ca=Sys.FsReadByteBuf(caPath);if(ca.Len()!=size){return false;}
-        const config=Net.TlsClientConfig(ca);if(config<=0){return false;}
-        // Validate DNS/IP syntax before listener startup, not trust itself.
-        const probe=Net.TlsOpenClient(config,name);
-        if(probe<=0){Net.TlsCloseConfig(config);return false;}Net.TlsCloseSession(probe);
+        if(self.config>0||self.pipes.Len()!=0||capacity<1||capacity>16){return false;}
+        const config=LoadClientTrust(name,caPath);if(config<=0){return false;}
         self.config=config;self.name=name;
         for i in 0..capacity{self.pipes.Push(NewPipe());}
         return true;
+    }
+    fn ConfigureRoute(name:string,caPath:string,routeIndex:int32,capacity:int32)->bool{
+        if(self.config<=0||self.serverConfig>0||routeIndex<1||routeIndex>3||routeIndex!=self.routeTrust.Len()+1||self.pipes.Len()!=capacity){return false;}
+        const config=LoadClientTrust(name,caPath);if(config<=0){return false;}
+        self.routeTrust.Push(new RouteTrust{config:config,name:name});return true;
     }
     fn ConfigureServer(certPath:string,keyPath:string,capacity:int32)->bool{
         if(self.serverConfig>0||capacity<1||capacity>16||self.pipes.Len()+capacity>16){return false;}
@@ -134,13 +146,20 @@ pub class TlsProvider implements transport.Provider {
         return true;
     }
     fn BeginServer(index:int32,socket:int64)->bool{return self.pipes.Get(index).BeginServer(socket,self.serverConfig);}
-    fn Begin(index:int32,socket:int64)->bool{return self.pipes.Get(index).Begin(socket,self.config,self.name);}
+    fn Begin(index:int32,socket:int64)->bool{return self.BeginRoute(index,socket,0);}
+    fn BeginRoute(index:int32,socket:int64,routeIndex:int32)->bool{
+        if(index<0||index>=self.pipes.Len()||routeIndex<0||routeIndex>self.routeTrust.Len()){return false;}
+        if(routeIndex==0){if(self.config<=0){return false;}return self.pipes.Get(index).Begin(socket,self.config,self.name);}
+        const trust=self.routeTrust.Get(routeIndex-1);if(trust.config<=0){return false;}
+        return self.pipes.Get(index).Begin(socket,trust.config,trust.name);
+    }
     fn Handshake(index:int32)->int32{return self.pipes.Get(index).Handshake();}
     fn Interest(index:int32)->int32{return self.pipes.Get(index).interest;}
     fn Drive(index:int32)->bool{return self.pipes.Get(index).drive;}
     fn Drop(index:int32,notify:bool){self.pipes.Get(index).Drop(notify);}
     fn Shutdown(){
         for i in 0..self.pipes.Len(){self.pipes.Get(i).Drop(false);}
+        for i in 0..self.routeTrust.Len(){const trust=self.routeTrust.Get(i);if(trust.config>0){Net.TlsCloseConfig(trust.config);trust.config=-1;}}self.routeTrust.Clear();
         if(self.config>0){Net.TlsCloseConfig(self.config);self.config=-1;}
         if(self.serverConfig>0){Net.TlsCloseConfig(self.serverConfig);self.serverConfig=-1;}
     }
@@ -178,4 +197,4 @@ pub class TlsProvider implements transport.Provider {
         if(n==-1){return -1;}if(n<=0){return -2;}return relay.AcceptInput(p.plain,n);
     }
 }
-pub fn New()->TlsProvider{const pipes:List<EventPipe> = List.New();return new TlsProvider{pipes:pipes,config:-1,serverConfig:-1,name:""};}
+pub fn New()->TlsProvider{const pipes:List<EventPipe> = List.New();const trust:List<RouteTrust> = List.New();return new TlsProvider{pipes:pipes,config:-1,serverConfig:-1,name:"",routeTrust:trust};}
