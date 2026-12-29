@@ -1,4 +1,4 @@
-// Explicit opt-in native Linux x64 epoll tunnel. No portable fallback.
+// Explicit opt-in native persistent readiness tunnel (Linux epoll / Apple kqueue). No portable fallback.
 import "Tunnel.wang" as tunnel;
 import "TunnelLaunch.wang" as launch;
 

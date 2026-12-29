@@ -15,7 +15,7 @@ Independent native Mac C diagnostic (bench/ReadinessKernelMac.c) uses 32 actual 
 
 ## Proposed opt-in API
 
-The exact checked API below shipped in Wang public `65e6d65f778cdf8aa5486ff6b3dc23f7a8e5d3ea` using a separate native host symbol (no legacy syscall IDs). Existing TcpPoll contract and its duplicate-record semantics stay unchanged. Native Linux x64 GNU/musl epoll first, Mac kqueue separately; Windows IOCP/dependent backend and VM/WBC/wasm remain unsupported until explicit evidence. No silent fallback or default behavior change.
+The exact checked API below shipped in Wang public `65e6d65f778cdf8aa5486ff6b3dc23f7a8e5d3ea` using a separate native host symbol (no legacy syscall IDs). Existing TcpPoll contract and its duplicate-record semantics stay unchanged. Native Linux x64 GNU/musl epoll first, Apple arm64 kqueue later `a9bc9476`; Windows IOCP/dependent backend and VM/WBC/wasm remain unsupported until explicit evidence. No silent fallback or default behavior change.
 
 - Net.TcpReadyCreate(capacity:int32) -> Result<int64,string>: capacity1..256, process owner cap16 (max4096 total slots), distinct monotonic opaque owner ID namespace, checked InvalidCapacity/CapacityExceeded/IoError. Kernel interest set created with CLOEXEC and a dedicated nonblocking wake fd. Not a socket handle or user pointer.
 - Net.TcpReadySet(owner:int64,slot:int32,socket:int64,interest:int32) -> int32: 1 applied/idempotent, -2 invalid/error. Exact READ1/WRITE2 mask; socket0+interest0 removes slot, no ownership of socket transferred. Only existing nonblocking TCP listener/stream, pending WRITE only, no UDP or duplicate same socket across owners/slots. No silent arbitrary descriptor registrations. Disabling interest removes registration. Failed update preserves prior live state where kernel change was not made; irreversible partial failure marks readiness owner failed and closes its registrations, no misleading live state.
@@ -56,8 +56,8 @@ with portable default; registration only changes on interest transitions,
 bounded compact pair dispatch and each ready pair one step per wait. No
 unconditional default switch. Actual independent Linux Go functional and
 matched 8-round performance receipt in `bench/README.md`: robust lower CPU,
-variable throughput and still below Go. Mac kqueue/Windows and production
-soak remain open.
+variable throughput and still below Go. Windows and production soak remain
+open, as does matched Mac app throughput.
 
 ## Apple arm64 isolated prototype follow-up
 
@@ -67,4 +67,27 @@ same own descriptor reuse64/64, FD4→4, full HUP4 versus single-FIN reverse,
 READ/WRITE filter merge, stale filter update, interrupted bounded wait, two
 INVALID records and CLOEXEC. Uses EVFILT_USER and EV_RECEIPT; rare EOF probes
 same guarded descriptor zero-timeout poll for exact HUP semantics, not a hot
-all-FD scan. This is not integrated Wang Mac/gateway support yet.
+all-FD scan. This initial prototype was C-only; the following checked native
+Wang and gateway extension is separately verified.
+
+## Actual Apple arm64 checked gateway extension
+
+Wang source `a9bc9476719ea5a2ee35ecdc4666c557769afc47`, frozen 1.0.10
+compiler SHA256 `dcee34b3f4430bebaf7f98d6fcbb113dc14ac52384b86045896c75bf55cc0934`.
+Core actual Mac native Wang and same C close/FD-reuse64/64/64 FD4→4, merged
+READ+WRITE/stale WRITE/EINTR/two INVALID, adjacent poll+I/O pins128+128.
+Final Linux x64 musl same three actual Kiri gates, FD12→12, no residual
+container. Explicit source VM, WBC, Win64 target reject; no default switch.
+
+Actual Mac opt-in native `MainTunnelReady.wang` executable SHA256
+`1c070382d9bd7110c3cf3f1b58d073d6b5b701d6684b34b941970955ac5f458c`.
+`TunnelConfigSmoke.py <binary> kqueue` confirms config-only occupied bind,
+no writes/origin traffic, 14 malformed/duplicate/stale marker rejections,
+runtime invalid/dangling marker forced drain retains marker, records
+legacy occupied TCP runtime trap (recoverable listener pending). The report
+uses `readiness_backend:kqueue` and `readiness_verified:false`: it is only
+structural preflight. `TunnelSmoke.py <binary>` independently verifies
+262,144 bytes each direction, stalled-origin 2,097,152 exact, independent
+peer 0.427ms, forced drain, idle/slot reuse, client-first and origin-first
+FIN with reverse completion. No matched Mac throughput/production claim,
+no default change; Linux prior measured A/B is a distinct receipt.

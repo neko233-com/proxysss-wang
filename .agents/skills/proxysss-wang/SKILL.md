@@ -120,15 +120,15 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
 
 - Mac current stable TCP diagnostic only: build bench/GameTunnelGate.go and run game-profile profile-mac <exact tunnel> <new owned scratch sample path>. Samples only the fixture-created exact PID during bounded 32-peer real stalled pressure, 3s/1ms; no root privileges/name lookup or other process sampling. Actual stable65f34bc/b0f, 2021 wall stacks poll1540/recv259/send132, getter/bytes tiny; blocked time included, not on-CPU profile or QPS. See bench/README.md; prioritize measured persistent readiness/syscall I/O work after core coordination rather than speculative scan micro-tunes; no raw sample publication.
 
-- Persistent readiness remains opt-in design, not shipped. Read
+- Persistent readiness remains an explicit opt-in, not the portable default. Read
   `docs/READINESS-OWNER-DESIGN.md`; the isolated Linux C proof
   `bench/epoll-owner-proof/README.md` actually verified 64/64 socket and
   owner close wakes, exact same owned FD recycle64/64 and FD8→8. Do not
   substitute this for checked Wang AOT support or a gateway benchmark.
 
-- Linux x64 explicit persistent readiness gateway: `src/MainTunnelReady.wang`,
-  Wang core native `65e6d65f`, same config and Slot windows as portable default.
-  `--check-config` adds `readiness_backend: epoll`; no bind/connect, no
+- Linux x64 / Apple arm64 explicit persistent readiness gateway: `src/MainTunnelReady.wang`,
+  Wang core `a9bc9476` (initial Linux `65e6d65f`), same config/Slot windows as portable default.
+  `--check-config` adds `readiness_backend: epoll` or `kqueue`, `readiness_verified:false`; no bind/connect, no
   platform fallback. Actual independent Go `ready-gate` and mirrored
   `ready-ab` (candidate,current portable,original portable,Go): CPU mean
   35.06% vs58.81%, active mean26,859 vs23,559 but noisy, Go45,491.
@@ -146,8 +146,9 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
 - Apple arm64 readiness prototype actual C proof
   `bench/kqueue-owner-proof/README.md`: same bounded native owner and
   64/64 close/reuse gates, FD4→4, merged kqueue filters, bounded EINTR and
-  true half-close/full HUP. Not Wang native Mac or gateway support until
-  checked integration separately verified.
+  true half-close/full HUP. The later integrated Wang a9bc9476 and actual
+  Mac gateway config/256KiB duplex/2MiB stalled/FIN/drain passed separately;
+  Intel Mac/Win/VM/WBC unsupported, no Mac throughput claim. See design receipt.
 
 - Shared WS/WSS bounded first-flag `--check-config` uses
   `WebSocketConfig.wang`: no bind/connect/write, repeated distinct

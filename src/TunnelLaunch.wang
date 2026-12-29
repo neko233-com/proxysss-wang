@@ -25,7 +25,7 @@ fn DrainNameValid(name:string)->bool{
     const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
     return true;
 }
-pub fn Prepare(epoll:bool)->Launch{
+pub fn Prepare(persistent:bool)->Launch{
     const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var slots:int32=32;var idleMs:int64=30000;var maxMs:int64=300000;var metricsMs:int64=0;var drainFile="";var drainMs:int64=3000;var drainExplicit=false;
     var i:int32=0;if(check){i=1;}if(args.Len()-i>16){ConfigFail(check,"too many TCP tunnel options");return Empty();}const seen:List<string> = List.New();
     while(i<args.Len()){
@@ -45,7 +45,10 @@ pub fn Prepare(epoll:bool)->Launch{
         if(!configReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent");return Empty();}
     }else if(drainExplicit){ConfigFail(check,"drain deadline requires marker");return Empty();}
     if(check){
-        const report=configReport.Begin("tcp_tunnel");Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(tunnel.WindowBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"half_close",Json.FromBool(true));Json.Set(report,"automatic_retry",Json.FromBool(false));if(epoll){Json.Set(report,"readiness_backend",Json.FromString("epoll"));}configReport.Emit(report);return Empty();
+        const report=configReport.Begin("tcp_tunnel");Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(tunnel.WindowBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"half_close",Json.FromBool(true));Json.Set(report,"automatic_retry",Json.FromBool(false));if(persistent){
+            var backend="unsupported";const platform=os.platform();if(platform=="linux"){backend="epoll";}else if(platform=="macos"){backend="kqueue";}
+            Json.Set(report,"readiness_backend",Json.FromString(backend));Json.Set(report,"readiness_verified",Json.FromBool(false));
+        }configReport.Emit(report);return Empty();
     }
     listen="127.0.0.1:"+ToString(lp);upstream="127.0.0.1:"+ToString(up);
     const listener=Net.TcpListen(listen);const bound=Net.LocalAddr(listener);

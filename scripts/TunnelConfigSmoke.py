@@ -19,6 +19,8 @@ def main():
             return r
         flags=["--slots","4","--idle-ms","1200","--lifetime-ms","5000","--metrics-ms","1000","--drain-file","SECRET-FIXTURE.marker","--drain-ms","500"]
         good=check(base+flags)
+        if len(sys.argv)>2:
+            assert good["readiness_backend"]==sys.argv[2] and not good["readiness_verified"],good
         assert good["mode"]=="tcp_tunnel" and good["connection_capacity"]==4 and good["window_bytes_per_direction"]==65536 and good["idle_ms"]==1200 and good["lifetime_ms"]==5000 and good["metrics_ms"]==1000 and good["drain_marker"] and good["drain_ms"]==500 and good["fixed_loopback_origin"] and good["half_close"] and not good["automatic_retry"]
         for bad in (["--listen","0.0.0.0:0","--upstream",target],["--upstream","127.0.0.1:0"],["--listen",bind,"--upstream",f"127.0.0.1:0{occupied.getsockname()[1]}"],base+["--upstream",target],base+["--slots","0"],base+["--slots","33"],base+["--idle-ms","99"],base+["--lifetime-ms","600001"],base+["--metrics-ms","999"],base+["--drain-file",""],base+["--drain-file","../bad"],base+["--drain-ms","500"],base+["--unknown","x"],base+["--slots"]):
             check(bad,False)
