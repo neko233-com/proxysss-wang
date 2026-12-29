@@ -14,13 +14,14 @@
 | `Frame.StartReply(response)` | Queue the precomputed error response for nonblocking progress. | 将预计算错误响应加入非阻塞发送状态。 |
 | `Chunks.New()` | Allocate a fixed caller-owned chunk relay buffer. | 分配固定且独占的分块转发缓冲区。 |
 | `Relay.Begin(source, offset, count, allowSurplus)` | Reset relay and copy the bounded header read-ahead prefix. | 重置转发状态并复制有界前读字节。 |
+| `Relay.BeginWithTrailers(source, offset, count, allowSurplus, trailerMask)` | Reset with an explicitly validated declaration mask (Content-Digest=1, Repr-Digest=2). | 使用校验后尾部声明掩码重置（Content-Digest=1，Repr-Digest=2）。 |
 | `Relay.Prepare()` | Validate the next raw chunk segment without overwriting pending bytes. | 校验下一原始分块片段，不覆盖待发送字节。 |
 | `Relay.ReadStep(conn)` / `Relay.WriteStep(conn)` | Make at most one bounded receive or send; 2 means terminal fully forwarded. | 每步至多执行一次有界读写；2 表示终止块完整转发。 |
 | `Relay.Surplus()` | Exact trailing byte count after the completed terminal; -1 before completion. | 终止块完整发送后返回精确多余字节数；未完成返回 -1。 |
 
 Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failure/EOF. The slot owns deadline and socket closure. / 每步结果：`1` 完成、`0` 有进展、`-1` 暂不可读写、`-2` 错误或 EOF。连接槽负责超时与关闭。
 
-`Frame` is scoped, exclusive, mutable scratch; results become invalid next time the frame is reused. It is not safe to share across active connections. No semantic claim of complete RFC 9110/9112 support. Event mode supports strict chunked framing through `Chunks.Relay`: `Begin`, `Prepare`, `ReadStep`, `WriteStep`, `Surplus`; fixed window, exact size/data/delimiter and zero+empty-trailer validation. Bounded ASCII token/quoted-string chunk extensions are preserved verbatim; size lines are capped at 1024 bytes. Trailer headers/nonempty trailers, TE on HEAD/204/205/304 responses, informational responses, upgrades, close-delimited responses and encoded path handling remain unsupported. Serial rejects TE. Event Content-Length streaming is bounded at 64 MiB declared size and 64 KiB windows; serial buffering is capped at 256 KiB.
+`Frame` is scoped, exclusive, mutable scratch; results become invalid next time the frame is reused. It is not safe to share across active connections. No semantic claim of complete RFC 9110/9112 support. Event mode supports strict chunked framing through `Chunks.Relay`: `Begin`, `Prepare`, `ReadStep`, `WriteStep`, `Surplus`; fixed window, exact size/data/delimiter and zero+entire bounded trailer validation. Bounded ASCII token/quoted-string chunk extensions are preserved verbatim; size lines are capped at 1024 bytes. The single Trailer declaration allowlists Content-Digest/Repr-Digest; unique declared fields only, ASCII opaque values, 4096-byte section, no digest verification. No terminal bytes forwarded before complete validation. Forbidden/undeclared/duplicate names or conflicting initial/nominated fields reject; TE on HEAD/204/205/304 responses, informational responses, upgrades, close-delimited responses and encoded path handling remain unsupported. Serial rejects TE. Event Content-Length streaming is bounded at 64 MiB declared size and 64 KiB windows; serial buffering is capped at 256 KiB.
 
 ## Traffic policy / 流量策略
 

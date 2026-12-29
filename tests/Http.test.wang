@@ -69,3 +69,22 @@ fn ChunkedHeaderContract(){
     Assert(!Parse(frame,"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked",false,false));
     Assert(!Parse(frame,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1",false,false));
 }
+
+@Test
+fn DeclaredTrailerAllowlist(){
+    const f=frames.New();
+    const request="POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked";
+    Assert(Parse(f,request+"\r\nTrailer: Content-Digest, repr-digest",true,false));AssertEq(f.trailerMask,3);
+    Assert(f.Encode(true,b"127.0.0.1:80",b"\r\nX-Forwarded-Proto: http\r\n"));Assert(f.output.Slice(0,f.outLength).AsString().Contains("Trailer: Content-Digest, repr-digest\r\n"));
+    const bad:List<string> = List.New();
+    bad.Push("Authorization");bad.Push("Content-Length");bad.Push("Transfer-Encoding");bad.Push("Host");bad.Push("Connection");bad.Push("Set-Cookie");bad.Push("X-Forwarded-Host");bad.Push("Content-Digest, content-digest");bad.Push("Content-Digest,");bad.Push(",Content-Digest");
+    for i in 0..bad.Len(){Assert(!Parse(f,request+"\r\nTrailer: "+bad.Get(i),true,false));}
+    Assert(!Parse(f,request+"\r\nTrailer: Content-Digest\r\nTrailer: Repr-Digest",true,false));
+    Assert(!Parse(f,request+"\r\nTrailer: Content-Digest\r\nConnection: content-digest",true,false));
+    Assert(!Parse(f,request+"\r\nTrailer: Content-Digest\r\nContent-Digest: x",true,false));
+    Assert(!Parse(f,"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nTrailer: Content-Digest",true,false));
+    Assert(Parse(f,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Digest",false,false));AssertEq(f.trailerMask,1);
+    Assert(!Parse(f,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Authorization",false,false));
+    Assert(!Parse(f,"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Digest",false,false));
+    Assert(Parse(f,"GET / HTTP/1.1\r\nHost: localhost",true,false));AssertEq(f.trailerMask,0);
+}

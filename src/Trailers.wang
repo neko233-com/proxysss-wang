@@ -1,0 +1,63 @@
+@Version("1")
+
+// Explicit narrow end-to-end allowlist. Do not use arbitrary header names:
+// framing, routing, authentication and connection semantics cannot be trailers.
+// Digest values are forwarded as opaque metadata; no integrity guarantee.
+pub const MaximumSection:int32=4096;
+pub const MaximumFields:int32=2;
+
+fn Lower(ch:int32)->int32{if(ch>=65&&ch<=90){return ch+32;}return ch;}
+fn Equal(data:bytes,start:int32,end:int32,name:bytes)->bool{
+    if(end-start!=name.Len()){return false;}
+    for i in 0..name.Len(){if(Lower(data[start+i])!=name[i]){return false;}}
+    return true;
+}
+pub fn Kind(data:bytes,start:int32,end:int32)->int32{
+    if(Equal(data,start,end,b"content-digest")){return 1;}
+    if(Equal(data,start,end,b"repr-digest")){return 2;}
+    return 0;
+}
+pub fn Has(mask:int32,kind:int32)->bool{
+    if(kind==1){return mask%2==1;}if(kind==2){return mask>=2;}return false;
+}
+fn Space(ch:int32)->bool{return ch==9||ch==32;}
+
+// One unique comma-separated Trailer declaration, OWS accepted.
+pub fn Declaration(data:bytes,start:int32,end:int32)->int32{
+    var mask:int32=0;var p=start;
+    while(p<=end){
+        var stop=p;while(stop<end&&data[stop]!=44){stop+=1;}
+        var a=p;var b=stop;
+        while(a<b&&Space(data[a])){a+=1;}while(b>a&&Space(data[b-1])){b-=1;}
+        const kind=Kind(data,a,b);if(kind==0||Has(mask,kind)){return -1;}
+        mask+=kind;if(stop==end){return mask;}p=stop+1;
+    }
+    return -1;
+}
+
+// Validate a complete trailer section from the first byte after zero-size
+// CRLF. Return exclusive terminal offset, -1 incomplete, -2 invalid.
+// Do not stage any terminal bytes until all actual fields are known valid.
+pub fn Terminal(data:bytes,start:int32,end:int32,mask:int32)->int32{
+    var p=start;var seen:int32=0;var fields:int32=0;
+    while(p<end){
+        var stop=p;
+        while(stop<end&&data[stop]!=13){
+            const ch=data[stop];
+            if(stop-start>=MaximumSection||ch<32&&ch!=9||ch>126){return -2;}
+            stop+=1;
+        }
+        if(stop-start+2>MaximumSection){return -2;}
+        if(stop>=end||stop+1>=end){return -1;}
+        if(data[stop+1]!=10){return -2;}
+        if(stop==p){return stop+2;}
+        if(fields>=MaximumFields){return -2;}
+        var colon=p;while(colon<stop&&data[colon]!=58){colon+=1;}
+        const kind=Kind(data,p,colon);
+        if(colon==stop||kind==0||!Has(mask,kind)||Has(seen,kind)){return -2;}
+        var a=colon+1;var b=stop;while(a<b&&Space(data[a])){a+=1;}while(b>a&&Space(data[b-1])){b-=1;}
+        if(a==b){return -2;}
+        seen+=kind;fields+=1;p=stop+2;
+    }
+    return -1;
+}

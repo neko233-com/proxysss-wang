@@ -228,7 +228,7 @@ class Slot {
             self.chunkRequest=self.frame.chunked;self.chunkResponse=false;self.chunkCounted=0;
             var prefix:int32=0;self.requestRemaining=0;self.carryLength=0;
             if(self.chunkRequest){
-                if(!self.relay.Begin(self.frame.data,self.frame.bodyOffset,available,!self.frame.connectionClose)||self.relay.Prepare()==-2){self.Error(config,400,now);return true;}
+                if(!self.relay.BeginWithTrailers(self.frame.data,self.frame.bodyOffset,available,!self.frame.connectionClose,self.frame.trailerMask)||self.relay.Prepare()==-2){self.Error(config,400,now);return true;}
             }else{
                 prefix=Math.Imin(declared,available) as int32;self.requestRemaining=declared-prefix;self.carryLength=available-prefix;
                 if(prefix<0||self.carryLength<0||self.carryLength>self.carry.Len()||(self.frame.connectionClose&&self.carryLength>0)){self.Error(config,400,now);return true;}
@@ -286,7 +286,7 @@ class Slot {
             if(result==1){
                 self.chunkResponse=self.frame.chunked;self.responseRemaining=0;
                 if(self.chunkResponse){
-                    if(!self.relay.Begin(self.frame.data,self.frame.bodyOffset,self.frame.used-self.frame.bodyOffset,false)||self.relay.Prepare()==-2){self.Error(config,502,now);return true;}
+                    if(!self.relay.BeginWithTrailers(self.frame.data,self.frame.bodyOffset,self.frame.used-self.frame.bodyOffset,false,self.frame.trailerMask)||self.relay.Prepare()==-2){self.Error(config,502,now);return true;}
                     self.frame.bodyLength=0;if(self.admitted){self.responseStatus=self.frame.status;self.responseBytes=0;}
                 }else{
                     const declared=self.frame.bodyLength;const prefix=Math.Imin(declared,self.frame.used-self.frame.bodyOffset) as int32;

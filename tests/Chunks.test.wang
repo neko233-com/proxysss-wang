@@ -42,3 +42,20 @@ fn ExtensionGrammarAndBoundedLine(){
     for i in 0..bad.Len(){const b=bad.Get(i);Assert(r.Begin(b,0,b.Len() as int32,true));AssertEq(r.Prepare(),-2);}
     const long=Bytes.New(chunks.MaximumSizeLine+1);long[0]=49;long[1]=59;for i in 2..long.Len(){long[i]=97;}Assert(r.Begin(long,0,long.Len() as int32,true));AssertEq(r.Prepare(),-2);
 }
+
+@Test
+fn DeclaredTrailersAreAtomicAndCarryExactSurplus(){
+    const r=chunks.New();
+    const first=b"0;done\r\nContent-Digest: sha-256=:YWJj:";
+    Assert(r.BeginWithTrailers(first,0,first.Len() as int32,true,3));AssertEq(r.Prepare(),0);
+    Assert(r.Feed(b"\r\nrepr-digest: sha-256=:ZGVm:\r\n\r"));AssertEq(r.Prepare(),0);
+    Assert(r.Feed(b"\nNEXT"));AssertEq(r.Prepare(),1);
+    AssertEq(Pending(r),"0;done\r\nContent-Digest: sha-256=:YWJj:\r\nrepr-digest: sha-256=:ZGVm:\r\n\r\n");
+    AssertEq(r.Advance(r.pending),2);AssertEq(r.Surplus(),4);
+    AssertEq(r.decodedTotal,0);AssertEq(r.data.Slice(r.start,r.end).AsString(),"NEXT");
+    const bad:List<bytes> = List.New();bad.Push(b"0\r\nAuthorization: x\r\n\r\n");bad.Push(b"0\r\nContent-Length: 1\r\n\r\n");bad.Push(b"0\r\nTransfer-Encoding: chunked\r\n\r\n");bad.Push(b"0\r\nRepr-Digest: x\r\n\r\n");bad.Push(b"0\r\nContent-Digest: x\r\ncontent-digest: y\r\n\r\n");bad.Push(b"0\r\n Content-Digest: x\r\n\r\n");bad.Push(b"0\r\nContent-Digest:\t\r\n\r\n");bad.Push(b"0\r\nContent-Digest : x\r\n\r\n");
+    for i in 0..bad.Len(){const b=bad.Get(i);Assert(r.BeginWithTrailers(b,0,b.Len() as int32,true,1));AssertEq(r.Prepare(),-2);AssertEq(r.pending,0);}
+    const big=Bytes.New(4100);big[0]=48;big[1]=13;big[2]=10;for i in 3..big.Len(){big[i]=97;}Assert(r.BeginWithTrailers(big,0,big.Len() as int32,true,1));AssertEq(r.Prepare(),-2);
+    const empty=b"0\r\n\r\n";Assert(r.BeginWithTrailers(empty,0,empty.Len() as int32,false,3));AssertEq(r.Prepare(),1);AssertEq(r.Advance(r.pending),2);
+    const undeclared=b"0\r\nContent-Digest: x\r\n\r\n";Assert(r.Begin(undeclared,0,undeclared.Len() as int32,false));AssertEq(r.Prepare(),-2);
+}

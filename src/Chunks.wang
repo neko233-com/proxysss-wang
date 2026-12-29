@@ -1,7 +1,8 @@
+import "Trailers.wang" as trailers;
 @Version("1")
 
 // Strict HTTP/1.1 chunk framing with bounded ASCII chunk extensions.
-// Preserve the validated wire bytes; nonempty trailers remain unsupported.
+// Preserve the validated wire bytes, including explicitly declared safe trailers.
 pub const Window:int32=65536;
 pub const ReadAhead:int32=16388;
 pub const MaximumDecoded:int64=67108864;
@@ -24,15 +25,17 @@ pub class Relay {
     decodedTotal:int64;
     decodedRead:int64;
     allowSurplus:bool;
+    trailerMask:int32;
     pending:int32;
     sent:int32;
     nextPhase:int32;
     nextRemaining:int32;
 
-    pub fn Begin(source:bytes,offset:int32,count:int32,allowSurplus:bool)->bool {
+    pub fn Begin(source:bytes,offset:int32,count:int32,allowSurplus:bool)->bool{return self.BeginWithTrailers(source,offset,count,allowSurplus,0);}
+    pub fn BeginWithTrailers(source:bytes,offset:int32,count:int32,allowSurplus:bool,trailerMask:int32)->bool {
         self.start=0;self.end=0;self.phase=SizePhase;self.remaining=0;self.chunkCount=0;
-        self.decodedTotal=0;self.decodedRead=0;self.pending=0;self.sent=0;self.nextPhase=0;self.nextRemaining=0;self.allowSurplus=allowSurplus;
-        if(offset<0||count<0||count>ReadAhead||offset>source.Len()-count){return false;}
+        self.decodedTotal=0;self.decodedRead=0;self.pending=0;self.sent=0;self.nextPhase=0;self.nextRemaining=0;self.allowSurplus=allowSurplus;self.trailerMask=trailerMask;
+        if(trailerMask<0||trailerMask>3||offset<0||count<0||count>ReadAhead||offset>source.Len()-count){return false;}
         for i in 0..count{self.data[i]=source[offset+i];}self.end=count;return true;
     }
     fn Compact(){
@@ -77,10 +80,9 @@ pub class Relay {
         }
         if(digits==0||!Extensions(self.data,position,cursor)){return -2;}
         if(value==0){
-            // Validate the empty trailer section before sending the terminal.
-            if(cursor+2>=self.end){return 0;}if(self.data[cursor+2]!=13){return -2;}
-            if(cursor+3>=self.end){return 0;}if(self.data[cursor+3]!=10){return -2;}
-            const terminal=cursor+4;
+            // Validate the entire trailer section before sending the terminal.
+            const terminal=trailers.Terminal(self.data,cursor+2,self.end,self.trailerMask);
+            if(terminal==-1){return 0;}if(terminal==-2){return -2;}
             if(self.end-terminal>ReadAhead||(!self.allowSurplus&&self.end!=terminal)){return -2;}
             return self.Stage(terminal-self.start,DonePhase,0);
         }
@@ -149,4 +151,4 @@ fn Extensions(data:bytes,start:int32,end:int32)->bool{
 fn Hex(ch:int32)->int32{
     if(ch>=48&&ch<=57){return ch-48;}if(ch>=65&&ch<=70){return ch-55;}if(ch>=97&&ch<=102){return ch-87;}return -1;
 }
-pub fn New()->Relay{return new Relay{data:Bytes.New(Window),start:0,end:0,phase:SizePhase,remaining:0,chunkCount:0,decodedTotal:0,decodedRead:0,allowSurplus:false,pending:0,sent:0,nextPhase:0,nextRemaining:0};}
+pub fn New()->Relay{return new Relay{data:Bytes.New(Window),start:0,end:0,phase:SizePhase,remaining:0,chunkCount:0,decodedTotal:0,decodedRead:0,allowSurplus:false,trailerMask:0,pending:0,sent:0,nextPhase:0,nextRemaining:0};}
