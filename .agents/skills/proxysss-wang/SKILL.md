@@ -157,3 +157,12 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   Runtime no-follow dangling/dir marker drains fail-closed and retained.
   Actual Mac WS config/upgrade and Linux native WSS config/drain+dual
  256KiB/close_notify/trust/no replay passed, guest-only certificate fixture.
+
+- Shared TLS held material `TlsFiles.wang` used serial/event HTTP1 and WSS:
+  Wang63487788 private same-descriptor euid/mode/ACL and bounded exact
+  owner read≤16KiB; public cert/CA exact held bounded EOF/size. Always close,
+  wipe local key bytes after handoff (do not clone for var borrow), no path
+  stat/whole-read fallback. Actual Mac loader1/1 each VM/WBC/native +72
+  repetitions, guest-only Linux six ACL/foreign UID/linked CA denials and
+  all affected serial/dual HTTP1/WSS actual gates. No all-memory/immutable
+  snapshot/security signoff. H2/H3 reuse separately.

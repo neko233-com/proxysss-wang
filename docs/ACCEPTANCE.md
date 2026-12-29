@@ -61,3 +61,11 @@ For all Python fixtures run with `PYTHONDONTWRITEBYTECODE=1`; do not keep large 
 
 
 - Shared WS/WSS preflight and no-follow marker: Mac native `WebSocketConfigSmoke.py WS --wang WANG` + `WebSocketSmoke.py`; actual WSS Linux `WssGate --config-drain` then existing `--dual` using guest-local certgen. Preflight no bind/network/writes, no TLS parsing; startup/runtime stale/dangling/dir behavior, real ingress/dual masked256KiB/close_notify/trust/no replay exact. See benchmark receipt; no production/public security claim.
+
+
+- Secure TLS held material loader HTTP1/WSS: Mac `TlsFilesSmoke.py` actual
+  VM/WBC/native1/1 each, synthetic ACL/mode/cap/no-follow/72 repeats; Linux
+  `TlsPrivateGateGuest.sh` actual six ACL/foreign UID/linked CA startup denials
+  no ready/labels, independent serial/dual HTTP1 and WSS actual full affected
+  gates. Guest-only keys, exact retained archive/compiler source pins; H2/H3
+  reuse pending and no immutable-content/all-memory claim.

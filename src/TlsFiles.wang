@@ -1,0 +1,41 @@
+// Explicit operator TLS material paths. No request-derived path, no whole
+// unbounded read, no path-stat permission claim or raw labels in errors.
+pub const MaximumDerBytes:int64=16384;
+pub fn Public(path:string)->Result<bytes,string>{
+    const opened=Sys.FsOpenByteReader(path);
+    if(!Result.IsOk(opened)){return Result.Error(Result.ErrorOr(opened,"IoError"));}
+    const handle=Result.UnwrapOr(opened,0 as int64);
+    const initial=Sys.FsByteReaderSize(handle);
+    if(!Result.IsOk(initial)){
+        Sys.FsCloseByteReader(handle);return Result.Error(Result.ErrorOr(initial,"IoError"));
+    }
+    const size=Result.UnwrapOr(initial,0 as int64);
+    if(size<1||size>MaximumDerBytes){Sys.FsCloseByteReader(handle);if(size>MaximumDerBytes){return Result.Error("LimitExceeded");}return Result.Error("InvalidRange");}
+    const loaded=Sys.FsReadByteReaderRange(handle,0,MaximumDerBytes+1);
+    const after=Sys.FsByteReaderSize(handle);
+    const closed=Sys.FsCloseByteReader(handle);
+    if(!Result.IsOk(loaded)){return Result.Error(Result.ErrorOr(loaded,"IoError"));}
+    if(!Result.IsOk(after)){return Result.Error(Result.ErrorOr(after,"IoError"));}
+    if(!Result.IsOk(closed)||!Result.UnwrapOr(closed,false)){return Result.Error(Result.ErrorOr(closed,"IoError"));}
+    const data=Result.UnwrapOr(loaded,b"");
+    if(data.Len()!=size||Result.UnwrapOr(after,0 as int64)!=size){return Result.Error("FileChanged");}
+    return Result.Ok(data);
+}
+pub fn Private(path:string)->Result<bytes,string>{
+    const opened=Sys.FsOpenByteReader(path);
+    if(!Result.IsOk(opened)){return Result.Error(Result.ErrorOr(opened,"IoError"));}
+    const handle=Result.UnwrapOr(opened,0 as int64);
+    const mode=Sys.FsByteReaderValidatePrivate(handle);
+    if(!Result.IsOk(mode)||!Result.UnwrapOr(mode,false)){
+        Sys.FsCloseByteReader(handle);return Result.Error(Result.ErrorOr(mode,"PermissionDenied"));
+    }
+    // Core private read rechecks the same descriptor before/after one
+    // direct owned allocation, including size+EOF sentinel and permissions.
+    const loaded=Sys.FsReadPrivateByteReader(handle,MaximumDerBytes);
+    const closed=Sys.FsCloseByteReader(handle);
+    if(!Result.IsOk(loaded)){return Result.Error(Result.ErrorOr(loaded,"IoError"));}
+    const key=Result.UnwrapOr(loaded,b"");
+    if(!Result.IsOk(closed)||!Result.UnwrapOr(closed,false)){for i in 0..key.Len(){key[i]=0;}return Result.Error(Result.ErrorOr(closed,"IoError"));}
+    if(key.Len()<1||key.Len()>MaximumDerBytes){for i in 0..key.Len(){key[i]=0;}return Result.Error("InvalidRange");}
+    return Result.Ok(key);
+}

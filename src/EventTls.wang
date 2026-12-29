@@ -1,6 +1,7 @@
 // Nonblocking native TLS origin transport: one fixed pipe per admitted slot.
 // A plaintext window is acknowledged only after its ciphertext has been sent.
 // No TLS runtime references are reachable from the default Main.wang.
+import "TlsFiles.wang" as tlsFiles;
 import "OriginTransport.wang" as transport;
 import "Frames.wang" as frames;
 import "Chunks.wang" as chunks;
@@ -102,10 +103,8 @@ fn NewPipe()->EventPipe{return new EventPipe{socket:-1,session:-1,input:Bytes.Ne
 class RouteTrust { config:int64; name:string; }
 fn LoadClientTrust(name:string,caPath:string)->int64{
     if(name.Len()<1||name.Len()>253||name.Contains(":")){return -1;}
-    // One held bounded read; reject a file that grows beyond the configured
-    // DER cap rather than a stat/read race causing an unbounded whole read.
-    const page=Sys.FsReadByteRange(caPath,0,16385);if(!Result.IsOk(page)){return -1;}
-    const ca=Result.UnwrapOr(page,b"");if(ca.Len()<1||ca.Len()>16384){return -1;}
+    const page=tlsFiles.Public(caPath);if(!Result.IsOk(page)){return -1;}
+    const ca=Result.UnwrapOr(page,b"");
     const config=Net.TlsClientConfig(ca);if(config<=0){return -1;}
     const probe=Net.TlsOpenClient(config,name);if(probe<=0){Net.TlsCloseConfig(config);return -1;}
     Net.TlsCloseSession(probe);return config;
@@ -130,16 +129,12 @@ pub class TlsProvider implements transport.Provider {
     }
     fn ConfigureServer(certPath:string,keyPath:string,capacity:int32)->bool{
         if(self.serverConfig>0||capacity<1||capacity>16||self.pipes.Len()+capacity>16){return false;}
-        const certStat=Sys.FsStat(certPath,false);const keyStat=Sys.FsStat(keyPath,false);
-        const certMeta=Json.Get(certStat,"value");const keyMeta=Json.Get(keyStat,"value");
-        const certSize=Json.AsI64(Json.Get(certMeta,"size"));const keySize=Json.AsI64(Json.Get(keyMeta,"size"));
-        // Require regular explicit local files; key must not be readable by
-        // group/other. Never print the paths, contents or key material.
-        if(!Json.AsBool(Json.Get(certStat,"ok"))||!Json.AsBool(Json.Get(keyStat,"ok"))||!Json.AsBool(Json.Get(certMeta,"is_file"))||!Json.AsBool(Json.Get(keyMeta,"is_file"))||certSize<1||certSize>16384||keySize<1||keySize>16384||Json.AsI64(Json.Get(keyMeta,"permissions"))%64!=0){return false;}
-        const cert=Sys.FsReadByteBuf(certPath);const key=Sys.FsReadByteBuf(keyPath);
-        if(cert.Len()!=certSize||key.Len()!=keySize){for i in 0..key.Len(){key[i]=0;}return false;}
+        const certResult=tlsFiles.Public(certPath);if(!Result.IsOk(certResult)){return false;}
+        const keyResult=tlsFiles.Private(keyPath);if(!Result.IsOk(keyResult)){return false;}
+        const cert=Result.UnwrapOr(certResult,b"");const key=Result.UnwrapOr(keyResult,b"");
         const config=Net.TlsServerConfig(cert,key);
-        // Wipe our transient key window. The TLS backend owns its required key.
+        // Wipe the transient Wang-owned private bytes on success or error.
+        // TLS backend retains its required parsed key; no all-memory claim.
         for i in 0..key.Len(){key[i]=0;}
         if(config<=0){return false;}self.serverConfig=config;
         for i in 0..capacity{self.pipes.Push(NewPipe());}

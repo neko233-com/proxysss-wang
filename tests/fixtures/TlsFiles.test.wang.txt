@@ -1,0 +1,26 @@
+import "TlsFiles.wang" as tlsFiles;
+@Test
+fn HeldMaterialFiles(){
+    const publicResult=tlsFiles.Public("public.der");Assert(Result.IsOk(publicResult));const publicData=Result.UnwrapOr(publicResult,b"");AssertEq(publicData.Len(),4);AssertEq(publicData[1],255);
+    // Public material is not required to be private mode.
+    Assert(Result.IsOk(tlsFiles.Public("unsafe.der")));
+    const privateResult=tlsFiles.Private("key.der");Assert(Result.IsOk(privateResult));const key=Result.UnwrapOr(privateResult,b"");AssertEq(key.Len(),4);AssertEq(key[0],0);AssertEq(key[1],255);AssertEq(key[3],128);
+    for i in 0..key.Len(){key[i]=0;}for i in 0..key.Len(){AssertEq(key[i],0);}
+    AssertEq(Result.ErrorOr(tlsFiles.Private("unsafe.der"),""),"PermissionDenied");
+    AssertEq(Result.ErrorOr(tlsFiles.Private("acl.der"),""),"PermissionDenied");
+    AssertEq(Result.ErrorOr(tlsFiles.Private("empty.der"),""),"InvalidRange");
+    AssertEq(Result.ErrorOr(tlsFiles.Private("large.der"),""),"LimitExceeded");
+    AssertEq(Result.ErrorOr(tlsFiles.Public("empty.der"),""),"InvalidRange");
+    AssertEq(Result.ErrorOr(tlsFiles.Public("large.der"),""),"LimitExceeded");
+    Assert(!Result.IsOk(tlsFiles.Public("link.der")));Assert(!Result.IsOk(tlsFiles.Private("link.der")));
+    Assert(!Result.IsOk(tlsFiles.Private("missing.der")));
+    // More than the 64 held-reader cap proves every call closes its handle.
+    for n in 0..72{
+        const a=tlsFiles.Public("public.der");Assert(Result.IsOk(a));
+        const b=tlsFiles.Private("key.der");Assert(Result.IsOk(b));const data=Result.UnwrapOr(b,b"");AssertEq(data.Len(),4);
+        for i in 0..data.Len(){data[i]=0;}
+        Assert(!Result.IsOk(tlsFiles.Private("unsafe.der")));
+    }
+    Io.Println("TLS held public/private bounded/no-follow/mode/ACL/wipe and 72 repetitions PASS");
+}
+fn main(){HeldMaterialFiles();}

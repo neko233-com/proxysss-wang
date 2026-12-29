@@ -87,3 +87,12 @@ or key bytes printed; `tls_validated:false`. Marker startup exact absent,
 runtime no-follow dangling/directory/inaccessible triggers fail-closed bounded
 drain, retained marker. Actual Mac WS and Linux WSS config+drain and dual
 adjacent protocols pass. No descriptor-private-mode or immutable content claim.
+
+
+Shared `TlsFiles.Public/Private` used by serial/event HTTP1 TLS and WSS:
+public material held regular descriptor exact bound≤16KiB/EOF/size before
+and after; private key uses Wang `FsByteReaderValidatePrivate` and
+`FsReadPrivateByteReader` same descriptor checked euid/mode/ACL, owned
+direct read and caller wipe, always close. Errors generic full kinds, no
+raw paths/bytes. No immutable content/all-memory claim or path-stat fallback;
+H2/H3 integration separate.

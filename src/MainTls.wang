@@ -1,5 +1,6 @@
 // Separate, opt-in Linux x64 static native verified-upstream comparison lane.
 // The default event gateway remains built from Main.wang without TLS archives.
+import "TlsFiles.wang" as tlsFiles;
 import os;
 import "Frames.wang" as frames;
 import "UpstreamTls.wang" as tls;
@@ -80,13 +81,9 @@ fn main(){
     }
     const lp=Port(listen,true);const up=Port(upstream,false);
     if(lp<0||up<1||lp==up||!HostValid(name.ToLower())||name.Contains(":")||caPath.Len()<1||!HostValid(host)||!frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){Fail("require fixed loopback and explicit TLS name/CA DER");return;}
-    // Read at most a small local CA file; the path is operator configuration,
-    // never derived from a request. Reject an invalid or oversize DER root.
-    const stat=Sys.FsStat(caPath,false);
-    const size=Json.AsI64(Json.Get(Json.Get(stat,"value"),"size"));
-    if(!Json.AsBool(Json.Get(stat,"ok"))||!Json.AsBool(Json.Get(Json.Get(stat,"value"),"is_file"))||size<1||size>16384){Fail("invalid CA DER file size");return;}
-    const ca=Sys.FsReadByteBuf(caPath);
-    if(ca.Len()!=size){Fail("CA DER size changed");return;}
+    const caResult=tlsFiles.Public(caPath);
+    if(!Result.IsOk(caResult)){Fail("invalid bounded CA DER file");return;}
+    const ca=Result.UnwrapOr(caResult,b"");
     const config=Net.TlsClientConfig(ca);
     if(config<=0){Fail("invalid CA DER");return;}
     listen="127.0.0.1:"+ToString(lp);upstream="127.0.0.1:"+ToString(up);

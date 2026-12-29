@@ -945,3 +945,63 @@ public untrusted DER to wrong.der, create dummy unsafe-key.der mode644,
 `wss-gate <native-binary> --config-drain` then `--dual`. Native executable
 and fixtures only mounted read-only, no host private key. All guest files
 removed with container.
+
+## Held TLS material loader HTTP1/WSS — actual secure startup and transport
+
+Wang private-reader production core `634877887c0d4bf41452b15f3e6e2b1c928d88a1`
+(typed forged WBC test follow-up `b3d0b1388512785b5233074fe7af73369074f976`).
+Frozen compiler SHA256
+`895a2d1d756af2bba35c6ec1a589e2892118e27ef78c41a3d250e9a0096516e1`
+(grouped compiler also disjoint source; no stock release identity).
+Shared TlsFiles `988ddf30b07b517a5a770ee44ae6af94480a2949f56b9474f0adab56c9d10922`,
+EventTls `dcb881caf3b3d5abc3eccf4af30019c9ec5964ead635b3067294b593211dcdbb`,
+MainTls `0051f11d1b68355e253baecb0e68030fae0618a54f32891a538e49e1552145db`.
+Public CA/cert exact same held descriptor size1..16KiB + EOF/size before and
+after, private key same descriptor native checked euid/mode/ACL pre/post and
+single owned full read, local key wiped directly after TLS config regardless
+recoverable outcome. Always close handle; no path-stat/reopen whole-read
+fallback, no assertion of immutable same-size external contents or all-memory
+zeroization.
+
+Actual strict source for serial/event/WSS; independent Mac synthetic loader
+VM/WBC/native 1/1 each, public mode644 accepted, key ACL (mode600)/unsafe/
+link/empty/oversize/missing refused, exact binary and caller wipe, 72 public/
+private/denied repetitions over held handle cap64 passed. Fixture
+`9114ff9e82c54df9307fdb4dd3bdb854171e49a1ad912e0c60b819aacaeb233a` /
+`scripts/TlsFilesSmoke.py`
+`2a023cea12fffb2345312d783da2eb4fa56489a68400ccf42e35f794117e6ca1`.
+Initial attempted shared var wipe rejected strict exclusive ownership of a
+Result payload; corrected direct local overwrite without cloning, actual passes.
+
+Exact same retained offline Rustls archive
+`2184a7f9b96a29ab914d7a39036cf7969cb621b3f7076df0544d76d526b27506`
+from Wang `c49f99fc71504df15643067e2b3d3926abf8d3e7`.
+Linux x64 musl serial ELF
+`15e212bcd37b59c71259b8775dbdde194868fb4cbc62e2e1e3ae5535c56ed558`,
+event `961478d4cc2dc04782ee1b1ddcd9f59cca00b75a144cbd5975889f78bf715d92`,
+WSS `cec3a1883fb63575b954a24fb676900669b7f8b9daab0cd3ef940a9b5c421fc8`;
+Go HTTP gate `e2d0ee0b71d998c8bf2b33ba2bd13fb94c6cddbdb0a256b41d63d2b4748158dc`,
+WSS gate `a6cd87c38aa81ad4272f3105b27e4848f7e42b4b43b24694a7bb778e4dbfba2c`,
+guest certgen `6d3af501c0896167d25db8bf9ec224b81812cb7813ddceb417cda410f44a46d8`,
+synthetic ACL helper `6ce00ee20557aa992fa4e672ea41f0a24a7ae903ccf64ed458004a11a6bd87f0`.
+One Kiri network-none1CPU/256MiB, pids128, outer80s individual10/40/22s group
+`scripts/TlsPrivateGateGuest.sh`
+`c75ca2612496648556ff85e68b44ca2f1b6597607292f547bc022f8d37daedd5` all actual PASS:
+- Guest-only synthetic key copies with actual access ACL xattr or foreign UID
+ 65534 while mode600 denied for event HTTP1 and WSS; linked CA denied
+  serial/event. Six exit2/no ready/no configured path labels; no user key
+  mounted or copied from host, no fallback.
+- Serial TLS1.3/HTTP1.1 DNS/IP SAN/SNI, 32768 binary both directions,
+  HEAD bodyless, wrong CA/name zero origin application, partial502, reset
+  POST once/recovery.
+- Dual event HTTP1 actual 307200 bytes each, chunk32768/digest trailers,
+  FIFO/24 additional requests, authenticated listener close, held peer
+  isolation1011.139ms within existing fixture deadline, FD15→15→15,
+  RSS9388→9756KiB, all cgroup memory events0.
+- WSS real ingress+dual TLS1.3/HTTP1.1, masked256KiB, early/close frames,
+  authenticated close_notify/reverse FIN both, truncation/no replay, wrong
+  cert/name/plaintext origin one attempt and zero HTTP, cap8, held peer
+  101.051ms/104.647ms.
+
+Exact public H2/H3 credential loaders not yet migrated in this stage; no
+production security/throughput or broad platform claim.
