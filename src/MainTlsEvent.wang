@@ -1,0 +1,4 @@
+// Explicit opt-in native TLS event gateway. No TLS flags => fail closed.
+import "Gateway.wang" as gateway;
+import "EventTls.wang" as tls;
+fn main(){gateway.Main(tls.New(),true);}

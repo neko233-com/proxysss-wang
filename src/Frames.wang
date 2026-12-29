@@ -140,7 +140,7 @@ pub class Frame {
         if(count<0||count>MaximumHeader+4||count>carry.Len()){return false;}
         self.StartRead(true,false);for i in 0..count{self.data[i]=carry[i];}self.used=count;return true;
     }
-    fn InspectRead()->int32{
+    pub fn InspectRead()->int32{
         if(!self.parsed){
             const end=HeadEnd(self.data,self.scanStart,self.used);
             if(end>=0){if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;}
@@ -163,6 +163,15 @@ pub class Frame {
         const n=Net.TryTcpRecvInto(conn,self.data,self.used,amount);if(n==-1){return -1;}if(n<=0){return -2;}
         self.used+=n;return self.InspectRead();
     }
+    // Transport-provider lane: inspect buffered bytes, compute exact receive
+    // allowance, and commit a checked plaintext window through frame ownership.
+    pub fn ReadAllowance()->int32{
+        var allowed=MaximumHeader+4-self.used;if(self.parsed){allowed=self.bodyOffset+self.bodyLength-self.used;}return allowed;
+    }
+    pub fn AcceptInput(source:bytes,count:int32)->int32{
+        if(count<=0||count>self.ReadAllowance()||!self.CopyInput(source,self.used,count)){return -2;}
+        self.used+=count;return self.InspectRead();
+    }
     // Read at most one bounded fragment of the declared remaining body.
     // The previous fragment has already been completely sent before reuse.
     pub fn ReadChunk(conn:int64,remaining:int32)->int32{
@@ -178,6 +187,8 @@ pub class Frame {
         self.headSent=0;self.bodySent=0;self.bodyLength=0;self.outLength=0;
         return self.Append(response,0,response.Len() as int32);
     }
+    pub fn AdvanceHeader(count:int32)->bool{if(count<=0||count>self.outLength-self.headSent){return false;}self.headSent+=count;return true;}
+    pub fn AdvanceBody(count:int32)->bool{if(count<=0||count>self.bodyLength-self.bodySent){return false;}self.bodySent+=count;return true;}
     pub fn WriteStep(conn:int64)->int32{
         if(self.headSent<self.outLength){
             const n=Net.TryTcpSendWindow(conn,self.output,self.headSent,Math.Imin(65536,self.outLength-self.headSent));

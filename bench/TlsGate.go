@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,8 +34,8 @@ func (l *ledger) snapshot() []record {
 	return append([]record(nil), l.entries...)
 }
 func (l *ledger) handler(w http.ResponseWriter, r *http.Request) {
-	b, e := io.ReadAll(io.LimitReader(r.Body, 65537))
-	if e != nil || len(b) > 65536 || r.TLS == nil {
+	b, e := io.ReadAll(io.LimitReader(r.Body, 1048577))
+	if e != nil || len(b) > 1048576 || r.TLS == nil {
 		http.Error(w, "bad fixture", 400)
 		return
 	}
@@ -63,6 +65,17 @@ func (l *ledger) handler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		return
 	}
+	if r.URL.Path == "/chunk" {
+		if r.Trailer.Get("Content-Digest") != "sha-256=:YWJj:" {
+			http.Error(w, "bad trailer", 400)
+			return
+		}
+		w.Header().Set("Trailer", "Repr-Digest")
+		_, _ = w.Write(b)
+		w.(http.Flusher).Flush()
+		w.Header().Set("Repr-Digest", "sha-256=:eHl6:")
+		return
+	}
 	if r.Method == "POST" {
 		w.Header().Set("Content-Length", fmt.Sprint(len(b)))
 		_, _ = w.Write(b)
@@ -77,8 +90,14 @@ type child struct {
 	addr string
 }
 
+var eventMode bool
+
 func launch(binary, upstream, name, ca string) (*child, error) {
-	cmd := exec.Command(binary, "--upstream", upstream, "--tls-name", name, "--tls-ca", ca)
+	args := []string{"--upstream", upstream, "--tls-name", name, "--tls-ca", ca}
+	if eventMode {
+		args = append(args, "--slots", "4")
+	}
+	cmd := exec.Command(binary, args...)
 	out, e := cmd.StdoutPipe()
 	if e != nil {
 		return nil, e
@@ -125,7 +144,7 @@ func request(addr, path, method string, body []byte, want int) ([]byte, error) {
 		return nil, e
 	}
 	defer r.Body.Close()
-	payload, e := io.ReadAll(io.LimitReader(r.Body, 65537))
+	payload, e := io.ReadAll(io.LimitReader(r.Body, 1048577))
 	if e != nil || r.StatusCode != want {
 		return nil, fmt.Errorf("%s expected %d got %d body=%q error=%v", path, want, r.StatusCode, payload, e)
 	}
@@ -147,7 +166,20 @@ func run(binary string) error {
 	}
 	defer listener.Close()
 	l := new(ledger)
-	server := &http.Server{Handler: http.HandlerFunc(l.handler), ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}}
+	var holdNext atomic.Bool
+	heldHandshake := make(chan struct{}, 1)
+	releaseHandshake := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(l.handler), ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		if holdNext.CompareAndSwap(true, false) {
+			heldHandshake <- struct{}{}
+			select {
+			case <-releaseHandshake:
+			case <-time.After(2 * time.Second):
+				return nil, errors.New("held handshake timeout")
+			}
+		}
+		return nil, nil
+	}}}
 	go server.Serve(tls.NewListener(listener, server.TLSConfig))
 	defer server.Close()
 	upstream := listener.Addr().String()
@@ -156,11 +188,17 @@ func run(binary string) error {
 		return e
 	}
 	defer c.close()
+	initialFD := fd(c.cmd.Process.Pid)
+	initialLinks := fdLinks(c.cmd.Process.Pid)
+	initialRSS := rss(c.cmd.Process.Pid)
 	data := bytes.Repeat([]byte{0, 255, 65, 13, 10, 128, 17, 9}, 4096)
 	reply, e := request(c.addr, "/binary", "POST", data, 200)
 	if e != nil || !bytes.Equal(reply, data) {
 		return fmt.Errorf("binary TLS echo: %v", e)
 	}
+	time.Sleep(100 * time.Millisecond)
+	warmFD := fd(c.cmd.Process.Pid)
+	warmLinks := fdLinks(c.cmd.Process.Pid)
 	if _, e = request(c.addr, "/head", "HEAD", nil, 200); e != nil {
 		return e
 	}
@@ -209,11 +247,156 @@ func run(binary string) error {
 	if len(got) != 6 || got[5].Path != "/ip" || got[5].SNI != "" || got[5].ALPN != "http/1.1" {
 		return errors.New("IP SAN verification failed")
 	}
+	if eventMode {
+		large := bytes.Repeat([]byte{0, 255, 128, 17}, 76800)
+		payload, e := request(c.addr, "/large", "POST", large, 200)
+		if e != nil || !bytes.Equal(payload, large) {
+			return fmt.Errorf("streamed TLS 300 KiB: %v", e)
+		}
+		if e = chunked(c.addr, data); e != nil {
+			return e
+		}
+		holdNext.Store(true)
+		slow := make(chan error, 1)
+		go func() { _, e := request(c.addr, "/held-handshake", "GET", nil, 200); slow <- e }()
+		select {
+		case <-heldHandshake:
+		case <-time.After(time.Second):
+			return errors.New("held handshake not observed")
+		}
+		start := time.Now()
+		_, e = request(c.addr, "/peer", "GET", nil, 200)
+		elapsed := time.Since(start)
+		close(releaseHandshake)
+		if e != nil || elapsed >= time.Second {
+			return fmt.Errorf("independent peer blocked by held TLS handshake: %v %v", elapsed, e)
+		}
+		select {
+		case e = <-slow:
+			if e != nil {
+				return e
+			}
+		case <-time.After(3 * time.Second):
+			return errors.New("held handshake did not resume")
+		}
+		if e = pipeline(c.addr); e != nil {
+			return e
+		}
+		fifo := l.snapshot()
+		if len(fifo) < 2 || fifo[len(fifo)-2].Path != "/fifo-one" || fifo[len(fifo)-1].Path != "/fifo-two" {
+			return errors.New("TLS FIFO origin order")
+		}
+		for i := 0; i < 24; i++ {
+			if _, e = request(c.addr, "/reuse", "GET", nil, 200); e != nil {
+				return fmt.Errorf("TLS session reuse %d: %v", i, e)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		finalFD := fd(c.cmd.Process.Pid)
+		finalLinks := fdLinks(c.cmd.Process.Pid)
+		fmt.Printf("TLS event descriptors initial=%v warm=%v final=%v\n", initialLinks, warmLinks, finalLinks)
+		if initialFD < 0 || warmFD < 0 || finalFD < 0 || finalFD > warmFD {
+			return fmt.Errorf("TLS event FD grew after warm request: %d -> %d -> %d", initialFD, warmFD, finalFD)
+		}
+		fmt.Printf("TLS event reuse: 24 sequential additional requests, two FIFO responses, fd %d->%d->%d, rss %s->%s, memory events %q\n", initialFD, warmFD, finalFD, initialRSS, rss(c.cmd.Process.Pid), events())
+		fmt.Printf("TLS event gate: streamed %d each direction, chunked %d with digest trailers, peer during held TLS handshake %.3f ms, recovered\n", len(large), len(data), float64(elapsed)/float64(time.Millisecond))
+	}
 	fmt.Println("TLS socket gate: TLS1.3/HTTP1.1 verified DNS+IP SAN, SNI, 32768 binary bytes each direction, HEAD bodyless, wrong CA/name no origin application request, partial TLS response 502, reset POST once, recovery")
 	return nil
 }
+func fd(pid int) int {
+	entries, e := os.ReadDir("/proc/" + strconv.Itoa(pid) + "/fd")
+	if e != nil {
+		return -1
+	}
+	return len(entries)
+}
+func fdLinks(pid int) []string {
+	root := "/proc/" + strconv.Itoa(pid) + "/fd"
+	entries, e := os.ReadDir(root)
+	if e != nil {
+		return nil
+	}
+	out := []string{}
+	for _, entry := range entries {
+		target, e := os.Readlink(root + "/" + entry.Name())
+		if e == nil {
+			out = append(out, entry.Name()+":"+target)
+		}
+	}
+	return out
+}
+func rss(pid int) string {
+	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "VmRSS:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "VmRSS:"))
+		}
+	}
+	return "unknown"
+}
+func events() string {
+	b, _ := os.ReadFile("/sys/fs/cgroup/memory.events")
+	return strings.TrimSpace(strings.ReplaceAll(string(b), "\n", ";"))
+}
+func pipeline(addr string) error {
+	c, e := net.DialTimeout("tcp4", addr, time.Second)
+	if e != nil {
+		return e
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+	_, e = c.Write([]byte("GET /fifo-one HTTP/1.1\r\nHost: localhost\r\n\r\nGET /fifo-two HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+	if e != nil {
+		return e
+	}
+	reader := bufio.NewReader(c)
+	for i := 0; i < 2; i++ {
+		r, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
+		if e != nil {
+			return e
+		}
+		b, e := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if e != nil || r.StatusCode != 200 || !bytes.Equal(b, []byte("ok")) || r.Close != (i == 1) {
+			return fmt.Errorf("TLS FIFO response %d: %d %t %q %v", i, r.StatusCode, r.Close, b, e)
+		}
+	}
+	return nil
+}
+func chunked(addr string, data []byte) error {
+	c, e := net.DialTimeout("tcp4", addr, time.Second)
+	if e != nil {
+		return e
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+	head := fmt.Sprintf("POST /chunk HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Digest\r\n\r\n%x;tag=exact\r\n", len(data))
+	if _, e = c.Write([]byte(head)); e != nil {
+		return e
+	}
+	if _, e = c.Write(data); e != nil {
+		return e
+	}
+	if _, e = c.Write([]byte("\r\n0\r\nContent-Digest: sha-256=:YWJj:\r\n\r\n")); e != nil {
+		return e
+	}
+	r, e := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "POST"})
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	out, e := io.ReadAll(io.LimitReader(r.Body, 65537))
+	if e != nil || r.StatusCode != 200 || !bytes.Equal(out, data) || r.Trailer.Get("Repr-Digest") != "sha-256=:eHl6:" {
+		return fmt.Errorf("TLS chunked/trailer: status=%d bytes=%d trailers=%v err=%v", r.StatusCode, len(out), r.Trailer, e)
+	}
+	return nil
+}
 func main() {
-	if len(os.Args) != 2 {
+	if len(os.Args) == 3 && os.Args[2] == "--event" {
+		eventMode = true
+	}
+	if len(os.Args) != 2 && !eventMode {
 		panic("usage: tls-gate gateway")
 	}
 	if e := run(os.Args[1]); e != nil {

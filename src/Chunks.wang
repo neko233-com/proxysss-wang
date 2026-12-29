@@ -104,6 +104,15 @@ pub class Relay {
         if(n==-1){return -1;}if(n<=0){return -2;}
         self.end+=n;return self.Prepare();
     }
+    pub fn ReadAllowance()->int32{
+        if(self.pending>0||self.phase==DonePhase){return -2;}self.Compact();
+        if(self.phase==DataPhase){return Math.Imin(Window,self.remaining) as int32;}
+        return ReadAhead-self.end;
+    }
+    pub fn AcceptInput(source:bytes,count:int32)->int32{
+        if(count<=0||count>source.Len()||count>self.ReadAllowance()||count>self.data.Len()-self.end){return -2;}
+        for i in 0..count{self.data[self.end+i]=source[i];}self.end+=count;return self.Prepare();
+    }
     pub fn WriteStep(conn:int64)->int32{
         if(self.pending<=0){return -2;}
         const n=Net.TryTcpSendWindow(conn,self.data,self.start+self.sent,self.pending-self.sent);

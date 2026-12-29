@@ -1,0 +1,152 @@
+// Nonblocking native TLS origin transport: one fixed pipe per admitted slot.
+// A plaintext window is acknowledged only after its ciphertext has been sent.
+// No TLS runtime references are reachable from the default Main.wang.
+import "OriginTransport.wang" as transport;
+import "Frames.wang" as frames;
+import "Chunks.wang" as chunks;
+@Version("1")
+const Window:int32=16384;
+class EventPipe {
+    socket:int64;
+    session:int64;
+    input:bytes;
+    output:bytes;
+    plain:bytes;
+    inputStart:int32;
+    inputEnd:int32;
+    outputStart:int32;
+    outputEnd:int32;
+    pendingPlain:int32;
+    interest:int32;
+    drive:bool;
+    fn Begin(socket:int64,config:int64,name:string)->bool{
+        self.socket=socket;self.inputStart=0;self.inputEnd=0;self.outputStart=0;self.outputEnd=0;self.pendingPlain=0;
+        self.session=Net.TlsOpenClient(config,name);self.drive=true;self.interest=2;
+        return self.session>0;
+    }
+    fn Fail()->int32{self.drive=false;return -2;}
+    // Flush at most one ciphertext window per step. 1 fully drained,
+    // 0 made bounded progress (drive again), -1 would block, -2 failure.
+    fn Flush()->int32{
+        if(self.outputStart==self.outputEnd){
+            const n=Net.TlsDrain(self.session,self.output,0,Window as int64);
+            if(n==-1){return 1;}if(n<=0){return self.Fail();}
+            self.outputStart=0;self.outputEnd=n;
+        }
+        const n=Net.TryTcpSendWindow(self.socket,self.output,self.outputStart,self.outputEnd-self.outputStart);
+        if(n==-1){self.interest=2;self.drive=false;return -1;}if(n<=0){return self.Fail();}
+        self.outputStart+=n;self.interest=2;self.drive=true;
+        if(self.outputStart!=self.outputEnd){return 0;}
+        const status=Net.TlsStatus(self.session);
+        if(status<0||status%32>=16){return self.Fail();}
+        if(status%16>=8){return 0;}return 1;
+    }
+    fn Feed()->int32{
+        if(self.inputStart==self.inputEnd){
+            const n=Net.TryTcpRecvInto(self.socket,self.input,0,Window);
+            if(n==-1){self.interest=1;self.drive=false;return -1;}
+            if(n==0){self.drive=false;if(Net.TlsTransportEof(self.session)==1){return 0;}return -2;}
+            if(n<0){return self.Fail();}
+            self.inputStart=0;self.inputEnd=n;
+        }
+        const count=Net.TlsFeed(self.session,self.input,self.inputStart as int64,(self.inputEnd-self.inputStart) as int64);
+        // The caller has drained plaintext first, or is handshaking. No
+        // unbounded spin or discard if the bounded backend refuses progress.
+        if(count<=0){return self.Fail();}
+        self.inputStart+=count;self.interest=1;self.drive=true;return 1;
+    }
+    fn Handshake()->int32{
+        const flushed=self.Flush();if(flushed==-2){return -2;}if(flushed!=1){return -1;}
+        const status=Net.TlsStatus(self.session);
+        if(status<0||status>=16){return self.Fail();}
+        if(status%4>=2){self.interest=2;self.drive=true;return 1;}
+        if(self.Feed()==-2){return -2;}return -1;
+    }
+    fn Write(data:bytes,offset:int32,length:int32)->int32{
+        if(offset<0||length<=0||offset>data.Len()-length){return self.Fail();}
+        const flushed=self.Flush();if(flushed==-2){return -2;}if(flushed!=1){return -1;}
+        if(self.pendingPlain>0){const n=self.pendingPlain;self.pendingPlain=0;self.interest=2;self.drive=true;return n;}
+        const amount=Math.Imin(Window,length) as int32;
+        const n=Net.TlsWrite(self.session,data,offset as int64,amount as int64);
+        if(n==-1){const fed=self.Feed();if(fed<=0&&fed!=-1){return self.Fail();}return -1;}
+        if(n<=0){return self.Fail();}
+        self.pendingPlain=n;
+        const sent=self.Flush();if(sent==-2){return -2;}if(sent!=1){return -1;}
+        self.pendingPlain=0;self.interest=2;self.drive=true;return n;
+    }
+    fn Read(length:int32)->int32{
+        if(length<=0){return self.Fail();}
+        const flushed=self.Flush();if(flushed==-2){return -2;}if(flushed!=1){return -1;}
+        const n=Net.TlsRead(self.session,self.plain,0,Math.Imin(Window,length) as int64);
+        if(n>0){self.drive=true;self.interest=1;return n;}
+        if(n==0){self.drive=false;return 0;}if(n==-2){return self.Fail();}
+        const fed=self.Feed();if(fed==0||fed==-2){return fed;}return -1;
+    }
+    fn Drop(notify:bool){
+        if(self.session>0){
+            if(notify&&Net.TlsCloseNotify(self.session)==1){self.Flush();}
+            Net.TlsCloseSession(self.session);
+        }
+        self.session=-1;self.socket=-1;self.drive=false;self.interest=0;self.pendingPlain=0;self.inputStart=0;self.inputEnd=0;self.outputStart=0;self.outputEnd=0;
+    }
+}
+fn NewPipe()->EventPipe{return new EventPipe{socket:-1,session:-1,input:Bytes.New(Window),output:Bytes.New(Window),plain:Bytes.New(Window),inputStart:0,inputEnd:0,outputStart:0,outputEnd:0,pendingPlain:0,interest:0,drive:false};}
+
+pub class TlsProvider implements transport.Provider {
+    pipes:List<EventPipe>;
+    config:int64;
+    name:string;
+    fn Configure(name:string,caPath:string,capacity:int32)->bool{
+        if(self.config>0||name.Len()<1||name.Len()>253||name.Contains(":")||capacity<1||capacity>16){return false;}
+        const stat=Sys.FsStat(caPath,false);
+        const size=Json.AsI64(Json.Get(Json.Get(stat,"value"),"size"));
+        if(!Json.AsBool(Json.Get(stat,"ok"))||!Json.AsBool(Json.Get(Json.Get(stat,"value"),"is_file"))||size<1||size>16384){return false;}
+        const ca=Sys.FsReadByteBuf(caPath);if(ca.Len()!=size){return false;}
+        const config=Net.TlsClientConfig(ca);if(config<=0){return false;}
+        // Validate DNS/IP syntax before listener startup, not trust itself.
+        const probe=Net.TlsOpenClient(config,name);
+        if(probe<=0){Net.TlsCloseConfig(config);return false;}Net.TlsCloseSession(probe);
+        self.config=config;self.name=name;
+        for i in 0..capacity{self.pipes.Push(NewPipe());}
+        return true;
+    }
+    fn Begin(index:int32,socket:int64)->bool{return self.pipes.Get(index).Begin(socket,self.config,self.name);}
+    fn Handshake(index:int32)->int32{return self.pipes.Get(index).Handshake();}
+    fn Interest(index:int32)->int32{return self.pipes.Get(index).interest;}
+    fn Drive(index:int32)->bool{return self.pipes.Get(index).drive;}
+    fn Drop(index:int32,notify:bool){self.pipes.Get(index).Drop(notify);}
+    fn WriteFrame(index:int32,frame:frames.Frame)->int32{
+        const p=self.pipes.Get(index);
+        if(frame.headSent<frame.outLength){
+            const n=p.Write(frame.output,frame.headSent,frame.outLength-frame.headSent);if(n<=0){return n;}
+            if(!frame.AdvanceHeader(n)){return -2;}if(frame.headSent<frame.outLength||frame.bodyLength>0){return 0;}return 1;
+        }
+        if(frame.bodySent<frame.bodyLength){
+            const n=p.Write(frame.data,frame.bodyOffset+frame.bodySent,frame.bodyLength-frame.bodySent);if(n<=0){return n;}
+            if(!frame.AdvanceBody(n)){return -2;}if(frame.bodySent<frame.bodyLength){return 0;}return 1;
+        }
+        return 1;
+    }
+    fn ReadFrame(index:int32,frame:frames.Frame)->int32{
+        const buffered=frame.InspectRead();if(buffered!=0){return buffered;}
+        const allowed=frame.ReadAllowance();if(allowed<=0){return -2;}
+        const p=self.pipes.Get(index);const n=p.Read(allowed);
+        if(n==-1){return -1;}if(n<=0){return -2;}return frame.AcceptInput(p.plain,n);
+    }
+    fn ReadChunk(index:int32,frame:frames.Frame,remaining:int32)->int32{
+        if(remaining<=0){return -2;}const p=self.pipes.Get(index);const n=p.Read(remaining);
+        if(n<=0){return n;}if(!frame.CopyInput(p.plain,0,n)){return -2;}return n;
+    }
+    fn WriteRelay(index:int32,relay:chunks.Relay)->int32{
+        if(relay.pending<=0){return -2;}const p=self.pipes.Get(index);
+        const n=p.Write(relay.data,relay.start+relay.sent,relay.pending-relay.sent);
+        if(n<=0){return n;}return relay.Advance(n);
+    }
+    fn ReadRelay(index:int32,relay:chunks.Relay)->int32{
+        const prepared=relay.Prepare();if(prepared!=0){return prepared;}
+        const allowed=relay.ReadAllowance();if(allowed<=0){return -2;}
+        const p=self.pipes.Get(index);const n=p.Read(allowed);
+        if(n==-1){return -1;}if(n<=0){return -2;}return relay.AcceptInput(p.plain,n);
+    }
+}
+pub fn New()->TlsProvider{const pipes:List<EventPipe> = List.New();return new TlsProvider{pipes:pipes,config:-1,name:""};}

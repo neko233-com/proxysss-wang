@@ -14,7 +14,10 @@ CC_x86_64_unknown_linux_musl="$tlsdir/cc-musl" AR_x86_64_unknown_linux_musl="$tl
 export WANG_TLS_STATIC_ARCHIVE="$scratch/target/x86_64-unknown-linux-musl/release/libwang_tls_static_proof.a"
 export WANG_TLS_UNWIND_ARCHIVE="$(rustc --print target-libdir --target x86_64-unknown-linux-musl)/self-contained/libunwind.a"
 mkdir "$scratch/run"
-"$scratch/wang" build-bin src/MainTls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/run/gateway"
+entry=src/MainTls.wang
+gateargs=()
+if [[ "${1:-}" == "--event" ]]; then entry=src/MainTlsEvent.wang; gateargs=(--event); fi
+"$scratch/wang" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/run/gateway"
 file "$scratch/run/gateway/proxysss-wang"
 shasum -a 256 "$scratch/run/gateway/proxysss-wang" "$WANG_TLS_STATIC_ARCHIVE"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/run/tls-gate" bench/TlsGate.go
@@ -31,6 +34,6 @@ openssl x509 -in wrong.pem -outform DER -out wrong.der
 rm ca.key ca.pem wrong.key wrong.pem server.csr server.ext
 docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 384m --cpus 2 --pids-limit 128 \
  --mount type=bind,src="$scratch/run",dst=/bench,readonly --workdir /bench ubuntu:24.04 \
- timeout -k 5s 40s /bench/tls-gate /bench/gateway/proxysss-wang
+ timeout -k 5s 40s /bench/tls-gate /bench/gateway/proxysss-wang "${gateargs[@]}"
 shasum -a 256 "$scratch/wang"
 du -sh "$scratch/target"
