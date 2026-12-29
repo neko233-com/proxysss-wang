@@ -372,3 +372,41 @@ Arithmetic mean of two short rounds Wang vs Go: C1 6,006/5,966 (+0.7%, individua
 Observed variation in sequential rounds and lower direct throughput than earlier session reflect nonidentical host conditions. This is limited short emulated-x64 loopback performance, **not** throughput or memory guarantees for production, physical x64, TLS, larger bodies, mixed keepalive or Rust/nginx. Earlier separate-run 15 MiB RSS is not the current 18 MiB measurement; no cause attributed by this sample.
 
 中文：同轮同环境小样本，C1 基本相当，C8 平均 +18.7%，C32 两轮平均 +38.9%；15 秒 C32 14,726 vs 10,634 QPS（+38.5%），P95 3.491 vs 5.957ms，进程采样峰值 RSS 18,260 vs 58,916 KiB。全部零错误、零 OOM；仅为平面短连接合成测试，不宣称公网长期吞吐、TLS、真实 Rust/nginx 或物理 x64 性能。
+
+## Persistent game TCP transport: functional pass, active-lane performance failure
+
+Exact gateway source `61926e6ced0857bbaf49bf281a5eb62b04da6718`, true shutdown-write Wang core API introduced in `8ac63ffad89912077e2caae14701b188de36e8a7`. Frozen cloned compiler SHA256 `e385956c267614e03f9e585abbbe7addbbb7d74e1b4be2146b84221907b3050b` unchanged before/after. Static Linux x64 tunnel ELF `e14597545c0752c6e79ba602b9c6aef48cf3485fdeca7f359514a3a5542b96d7`, WebSocket ELF `820ebcbe0fca385b9a6e4bb09d54946fcae0e220bf536cb67c01c0bf7293c03b`. Exact Go harness source SHA256 `00610d9239e12f32eafe9c27939f6ad9100b5fefdc18d6daba09ce162e9993dd`, static fixture ELF `39f41899ff007567d854de397bb6258e49483813a880ebb0ef499bdc7d1d8bc4`.
+
+Same isolated cached Ubuntu24 amd64 Kiri (emulated x64, 2 CPU/384 MiB/128 PID/network none), no external traffic. Build and run `bench/GameTunnelGate.go` with both static gateway entrypoints. Exact functional gates passed first: raw true half-close in both directions with 256 KiB reverse payload after client and origin FIN; WebSocket real Go peer verifies 101, RFC accept and subprotocol, masked 256 KiB binary roundtrip, coalesced early frame, close frame and FIN. No general frame parsing or WSS claim.
+
+Benchmark is **raw persistent TCP**, not HTTP short-close throughput. Both fixed routes cap 32 live connections and two 64 KiB windows per connection. The minimal Go reference uses two goroutines and explicit 64 KiB copies (wrappers suppress TCP splice/ReaderFrom) and propagates write-half-close. Each candidate starts 25 idle sessions, 4 periodic 10 msg/s, 2 downstream-stalled sessions and one continuously active 64-byte roundtrip ping/pong lane. Two 8 s measures after 0.5 s warmup with alternating order Go→Wang, Wang→Go. Initial 2 MiB fixture fit kernel buffers and was rejected before accepting performance data; final bounded slow payload is 8 MiB per peer streamed from repeated 64 KiB pattern, no body-sized allocation/file, confirmed both origin sends do not complete during measurement and every byte checked after release. Child memory soft stop 250 MiB/whole-cgroup 300 MiB; hard container 384 MiB. All sessions closed/reclaimed after each phase. CPU from actual child process utime/stime ticks and getconf CLK_TCK, percent of one CPU core. Peak FD/RSS sampled every 50 ms; metrics include start/session/peak/after.
+
+| Mode/round | Active exact messages | Active msgs/s | Active P99 ms | Low-rate exact msgs | Low-rate P99 ms | Errors | Child CPU s (% one CPU) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 265,606 | 33,199 | .122 | 320 | .273 | 0 | 3.56 (44.5%) |
+| Wang R1 | 48,372 | 6,046 | .327 | 320 | .335 | 0 | 7.84 (98.0%) |
+| Wang R2 | 48,287 | 6,036 | .297 | 320 | .365 | 0 | 7.67 (95.9%) |
+| Go R2 | 340,011 | 42,499 | .097 | 320 | .341 | 0 | 3.69 (46.1%) |
+
+| Mode/round | FD before / sessions / peak / after | RSS KiB before / sessions / peak / after |
+|---|---|---|
+| Go R1 | 13 / 77 / 77 / 13 | 44,180 / 51,692 / 51,708 / 51,720 |
+| Wang R1 | 11 / 136 / 136 / 11 | 9,688 / 9,700 / 9,700 / 9,700 |
+| Wang R2 | 10 / 75 / 136 / 11 | 9,684 / 9,700 / 9,700 / 9,700 |
+| Go R2 | 13 / 77 / 77 / 13 | 46,224 / 51,584 / 51,588 / 51,596 |
+
+All exact messages and slow payloads, zero errors, no safety stop/cgroup memory events. Mean active Wang **6,041 vs Go 37,849 msgs/s (-84.0%)**, using >2× child CPU; Wang low-rate peers remain timely in this sample and ~81% lower peak RSS but active-lane throughput is a clear **performance gate failure** for persistent game transport. Do not extrapolate the earlier favorable HTTP short-close results to this workload. Current native TcpPoll uses linked-list handle lookup plus F_DUPFD_CLOEXEC/close for each selected record every poll; the observed transient FD peak corroborates descriptor churn. This is a source-grounded performance hypothesis, not an exclusive causal syscall trace. Prioritize ownership-safe persistent readiness registration/epoll or kqueue, then rerun this exact matched gate; no unsafe no-dup optimization or broad busy polling. Host/physical production, long soak, TLS and other protocols remain separate.
+
+Reproduce:
+```sh
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+wang build-bin src/MainTunnel.wang --backend native --no-plugins --target linux -o "$scratch/tunnel"
+wang build-bin src/MainWebSocket.wang --backend native --no-plugins --target linux -o "$scratch/websocket"
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/game-gate" bench/GameTunnelGate.go
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none \
+ --memory 384m --cpus 2 --pids-limit 128 --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 5s 90s /bench/game-gate /bench/tunnel/proxysss-wang /bench/websocket/proxysss-wang
+```
+
+中文：Linux 真半关闭与 WS 功能通过，但 32 个长期游戏连接混合负载中，活跃 64 字节消息 Wang 约 6,041/s、Go 37,849/s（-84%），CPU 明显偏高；低频消息及背压隔离正确且内存低、零错误/OOM。不能宣传游戏长期连接高吞吐，优先消除每轮 O(n) 句柄复制/轮询开销后复测。
