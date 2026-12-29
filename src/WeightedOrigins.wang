@@ -1,0 +1,38 @@
+// Bounded deterministic smooth weighted round-robin over eligible origins.
+// No retry, random state, dynamic endpoint or request-dependent destination.
+@Version("1")
+pub const MaximumOrigins:int32=4;
+pub const MaximumWeight:int32=100;
+pub class Selection {
+    weights:List<int32>;
+    currents:List<int32>;
+    valid:bool;
+    lastMask:int32;
+    pub fn Valid()->bool{return self.valid;}
+    pub fn Observe(mask:int32)->bool{
+        if(!self.valid||mask<0){return false;}
+        var bits:int32=1;for i in 0..self.weights.Len(){bits*=2;}
+        if(mask>=bits){return false;}
+        // Eligibility transitions reset all scores, ensuring bounded state
+        // and deterministic proportions in each stable healthy subset.
+        if(mask!=self.lastMask){for i in 0..self.currents.Len(){self.currents.Set(i,0);}self.lastMask=mask;}return true;
+    }
+    pub fn Choose(mask:int32)->int32{
+        if(!self.Observe(mask)||mask==0){return -1;}
+        var selected:int32=-1;var total:int32=0;var best:int32=0;var bit:int32=1;
+        for i in 0..self.weights.Len(){
+            if((mask/bit)%2==1){
+                const w=self.weights.Get(i);const current=self.currents.Get(i)+w;self.currents.Set(i,current);total+=w;
+                if(selected<0||current>best){selected=i;best=current;}
+            }
+            bit*=2;
+        }
+        if(selected<0){return -1;}self.currents.Set(selected,self.currents.Get(selected)-total);return selected;
+    }
+}
+pub fn New(weights:List<int32>)->Selection{
+    var valid=weights.Len()>=1&&weights.Len()<=MaximumOrigins;
+    const values:List<int32> = List.New();const currents:List<int32> = List.New();
+    if(valid){for i in 0..weights.Len(){const w=weights.Get(i);if(w<1||w>MaximumWeight){valid=false;}values.Push(w);currents.Push(0);}}
+    return new Selection{weights:values,currents:currents,valid:valid,lastMask:0};
+}

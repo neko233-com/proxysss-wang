@@ -17,6 +17,10 @@ pub class Policy {
     lastMs:int64;
     pub fn Valid()->bool{return self.valid;}
     pub fn Blocking()->bool{return self.state!=Closed;}
+    pub fn Epoch()->int64{return self.epoch;}
+    // Inspect without reserving a half-open probe. The selected origin is
+    // allowed exactly once after route/rate admission, not every candidate.
+    pub fn Available(now:int64)->bool{return self.valid&&now>=self.lastMs&&now>=0&&(self.state==Closed||(self.state==Open&&now>=self.until));}
     fn Clock(now:int64)->bool{if(!self.valid||now<0||now<self.lastMs){return false;}self.lastMs=now;return true;}
     fn Transition(state:int32,until:int64){
         if(self.epoch>=MaxTime){self.valid=false;return;}
