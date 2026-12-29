@@ -28,7 +28,7 @@ Every lane uses explicitly configured fixed loopback destinations; no public bin
 Example independent native build and smoke (switch entry/test together):
 
 ```sh
-WANG_BIN="${WANG_BIN:-../wang/target/debug/wang}"
+WANG_BIN="${WANG_BIN:-wang}"
 "$WANG_BIN" build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/UdpSmoke.py build/udp/proxysss-wang
 ./build/udp/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4

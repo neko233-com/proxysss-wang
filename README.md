@@ -3,7 +3,7 @@
 An experimental Wang-native reverse proxy for web and game API workloads. It is not yet a replacement for the full Rust proxysss feature set.
 
 ```sh
-../wang/target/debug/wang build-bin src/Main.wang --backend native --no-plugins -o build
+wang build-bin src/Main.wang --backend native --no-plugins -o build
 ./build/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:3000 --host localhost --path /api
 python3 scripts/Smoke.py build/proxysss-wang
 python3 scripts/PoolSmoke.py build/proxysss-wang
@@ -51,8 +51,8 @@ Kiri 隔离 Linux x64 模拟环境、小响应、短连接实测：32 槽就绪�
 
 
 ```sh
-../wang/target/debug/wang test tests --strict --quiet -j 1
-../wang/target/debug/wang test tests --strict --quiet --native -j 1
+wang test tests --strict --quiet -j 1
+wang test tests --strict --quiet --native -j 1
 ```
 
 The synthetic loopback smoke also checks binary bodies, HEAD, 204, repeated Set-Cookie, route rejection, malicious framing, upstream failure and response truncation. No live traffic, secrets or paid calls. See [API and limitations](docs/API.md) and [PLAN](PLAN.md).
