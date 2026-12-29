@@ -3,6 +3,7 @@
 import os;
 import "UdpAssociations.wang" as udp;
 import "Tunnel.wang" as tunnel;
+import "ConfigReport.wang" as configReport;
 @Version("1")
 fn Fail(message:string){Io.Println("proxysss-wang-udp: "+message);os.exit(2);}
 fn Decimal(text:string,max:int64)->int64{
@@ -36,14 +37,19 @@ fn CloseAll(listener:int64,policy:udp.Table){
     for i in 0..policy.Capacity(){const handle=policy.entries.Get(i).handle;if(handle>0){Net.Close(handle);}}
     Net.Close(listener);
 }
-fn PollHandle(readiness:tunnel.Readiness,handles:List<int64>,index:int32,handle:int64){
-    if(handles.Get(index)!=handle){var interest:int32=0;if(handle>0){interest=1;}readiness.Set(index+1,handle,interest);handles.Set(index,handle);}
+// Own the cached readiness table rather than writing through a read-only
+// borrowed List parameter (strict Wang1.0.10 ownership).
+class PollHandles{
+    readiness:tunnel.Readiness;values:List<int64>;
+    fn Update(index:int32,handle:int64){
+        if(self.values.Get(index)!=handle){var interest:int32=0;if(handle>0){interest=1;}self.readiness.Set(index+1,handle,interest);self.values.Set(index,handle);}
+    }
 }
-fn Retire(policy:udp.Table,readiness:tunnel.Readiness,handles:List<int64>,index:int32,handle:int64,now:int64){policy.Retire(index,handle,now);PollHandle(readiness,handles,index,0);}
+fn Retire(policy:udp.Table,handles:PollHandles,index:int32,handle:int64,now:int64){policy.Retire(index,handle,now);handles.Update(index,0);}
 fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,quietMs:int64,metricsMs:int64,marker:string){
     const localPort=Port(bound,false);const origin=Peer(originPort);const policy=udp.New(capacity,idleMs,quietMs,origin,Time.NowUs()/1000);
     const readiness=tunnel.NewReadiness(capacity+1);readiness.Set(0,listener,1);
-    const handles:List<int64> = List.New();for i in 0..capacity{handles.Push(0);}
+    const cached:List<int64> = List.New();for i in 0..capacity{cached.Push(0);}const handles=new PollHandles{readiness:readiness,values:cached};
     var sweptAt:int64=-1;var deadlineBound:int64=0;
     const payload=Bytes.New(udp.MaximumDatagram);const peer=Bytes.New(8);const counters=new Counters{forwarded:0,replied:0,oversized:0,denied:0,capacityDrops:0,sendDrops:0};
     var cursor:int32=0;var nextMarker:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
@@ -51,9 +57,8 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
     while(true){
         const now=Time.NowUs()/1000;
         if(marker!=""&&now>=nextMarker){
-            const state=Sys.FsExists(marker);
-            if(!Json.AsBool(Json.Get(state,"ok"))||Json.AsBool(Json.Get(state,"value"))){
-                const meta=Sys.FsStat(marker,false);
+            const meta=Sys.FsStat(marker,false);
+            if(Json.AsBool(Json.Get(meta,"ok"))||Json.AsString(Json.Get(meta,"kind"))!="NotFound"){
                 if(!Json.AsBool(Json.Get(meta,"ok"))||!Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_file"))||Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_symlink"))){Sys.OsStdioWrite("stderr","stop marker invalid; fail closed\n");}
                 counters.Emit(policy);CloseAll(listener,policy);Sys.OsStdioWrite("stderr","udp stopped\n");return;
             }nextMarker=now+100;
@@ -70,8 +75,8 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
                     const handle=policy.Reclaimable(i,now);
                     if(handle>0){Net.Close(handle);if(!policy.Reclaim(i,handle,now)){CloseAll(listener,policy);Fail("retired reclaim failed");return;}}
                 }
-                if(e.state==udp.Active){PollHandle(readiness,handles,i,e.handle);deadlineBound=Math.Imin(deadlineBound,e.expiry);}
-                else{PollHandle(readiness,handles,i,0);if(e.state==udp.Retired){deadlineBound=Math.Imin(deadlineBound,e.quietUntil);}}
+                if(e.state==udp.Active){handles.Update(i,e.handle);deadlineBound=Math.Imin(deadlineBound,e.expiry);}
+                else{handles.Update(i,0);if(e.state==udp.Retired){deadlineBound=Math.Imin(deadlineBound,e.quietUntil);}}
             }
         }
         var nearest=deadlineBound;
@@ -86,18 +91,18 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
         for j in 0..capacity{
             const i=(cursor+j)%capacity;const mask=readiness.Ready(i+1);
             if(mask>0){const e=policy.entries.Get(i);if(e.state!=udp.Active){continue;}
-                if(mask>=4){Retire(policy,readiness,handles,i,e.handle,tick);}
+                if(mask>=4){Retire(policy,handles,i,e.handle,tick);}
                 else if(mask%2==1){
                     for k in 0..4{
                         const n=Net.TryUdpRecvFrom(e.handle,payload,0,udp.MaximumDatagram,peer);
-                        if(n==-1){break;}if(n==-2){Retire(policy,readiness,handles,i,e.handle,tick);break;}
+                        if(n==-1){break;}if(n==-2){Retire(policy,handles,i,e.handle,tick);break;}
                         if(n==-3){counters.oversized+=1;}
                         else if(n>=0){
                             if(policy.AuthorizeReply(i,e.handle,peer,n,tick)){
                                 const written=Net.TryUdpSendTo(listener,payload,0,n,e.peer);
                                 if(written==n){counters.replied+=1;}else{counters.sendDrops+=1;}
                             }else{counters.denied+=1;}
-                        }else{Retire(policy,readiness,handles,i,e.handle,tick);break;}
+                        }else{Retire(policy,handles,i,e.handle,tick);break;}
                     }
                 }
             }
@@ -119,35 +124,38 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
                     const handle=Net.UdpBind("127.0.0.1:0");Net.UdpSetNonblocking(handle,true);
                     index=policy.Open(peer,handle,tick);
                     if(index<0){Net.Close(handle);counters.denied+=1;continue;}
-                    PollHandle(readiness,handles,index,handle);
+                    handles.Update(index,handle);
                 }
                 const e=policy.entries.Get(index);const sent=Net.TryUdpSendTo(e.handle,payload,0,n,origin);
                 // No retry or retained payload. Credit granted only after
                 // an exact whole datagram send, including zero-length.
                 if(sent==n){if(!policy.RecordForward(index,e.handle,n,tick)){CloseAll(listener,policy);Fail("UDP credit invariant");return;}counters.forwarded+=1;}
-                else{counters.sendDrops+=1;if(sent!=-1){Retire(policy,readiness,handles,index,e.handle,tick);}}
+                else{counters.sendDrops+=1;if(sent!=-1){Retire(policy,handles,index,e.handle,tick);}}
             }
         }
     }
 }
+fn ConfigFail(check:bool,message:string){if(check){configReport.Fail(message);}else{Fail(message);}}
 fn main(){
-    const args=os.args();var listen="127.0.0.1:0";var upstream="";var capacity:int32=32;var idleMs:int64=30000;var quietMs:int64=3000;var metricsMs:int64=0;var marker="";
-    var i:int32=0;while(i<args.Len()){
-        const key=args.Get(i);i+=1;if(i>=args.Len()){Fail("missing option value");return;}const value=args.Get(i);i+=1;
+    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var capacity:int32=32;var idleMs:int64=30000;var quietMs:int64=3000;var metricsMs:int64=0;var marker="";
+    var i:int32=0;if(check){i=1;}if(args.Len()-i>14){ConfigFail(check,"too many UDP options");return;}const seen:List<string> = List.New();
+    while(i<args.Len()){
+        const key=args.Get(i);i+=1;if(i>=args.Len()){ConfigFail(check,"missing option value");return;}const value=args.Get(i);i+=1;
+        if(seen.Contains(key)){ConfigFail(check,"duplicate UDP option");return;}seen.Push(key);
         if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}
-        else if(key=="--slots"){const n=Decimal(value,udp.MaximumPeers);if(n<1){Fail("slots 1..32");return;}capacity=n as int32;}
-        else if(key=="--idle-ms"){idleMs=Decimal(value,60000);if(idleMs<100){Fail("idle deadline 100..60000 ms");return;}}
-        else if(key=="--quarantine-ms"){quietMs=Decimal(value,60000);if(quietMs<100){Fail("quarantine 100..60000 ms");return;}}
-        else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){Fail("metrics 0 or 1000..60000 ms");return;}}
-        else if(key=="--stop-file"){marker=value;}else{Fail("unknown option");return;}
+        else if(key=="--slots"){const n=Decimal(value,udp.MaximumPeers);if(n<1){ConfigFail(check,"slots 1..32");return;}capacity=n as int32;}
+        else if(key=="--idle-ms"){idleMs=Decimal(value,60000);if(idleMs<100){ConfigFail(check,"idle deadline 100..60000 ms");return;}}
+        else if(key=="--quarantine-ms"){quietMs=Decimal(value,60000);if(quietMs<100){ConfigFail(check,"quarantine 100..60000 ms");return;}}
+        else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){ConfigFail(check,"metrics 0 or 1000..60000 ms");return;}}
+        else if(key=="--stop-file"){if(!MarkerValid(value)){ConfigFail(check,"stop marker must be simple cwd filename");return;}marker=value;}else{ConfigFail(check,"unknown option");return;}
     }
     const lp=Port(listen,true);const up=Port(upstream,false);
-    if(lp<0||up<1||lp==up){Fail("explicit fixed loopback upstream required; no self route");return;}
-    if(marker!=""){
-        if(!MarkerValid(marker)){Fail("stop marker must be simple cwd filename");return;}
-        const state=Sys.FsExists(marker);if(!Json.AsBool(Json.Get(state,"ok"))||Json.AsBool(Json.Get(state,"value"))){Fail("stop marker must be accessible and absent");return;}
+    if(lp<0||up<1||lp==up){ConfigFail(check,"explicit fixed loopback upstream required; no self route");return;}
+    if(marker!=""&&!configReport.Absent(marker)){ConfigFail(check,"stop marker must be accessible and absent");return;}
+    if(check){
+        const report=configReport.Begin("udp");Json.Set(report,"association_capacity",Json.FromI64(capacity as int64));Json.Set(report,"maximum_datagram_bytes",Json.FromI64(udp.MaximumDatagram as int64));Json.Set(report,"maximum_credit_packets",Json.FromI64(udp.MaximumCreditPackets as int64));Json.Set(report,"maximum_credit_bytes",Json.FromI64(udp.MaximumCreditBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"quarantine_ms",Json.FromI64(quietMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"stop_marker",Json.FromBool(marker!=""));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"exact_source_identity",Json.FromBool(true));Json.Set(report,"send_queue",Json.FromBool(false));Json.Set(report,"automatic_retry",Json.FromBool(false));configReport.Emit(report);return;
     }
-    const listener=Net.UdpBind("127.0.0.1:"+ToString(lp));Net.UdpSetNonblocking(listener,true);const bound=Net.LocalAddr(listener);
+    const listener=Net.UdpBind("127.0.0.1:"+ToString(lp));if(listener<=0){Fail("UDP listener unavailable");return;}Net.UdpSetNonblocking(listener,true);const bound=Net.LocalAddr(listener);
     if(Port(bound,false)==up||Port(bound,false)<1){Net.Close(listener);Fail("self route or invalid local endpoint");return;}
     Run(listener,bound,up,capacity,idleMs,quietMs,metricsMs,marker);
 }
