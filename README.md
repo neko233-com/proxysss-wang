@@ -62,6 +62,20 @@ Bounded pressure proof (Kiri emulated x64, 2CPU/384MiB) three clients ×8 held s
 
 中文：原生初始首部结束流语义防止迟发空 DATA FIN 触发早响应重置；独立 Go 两入口各40/40。三连接各8慢流、第四连接隔离快速请求、超并发无应用入源，24流取消，关闭测试持有原始连接后 FD 恢复。实际最大单生产者64KiB，非长期吞吐签核。
 
+## Opt-in fixed HTTPS H3 / HTTP/3 QUIC 固定网关
+
+Separate explicit Linux x64 musl native `src/MainH3.wang` with mature [Wang H3 runtime](https://github.com/neko233-com/wang-mig/blob/84c897ea90c602c40019a8618dd4dcd348b3f2c9/docs/native-h3.md). No combined H2/TLS archive or default dependency. Set `WANG_H3_STATIC_ARCHIVE` and `WANG_H3_UNWIND_ARCHIVE` to trusted standalone archives:
+```sh
+wang build-bin src/MainH3.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h3
+build/h3/proxysss-wang 127.0.0.1:8443 127.0.0.1:9443 server.der server-key.der upstream-ca.der localhost
+```
+
+Fixed numeric loopback only, downstream exact `localhost:<bound-port>` authority, upstream rewrite to explicit verified name/origin port. GET/HEAD/POST, reject alternative authority, spoofed forwarding and disallowed method locally400; origin opened lazily only after valid request. TLS1.3 exact ALPN h3 both legs, explicit CA/name, no 0-RTT/datagram/fallback/replay. Listener plus at most three admitted dual application sessions (global endpoint cap4), eight retained streams per connection, bounded per-direction queue96KiB/24 records, API DATA8KiB and one held receive event until outgoing accepted. QUIC transport credit already released when H3 read; application withholds subsequent receive until consumption, not exact transport-credit matching. Endpoint/connection/stream IDs checked; no hidden worker thread. H3 runtime idle5s, gateway 12s idle/120s total lifetime; no H3 graceful drain yet.
+
+Actual Linux x64 Kiri separate mature Rust peers, same stack (not independent interop): held/fast multiplex, exact256KiB both directions, both trailers, reset and subsequent stream, four origin paths. Three invalid policy calls 400 and actual UDP observer zero upstream datagrams. Four wrong CA/name/ALPN/missing ALPN upstreams fail before app. Keys generated inside isolated container, no key mounts. See `scripts/RunH3GatewayGate.sh` with exact compiler and Wang source; no public, pressure/performance or full protocol production claim.
+
+中文：独立可选 H3 双边固定回环网关，严格 TLS1.3/h3、CA/名称验证；下游仅 localhost:端口，重写指定上游，合法请求后才连接源站。3应用会话×8流，有界队列，256KiB 双向、慢流隔离、尾部/重置及非法请求零上游 UDP 实测。两侧同成熟协议库，独立实现互通、H3 优雅关闭、长期压测及公网生产尚未签核。
+
 ## Weighted fixed origins / 固定权重上游
 
 Plain event mode only; up to four fixed loopback IPv4 endpoints per route and 16 total origins across up to eight immutable routes. A normal single `--upstream 127.0.0.1:9000` remains weight1. To explicitly group same-service replicas:

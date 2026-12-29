@@ -1,0 +1,10 @@
+// Explicit fixed loopback HTTPS H3 gateway, no public or fallback route.
+import os;
+import "H3Gateway.wang" as h3;
+fn main(){
+    const args=os.args();
+    if(args.Len()!=6||!h3.ValidAddress(args.Get(0),true)||!h3.ValidAddress(args.Get(1),false)||!h3.ValidName(args.Get(5))){
+        Sys.OsStdioWrite("stderr","usage: proxysss-wang-h3 127.0.0.1:<listen> 127.0.0.1:<origin> cert.der key.der ca.der upstream-name\n");os.exit(2);
+    }
+    if(!h3.Run(args.Get(0),args.Get(1),Sys.FsReadByteBuf(args.Get(2)),Sys.FsReadByteBuf(args.Get(3)),Sys.FsReadByteBuf(args.Get(4)),args.Get(5))){os.exit(2);}
+}

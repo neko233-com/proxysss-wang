@@ -1,0 +1,150 @@
+// Fixed H3->H3 route; mature QUIC endpoints, Wang stream routing and policy.
+const Chunk:int32=8192;const QueueBytes:int32=98304;
+pub fn ValidAddress(address:string,listen:bool)->bool{
+    if(!address.StartsWith("127.0.0.1:")||address.Len()<11||address.Len()>15){return false;}const b=address.AsBytes();var port:int32=0;
+    for i in 10..b.Len(){if(b[i]<48||b[i]>57){return false;}port=port*10+b[i]-48;}return port<=65535&&(listen||port>0);
+}
+pub fn ValidName(name:string)->bool{
+    if(name.Len()<1||name.Len()>253){return false;}const b=name.AsBytes();for i in 0..b.Len(){const c=b[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46)){return false;}}return true;
+}
+fn U32(b:bytes,p:int32)->int32{return b[p]*16777216+b[p+1]*65536+b[p+2]*256+b[p+3];}
+fn I64(b:bytes,p:int32)->int64{var n:int64=0;for i in 0..8{n=n*256+b[p+i];}return n;}
+fn BadRequest(endpoint:int64,id:int64){
+    const h=Bytes.New(16);h[1]=1;h[3]=7;h[5]=3;const name=b":status";const v=b"400";for i in 0..7{h[6+i]=name[i];}for i in 0..3{h[13+i]=v[i];}
+    if(Net.H3Response(endpoint,id,h,0,h.Len(),true)!=1){Net.H3Cancel(endpoint,id);}
+}
+fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{
+    // H3 engine already validated HTTPS pseudo-fields and header bounds.
+    // Preserve ordinary raw values; rewrite only exact authority.
+    if(length<2){return Bytes.New(0);}const count=event[32]*256+event[33];var p:int32=34;var method="";var path="";var seen=false;const host=origin.AsBytes();var size=length;
+    for i in 0..count{
+        if(p+4>length+32){return Bytes.New(0);}const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;if(p+a+b>length+32){return Bytes.New(0);}
+        const key=event.Slice(p,p+a).AsString();const v=p+a;
+        if(key==":authority"){if(event.Slice(v,v+b).AsString()!=authority){return Bytes.New(0);}seen=true;size+=host.Len()-b;}
+        if(key==":path"){path=event.Slice(v,v+b).AsString();}
+        if(key==":method"){method=event.Slice(v,v+b).AsString();}
+        if(key=="host"||key=="forwarded"||key.StartsWith("x-forwarded-")||key=="proxy-authorization"){return Bytes.New(0);}p+=a+b;
+    }
+    if(p!=length+32||!seen||!path.StartsWith("/")||path.StartsWith("//")||path.Contains("\\")||path.Contains("#")||!(method=="GET"||method=="HEAD"||method=="POST")||size<2||size>16384){return Bytes.New(0);}
+    const out=Bytes.New(size);out[0]=event[32];out[1]=event[33];p=34;var q:int32=2;
+    for i in 0..count{
+        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;const key=event.Slice(p,p+a).AsString();var vlen=b;if(key==":authority"){vlen=host.Len();}
+        out[q]=a/256;out[q+1]=a%256;out[q+2]=vlen/256;out[q+3]=vlen%256;q+=4;
+        for j in 0..a{out[q+j]=event[p+j];}q+=a;p+=a;
+        if(key==":authority"){for j in 0..vlen{out[q+j]=host[j];}}else{for j in 0..b{out[q+j]=event[p+j];}}q+=vlen;p+=b;
+    }return out;
+}
+class Endpoint{
+    handle:int64;event:bytes;conn:int64;stream:int64;kind:int32;length:int32;failed:bool;
+    fn Drive()->bool{if(self.handle<=0){return false;}const status=Net.H3Drive(self.handle,1);if(status<0||status%8>=4){self.failed=true;return false;}return status%2==1;}
+    fn Next()->bool{
+        const n=Net.H3NextEvent(self.handle,self.event,0,16416);if(n==-1){return false;}
+        if(n<32){self.failed=true;return false;}self.kind=self.event[0];self.conn=I64(self.event,8);self.stream=I64(self.event,16);self.length=U32(self.event,24);
+        if(self.length<0||self.length>16384||n!=self.length+32){self.failed=true;return false;}return true;
+    }
+    fn Close(){if(self.handle>0){Net.H3Close(self.handle);self.handle=-1;}}
+}
+fn NewEndpoint(handle:int64)->Endpoint{return new Endpoint{handle:handle,event:Bytes.New(16416),conn:0,stream:0,kind:0,length:0,failed:handle<=0};}
+class Frame{kind:int32;data:bytes;}
+class Direction{
+    queue:List<Frame>;bytesQueued:int32;ended:bool;
+    fn Add(kind:int32,payload:bytes)->bool{
+        if(self.ended||self.queue.Len()>=24||self.bytesQueued+payload.Len()>QueueBytes){return false;}
+        if(kind==5||kind==6){self.ended=true;}
+        const owned=Bytes.New(payload.Len());for i in 0..payload.Len(){owned[i]=payload[i];}self.queue.Push(new Frame{kind:kind,data:owned});self.bytesQueued+=payload.Len();return true;
+    }
+    fn HeaderOnly()->bool{return self.ended&&self.queue.Len()==1&&self.queue.Get(0).kind==6;}
+    fn MarkHeaderOnly(){self.queue.Clear();self.bytesQueued=0;}
+    fn Flush(from:int64,to:int64,fromId:int64,toId:int64)->int32{
+        if(self.queue.Len()==0){return 0;}const f=self.queue.Get(0);var code:int32=-2;var alsoEnd=false;
+        if(f.kind==3){alsoEnd=self.queue.Len()==2&&self.queue.Get(1).kind==6;code=Net.H3Response(to,toId,f.data,0,f.data.Len(),alsoEnd);}
+        else if(f.kind==4){
+            code=Net.H3Data(to,toId,f.data,0,f.data.Len(),false);
+            if(code>0){if(code!=f.data.Len()||Net.H3Consume(from,fromId,code)!=1){return -2;}self.bytesQueued-=code;self.queue.RemoveAt(0);return 1;}
+        }else if(f.kind==5){code=Net.H3Trailers(to,toId,f.data,0,f.data.Len());}
+        else if(f.kind==6){code=Net.H3Data(to,toId,f.data,0,0,true);if(code==0){code=1;}}
+        if(code==-1){return 0;}if(code!=1){return -2;}self.bytesQueued-=f.data.Len();self.queue.RemoveAt(0);if(alsoEnd){self.queue.RemoveAt(0);}return 1;
+    }
+}
+fn NewDirection()->Direction{const q:List<Frame> =List.New();return new Direction{queue:q,bytesQueued:0,ended:false};}
+class Exchange{down:int64;up:int64;header:bytes;upward:Direction;downward:Direction;dead:bool;}
+class Session{
+    downConn:int64;upConn:int64;up:Endpoint;streams:List<Exchange>;dead:bool;deadline:int64;lifetime:int64;
+    fn Close(down:Endpoint){if(self.downConn>0){Net.H3CloseConnection(down.handle,self.downConn);self.downConn=-1;}self.up.Close();self.streams.Clear();self.dead=true;}
+    fn Find(down:bool,id:int64)->int32{for i in 0..self.streams.Len(){const s=self.streams.Get(i);if((down&&s.down==id)||(!down&&s.up==id)){return i;}}return -1;}
+    fn Reject(index:int32,down:Endpoint){const s=self.streams.Get(index);Net.H3Cancel(down.handle,s.down);if(s.up>0&&self.up.handle>0){Net.H3Cancel(self.up.handle,s.up);}s.dead=true;}
+    fn DownEvent(down:Endpoint,authority:string,originAuthority:string,origin:string,ca:bytes,name:string,now:int64){
+        self.deadline=now+12000;
+        if(down.kind==8){self.dead=true;return;}
+        if(down.kind==2){
+            if(self.streams.Len()>=8){Net.H3Cancel(down.handle,down.stream);return;}
+            const header=Metadata(down.event,down.length,authority,originAuthority);
+            if(header.Len()==0){BadRequest(down.handle,down.stream);return;}
+            if(self.up.handle<=0){self.up=NewEndpoint(Net.H3Connect(ca,name,origin));if(self.up.failed){self.dead=true;return;}}
+            self.streams.Push(new Exchange{down:down.stream,up:-1,header:header,upward:NewDirection(),downward:NewDirection(),dead:false});return;
+        }
+        const index=self.Find(true,down.stream);if(index<0){if(down.kind==4||down.kind==5){Net.H3Cancel(down.handle,down.stream);}return;}
+        const s=self.streams.Get(index);if(s.dead){return;}
+        if(down.kind==7){self.Reject(index,down);return;}
+        if(down.kind==6&&s.upward.ended){return;}
+        if(down.kind==4||down.kind==5||down.kind==6){if(!s.upward.Add(down.kind,down.event.Slice(32,32+down.length))){self.Reject(index,down);}}
+        else{self.Reject(index,down);}
+    }
+    fn UpEvents(down:Endpoint,now:int64)->bool{
+        if(self.up.handle<=0){return true;}self.up.Drive();
+        if(self.up.failed){return false;}
+        for i in 0..32{
+            if(!self.up.Next()){break;}self.deadline=now+12000;
+            if(self.up.kind==1){if(self.upConn>0){return false;}self.upConn=self.up.conn;continue;}
+            if(self.up.kind==8||self.up.kind==9){return false;}
+            const index=self.Find(false,self.up.stream);if(index<0){if(self.up.kind==4||self.up.kind==5){Net.H3Cancel(self.up.handle,self.up.stream);}continue;}
+            const s=self.streams.Get(index);if(s.dead){continue;}
+            if(self.up.kind==7){self.Reject(index,down);continue;}
+            if(self.up.kind==6&&s.downward.ended){continue;}
+            if(self.up.kind==3||self.up.kind==4||self.up.kind==5||self.up.kind==6){if(!s.downward.Add(self.up.kind,self.up.event.Slice(32,32+self.up.length))){self.Reject(index,down);}}
+            else{self.Reject(index,down);}
+        }return !self.up.failed;
+    }
+    fn Step(down:Endpoint,now:int64)->bool{
+        if(self.dead||now>=self.deadline||now>=self.lifetime||!self.UpEvents(down,now)){return false;}
+        for i in 0..self.streams.Len(){
+            const s=self.streams.Get(i);if(s.dead){continue;}
+            if(s.up<=0){
+                if(self.upConn<=0){continue;}
+                const end=s.upward.HeaderOnly();const id=Net.H3Request(self.up.handle,self.upConn,s.header,0,s.header.Len(),end);
+                if(id>0){s.up=id;if(end){s.upward.MarkHeaderOnly();}self.deadline=now+12000;}
+                else if(id!=-1){self.Reject(i,down);}continue;
+            }
+            const a=s.upward.Flush(down.handle,self.up.handle,s.down,s.up);const b=s.downward.Flush(self.up.handle,down.handle,s.up,s.down);
+            if(a<0||b<0){self.Reject(i,down);}else if(a>0||b>0){self.deadline=now+12000;}
+            if(s.upward.ended&&s.downward.ended&&s.upward.queue.Len()==0&&s.downward.queue.Len()==0){s.dead=true;}
+        }
+        var j:int32=self.streams.Len() as int32-1;while(j>=0){if(self.streams.Get(j).dead){self.streams.RemoveAt(j);}j-=1;}return true;
+    }
+}
+pub fn Run(bind:string,origin:string,cert:bytes,key:bytes,ca:bytes,name:string)->bool{
+    const down=NewEndpoint(Net.H3Listen(cert,key,bind));if(down.failed){Sys.OsStdioWrite("stderr","invalid H3 listener configuration\n");return false;}
+    const b=Bytes.New(64);const n=Net.H3LocalAddr(down.handle,b,0,64);if(n<=0){down.Close();return false;}
+    const address=b.Slice(0,n).AsString();if(address==origin){down.Close();Sys.OsStdioWrite("stderr","self origin rejected\n");return false;}
+    const authority="localhost:"+address.Substr(10,(address.Len()-10)as int32);
+    const originAuthority=name+":"+origin.Substr(10,(origin.Len()-10)as int32);
+    const sessions:List<Session> =List.New();Sys.OsStdioWrite("stdout","ready "+address+"\n");
+    while(true){
+        const now=Time.NowUs()/1000;down.Drive();if(down.failed){break;}
+        for z in 0..32{
+            if(!down.Next()){break;}
+            if(down.kind==1){
+                // Endpoint global cap4 includes this listener; at most
+                // three lazy fixed-origin endpoints. No fourth app session.
+                if(sessions.Len()>=3){Net.H3CloseConnection(down.handle,down.conn);continue;}
+                const streams:List<Exchange> = List.New();sessions.Push(new Session{downConn:down.conn,upConn:0,up:NewEndpoint(-1),streams:streams,dead:false,deadline:now+12000,lifetime:now+120000});continue;
+            }
+            var found:int32=-1;for i in 0..sessions.Len(){if(sessions.Get(i).downConn==down.conn){found=i;break;}}
+            if(found>=0){sessions.Get(found).DownEvent(down,authority,originAuthority,origin,ca,name,now);}
+            else if(down.kind==2||down.kind==4){Net.H3Cancel(down.handle,down.stream);}
+        }
+        if(down.failed){break;}
+        var j:int32=sessions.Len()as int32-1;while(j>=0){const s=sessions.Get(j);if(!s.Step(down,now)){s.Close(down);sessions.RemoveAt(j);}j-=1;}
+    }
+    for i in 0..sessions.Len(){sessions.Get(i).Close(down);}down.Close();return false;
+}

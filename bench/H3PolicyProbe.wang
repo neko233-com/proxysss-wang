@@ -1,0 +1,40 @@
+// Actual H3 gateway local policy and no upstream UDP observer.
+import os;
+fn Meta(method:string,authority:string,spoof:bool)->bytes{
+    const names:List<string> =List.New();const values:List<string> =List.New();
+    names.Push(":method");values.Push(method);names.Push(":scheme");values.Push("https");names.Push(":authority");values.Push(authority);names.Push(":path");values.Push("/bad");
+    if(spoof){names.Push("x-forwarded-host");values.Push("spoofed");}
+    var size:int32=2;for i in 0..names.Len(){size+=4+names.Get(i).Len()+values.Get(i).Len();}
+    const b=Bytes.New(size);b[1]=names.Len();var p:int32=2;
+    for i in 0..names.Len(){const n=names.Get(i).AsBytes();const v=values.Get(i).AsBytes();b[p]=n.Len()/256;b[p+1]=n.Len()%256;b[p+2]=v.Len()/256;b[p+3]=v.Len()%256;p+=4;for j in 0..n.Len(){b[p]=n[j];p+=1;}for j in 0..v.Len(){b[p]=v[j];p+=1;}}
+    return b;
+}
+fn I64(b:bytes,p:int32)->int64{var v:int64=0;for i in 0..8{v=v*256+b[p+i];}return v;}
+fn U32(b:bytes,p:int32)->int32{return b[p]*16777216+b[p+1]*65536+b[p+2]*256+b[p+3];}
+fn Status(b:bytes)->string{
+    const count=b[32]*256+b[33];var p:int32=34;
+    for i in 0..count{const n=b[p]*256+b[p+1];const v=b[p+2]*256+b[p+3];p+=4;const k=b.Slice(p,p+n).AsString();p+=n;if(k==":status"){return b.Slice(p,p+v).AsString();}p+=v;}return "";
+}
+fn Observe(){
+    const s=Net.UdpBind("127.0.0.1:0");Assert(s>0);Net.UdpSetNonblocking(s,true);Sys.OsStdioWrite("stdout","ready "+Net.LocalAddr(s)+"\n");
+    const window=Bytes.New(2048);const peer=Bytes.New(8);const until=Time.NowUs()/1000+3500;
+    while(Time.NowUs()/1000<until){const n=Net.TryUdpRecvFrom(s,window,0,window.Len() as int64,peer);AssertEq(n,-1);Time.SleepMs(2);}
+    Net.Close(s);Io.Println("H3 invalid policy zero upstream UDP datagrams PASS");
+}
+fn Client(address:string,ca:string){
+    const endpoint=Net.H3Connect(Sys.FsReadByteBuf(ca),"localhost",address);Assert(endpoint>0);
+    const events=Bytes.New(16416);const authority="localhost:"+address.Substr(10,(address.Len()-10)as int32);
+    var conn:int64=0;var id:int64=0;var phase:int32=0;var got=false;const deadline=Time.NowUs()/1000+6000;
+    while(Time.NowUs()/1000<deadline){
+        const state=Net.H3Drive(endpoint,1);Assert(state>=0&&state%8<4);
+        while(true){const n=Net.H3NextEvent(endpoint,events,0,events.Len() as int64);if(n==-1){break;}Assert(n>=32);
+            const kind=events[0];if(kind==1){conn=I64(events,8);}
+            else if(kind==3){AssertEq(I64(events,16),id);AssertEq(Status(events),"400");got=true;}
+            else if(kind==6){Assert(got&&I64(events,16)==id);phase+=1;id=0;got=false;}else{Assert(false);}
+        }
+        if(phase==3){AssertEq(Net.H3Close(endpoint),1);Io.Println("H3 local policy wrong authority/method/spoofed forwarded 400 PASS");return;}
+        if(conn>0&&id==0){var m=Meta("GET","wrong.invalid",false);if(phase==1){m=Meta("PUT",authority,false);}else if(phase==2){m=Meta("GET",authority,true);}
+            const r=Net.H3Request(endpoint,conn,m,0,m.Len()as int64,true);if(r>0){id=r;}else{AssertEq(r,-1);}}
+    }Net.H3Close(endpoint);Assert(false);
+}
+fn main(){const args=os.args();Assert(args.Len()>0);if(args.Get(0)=="observe"){Observe();}else{AssertEq(args.Len(),3);Client(args.Get(1),args.Get(2));}}

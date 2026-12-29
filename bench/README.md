@@ -637,3 +637,15 @@ SHA256:
 - clear archive `d9a2a3e9a8e3fe8d392370c5a27748c38bc99940cedb91de7e975269712562bd`; combined `97ab6995d623d961d49fe413bc311bafcd17dc52c605c487aa92078c1aed3d17`
 - clear ELF `d8252e0b2685987d9c66352ea3325ad0a377f8a99ad887b38bab3f759d5c8bb6`, secure ELF `96b0d78a0f1250eddb2d38eb846bb732b926726c709da30c9fdb4d813fc6b6f8`, header gate `2431ca5ed65117f77f81e88e38c7b58fecbb68b7e2680930911b1a6eee24e005`, pressure gate `6fb24682061d1b6fb1cfecbe476667f1f55426239be5c9313594bbb56d9c35d7`
 - Gateway `82765343b590338612bc9a6bb30eee59114c4e9ee8af5a97b1960ac2b9fd915b`, header source `136ae4f6926ffbe18d305a84bed25d6b8d8e57204bda59dfb94d7443bc293903`, pressure source `fd880e4f31f95a1402bc956ac5fe37ae03ca8083a90a031836a932beae5d27ae`.
+
+## Native fixed HTTPS H3 gateway / QUIC
+
+Wang native core `84c897ea90c602c40019a8618dd4dcd348b3f2c9` exact standalone H3 archive. Strict ownership and static Linux x64 builds, separate Rust mature H3 peers and applied Wang gateway in cached Kiri emulated x64 1CPU/256MiB/pids64 network none, 50s cap. Both legs actual TLS1.3 exact h3, verified CA/name, 256KiB duplex, held slow and independent fast, both trailers, reset/after, four accepted origin request paths same QUIC conn. Three invalid authority/method/spoofed-forwarded requests local400, separate Wang UDP observer received zero datagrams (lazy origin only after valid request). Four negative origins wrong CA/name/ALPN/missing ALPN zero app bidi streams and non-timeout rejection; no replay/fallback. Same mature QUIC/H3 implementation both sides, **not independent implementation interoperability**. Separate process proof and applied policy logic, no public, broad request policy, H3 graceful shutdown/capacity pressure or throughput claim.
+
+Keys generated inside isolated network-none container using cached dev-only rcgen; only executables and script mounts, no private key mounted/copied. Exact scoped process and scratch cleanup. Reproduce `WANG_BIN=... WANG_SOURCE=... bash scripts/RunH3GatewayGate.sh`, pinned Wang source checkout.
+
+SHA256:
+- compiler `0f590264dd981e5ed89134564013dd07202814c3530a22d99e8da4943820d84b` (disjoint typed collection working source in same build), isolated archive `2426e78c0358208472e6cc22c31a039f88c7669b9c32ac0280a2f6d8564c4ac8`
+- gateway static ELF `b5db62ff016f0bfd90974a7d44a1e98fe176309e71d6d547560af6014f2298f4`, policy probe ELF `39ba7731bc40235fcf872d6afd721b950699841e6841023357730b4773d5579b`
+- mature Rust peer `6f8d05a03a029b0a9a0fa78400339fd907f51cff34dd865e0bec1b9833fe9535`, ephemeral generator `a5a14f400d59bb3cc48b4fd4db93033b3373e805732de92ada2dd272b8852a91`
+- Wang gateway source `f456c4cb76b6b6072bc255f8f41043bcc30bafd6380d264ca433858801906bee`, Main `d67b69d9dfac84e1f9702e84c125b2cfba3dd079ea2c0ad6b57ee308462a56f8`, policy `b8fee140d70c723abd393f47bed3edf504c388407d35355c0ab32edeffc2978e`, shell gate `b7cadf030160f0c5e1799e966551f43fdac621a83bee99909809d81f1d990b03`.
