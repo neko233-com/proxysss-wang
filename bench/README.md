@@ -330,3 +330,13 @@ Same cached Kiri Ubuntu24 amd64, 2 CPU / 384 MiB / pid cap128 / network none, fo
 - No claims of public ingress, client-certificate authentication, multi-root trust, rotation, TLS pooling, physical Linux or sustained throughput. All test children stopped/reaped.
 
 中文：回环 TLS 入站与双向 TLS 均通过独立 Go 实际套接字验收；拒绝不可信标识、明文回退和危险启动配置；真握手过期，已验证完整响应 close_notify。本阶段仍不是公网、安全正式生产、并发吞吐或证书轮换验收。
+
+## Explicit graceful drain: plain and dual TLS
+
+Exact source `a591c733c49ef31bf837ac02f7c594a38e5291f0`. Dual static Linux x64 ELF SHA256 `d35cfee56b5ee33de381276e01d3280abfc1a53752154424d5cfcac71b06fc5e`, cloned Wang compiler SHA256 `6dcdad453475ddb970214418250bce266f06e0b82530bfff87d66254c6eead70` unchanged before/after, Rustls archive SHA256 `d9a4841d8ef75e07b3368eba7b807633062fc2f7db82dc6148249639a4379aba`. Same cached Kiri Ubuntu24 amd64, 2 CPU / 384 MiB / network none / pid cap128, four slots; run `scripts/RunTlsGate.sh --drain`.
+
+- Actual dual TLS: observed `draining` after operator marker, listener refused new sockets, authenticated idle peer and completed active HTTP peer received TLS close_notify, silent unestablished client handshake cancelled; active response 200/Connection close and no pipelined tail origin admission. Second process with 200 ms absolute grace cap forced one blocked origin exchange, no partial client response. Both exit 0 with expected forced=0/1; exactly two origin requests across two processes, marker content preserved. Owned transient fixture keys/processes/containers and 96 MiB archive target removed.
+- Actual macOS native `scripts/DrainSmoke.py` separately passed warmed idle pool close, partial/idle client cancellation, one completed active HTTP response with no queued next admission, 200 ms stuck origin cap, listener refusal, exact origin ledger and no retained origin connection, stale/unsafe/serial config rejection and retained marker.
+- No public network control endpoint, no signal-based trigger, no hot config reload. The explicit regular cwd marker is checked on 100 ms cadence only when configured; invalid/inaccessible marker triggers fail-closed drain.
+
+中文：真实双向 TLS + macOS 原生明文均验证有界停机；停止监听与新请求、活跃请求完成或强制取消、TLS 关闭通知（空闲/完整回复）及空闲池释放、退出码 0。不是 SIGTERM 或热重载验收。
