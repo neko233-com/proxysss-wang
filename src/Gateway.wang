@@ -120,6 +120,10 @@ class Gateway {
     policy:traffic.RoutePolicy;
     policyOn:bool;
     metricsMs:int64;
+    observe:bool;
+    nextLogId:int64;
+    readinessState:string;
+    readinessAt:int64;
     proto:bytes;
     bad:bytes;
     badHead:bytes;
@@ -162,6 +166,17 @@ class Gateway {
         var count:int32=0;
         for i in 0..self.routes.Len(){const route=self.routes.Get(i);var ready=false;for j in 0..route.origins.Len(){const origin=route.origins.Get(j);if(self.ActiveHealthy(origin)&&(!self.healthOn||!origin.health.Blocking())){ready=true;break;}}if(!ready){count+=1;}}
         return count;
+    }
+    fn OutcomeId()->int64{if(!self.observe||self.nextLogId==9223372036854775807){return 0;}self.nextLogId+=1;return self.nextLogId;}
+    fn EmitOutcome(id:int64,status:int32,reason:string,elapsed:int64,completed:bool){
+        if(!self.observe||id<=0){return;}
+        const row=Json.Object();Json.Set(row,"kind",Json.FromString("request_outcome"));Json.Set(row,"generation",Json.FromI64(self.version));Json.Set(row,"id",Json.FromI64(id));Json.Set(row,"status",Json.FromI64(status as int64));Json.Set(row,"reason",Json.FromString(reason));Json.Set(row,"elapsed_ms",Json.FromI64(Math.Imax(0,elapsed)));Json.Set(row,"completed",Json.FromBool(completed));Sys.OsStdioWrite("stderr",Json.Stringify(row)+"\n");
+    }
+    fn EmitReadiness(active:int32,capacity:int32,now:int64,stopped:bool){
+        if(!self.observe){return;}
+        var state="ready";const blocking=self.BlockingRoutes();if(stopped){state="stopped";}else if(self.draining){state="draining";}else if(blocking==self.routes.Len()){state="unavailable";}else if(active>=capacity){state="saturated";}else if(blocking>0){state="degraded";}
+        if(state==self.readinessState&&now<self.readinessAt+1000){return;}self.readinessState=state;self.readinessAt=now;
+        const row=Json.Object();Json.Set(row,"kind",Json.FromString("readiness"));Json.Set(row,"generation",Json.FromI64(self.version));Json.Set(row,"state",Json.FromString(state));Json.Set(row,"active",Json.FromI64(active as int64));Json.Set(row,"capacity",Json.FromI64(capacity as int64));Json.Set(row,"blocking_routes",Json.FromI64(blocking as int64));Sys.OsStdioWrite("stderr",Json.Stringify(row)+"\n");
     }
     fn EmitMetrics(active:int32,peak:int32,capacity:int32){
         const p=self.policy;var probesStarted:int64=0;var probesSucceeded:int64=0;var probesFailed:int64=0;
@@ -242,10 +257,19 @@ class Slot {
     exchangeDeadline:int64;
     pollHandle:int64;
     pollInterest:int32;
+    logId:int64;
+    logAt:int64;
+    logStatus:int32;
+    logReason:string;
     fn Begin(client:int64,now:int64,config:Gateway,provider:transport.Provider){
-        self.client=client;self.routeIndex=0;self.originIndex=0;self.origin=-1;self.originUses=0;self.originReusable=false;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;self.chunkCounted=0;self.healthToken=0;self.activeProbeEpoch=0;self.admitted=false;self.responseStatus=0;self.responseBytes=0;self.persistent=false;self.buffered=false;
+        self.client=client;self.routeIndex=0;self.originIndex=0;self.origin=-1;self.originUses=0;self.originReusable=false;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;self.chunkCounted=0;self.healthToken=0;self.activeProbeEpoch=0;self.admitted=false;self.responseStatus=0;self.responseBytes=0;self.persistent=false;self.buffered=false;self.logId=0;self.logAt=0;self.logStatus=0;self.logReason="";
         self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
         if(config.tlsDownOn){if(!provider.BeginServer(self.slotIndex+config.clientOffset,client)){self.Finish(config,provider);return;}self.phase=ClientHandshake;}
+    }
+    fn BeginLog(config:Gateway,now:int64){if(config.observe&&self.logId==0){self.logId=config.OutcomeId();self.logAt=now;self.logStatus=0;self.logReason="";}}
+    fn EndLog(config:Gateway,now:int64,completed:bool){
+        if(self.logId<=0){return;}var reason=self.logReason;if(reason==""){reason="aborted";if(completed){reason="completed";}}
+        config.EmitOutcome(self.logId,self.logStatus,reason,now-self.logAt,completed);self.logId=0;self.logStatus=0;self.logReason="";
     }
     fn CloseOrigin(config:Gateway,provider:transport.Provider,notify:bool){if(self.origin>0){if(config.tlsOn){provider.Drop(self.slotIndex,notify);}Net.Close(self.origin);self.origin=-1;}self.originReusable=false;}
     fn HealthSuccess(config:Gateway,now:int64){if(self.healthToken>0){config.routes.Get(self.routeIndex).origins.Get(self.originIndex).health.Success(self.healthToken,now);self.healthToken=0;}}
@@ -257,8 +281,11 @@ class Slot {
         if(!config.draining&&passiveCurrent&&config.ActiveHealthy(endpoint)&&self.activeProbeEpoch==config.ActiveEpoch(endpoint)&&self.originReusable&&endpoint.pool.Return(self.origin,self.originUses,now)){self.origin=-1;self.originReusable=false;}
         else{self.CloseOrigin(config,provider,true);}
     }
-    fn Finish(config:Gateway,provider:transport.Provider){self.HealthAbandon(config,Time.NowUs()/1000);if(self.admitted){config.policy.RecordFailure();self.admitted=false;}self.CloseOrigin(config,provider,false);if(self.client>0){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,false);}Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;}
+    fn Finish(config:Gateway,provider:transport.Provider){const now=Time.NowUs()/1000;if(config.observe){self.EndLog(config,now,false);}self.HealthAbandon(config,now);if(self.admitted){config.policy.RecordFailure();self.admitted=false;}self.CloseOrigin(config,provider,false);if(self.client>0){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,false);}Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;}
     fn Error(config:Gateway,provider:transport.Provider,status:int32,now:int64){
+        if(config.observe){self.BeginLog(config,now);self.logStatus=status;
+            if(self.logReason==""){if(status==400){self.logReason="bad_request";}else if(status==404){self.logReason="route_missing";}else if(status==429){self.logReason="rate_limited";}else if(status==503){self.logReason="unavailable";}else{self.logReason="upstream_failure";}}
+        }
         if(status==502){self.HealthFailure(config,now);}else{self.HealthAbandon(config,now);}
         if(self.admitted){config.policy.RecordFailure();self.admitted=false;}else if(config.policyOn&&(status==400||status==404)){config.policy.Reject();}
         self.CloseOrigin(config,provider,false);self.persistent=false;self.carryLength=0;self.buffered=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;var ok=false;
@@ -273,7 +300,7 @@ class Slot {
         // Idle/partial request or unestablished downstream TLS has not been
         // admitted. Do not start another exchange after a stop observation.
         if(self.phase==0){return;}
-        if(self.phase==1||self.phase==ClientHandshake){if(self.phase==1&&config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,true);}self.Finish(config,provider);return;}
+        if(self.phase==1||self.phase==ClientHandshake){if(config.observe&&self.phase==1&&self.frame.used>0){self.BeginLog(config,Time.NowUs()/1000);self.logReason="drain_cancel";}if(self.phase==1&&config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,true);}self.Finish(config,provider);return;}
         self.persistent=false;self.carryLength=0;self.buffered=false;self.originReusable=false;
     }
     fn TerminalReady(config:Gateway,provider:transport.Provider,now:int64){
@@ -282,7 +309,7 @@ class Slot {
         else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}
         else if(self.phase==3||self.phase==4||self.phase==6||self.phase==TlsHandshake||self.phase==WriteRequestChunk||self.phase==WriteChunkedRequest){self.Error(config,provider,502,now);}
         // After any response prefix may have been sent, never emit a second HTTP status.
-        else{if(self.phase==ReadResponseChunk||self.phase==ReadChunkedResponse){self.HealthFailure(config,now);}self.Finish(config,provider);}
+        else{if(self.phase==ReadResponseChunk||self.phase==ReadChunkedResponse){self.HealthFailure(config,now);if(config.observe){self.logReason="origin_truncated";}}else if(config.observe){self.logReason="client_write_error";}self.Finish(config,provider);}
     }
     fn OriginPhase()->bool{return self.phase==3||self.phase==4||self.phase==WriteRequestChunk||self.phase==ReadResponseChunk||self.phase==WriteChunkedRequest||self.phase==ReadChunkedResponse||self.phase==TlsHandshake;}
     fn ClientPhase()->bool{return self.phase==1||self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest||self.phase==5||self.phase==WriteResponseChunk||self.phase==WriteChunkedResponse||self.phase==ClientHandshake;}
@@ -323,6 +350,7 @@ class Slot {
         self.chunkRequest=false;self.frame.StartRead(false,self.head);self.phase=4;
     }
     fn CompleteResponse(config:Gateway,provider:transport.Provider,now:int64){
+        if(config.observe){self.EndLog(config,now,true);}
         self.ReleaseOrigin(config,provider,now);
         if(self.admitted){config.policy.Complete(self.responseStatus,self.responseBytes);config.policy.RecordCompletionLatency(now-self.admittedAt);self.admitted=false;}
         if(!self.persistent){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,true);}self.Finish(config,provider);return;}
@@ -331,14 +359,14 @@ class Slot {
     }
     fn AdvanceChunkResponse(config:Gateway,provider:transport.Provider,now:int64){
         const result=self.relay.Prepare();
-        if(result==-2){self.HealthFailure(config,now);self.Finish(config,provider);return;}
+        if(result==-2){self.HealthFailure(config,now);if(config.observe){self.logReason="origin_truncated";}self.Finish(config,provider);return;}
         if(result==1){self.phase=WriteChunkedResponse;return;}
         if(result==0){self.phase=ReadChunkedResponse;return;}
         self.responseBytes=self.relay.decodedTotal;self.chunkResponse=false;self.CompleteResponse(config,provider,now);
     }
     fn Step(config:Gateway,provider:transport.Provider,now:int64)->bool{
         if(self.phase==0){return false;}
-        if(now>=self.deadline){if(self.phase==ReadResponseChunk||self.phase==ReadChunkedResponse){self.HealthFailure(config,now);}if(self.admitted){config.policy.RecordAdmittedTimeout();}if(self.phase==ClientHandshake){self.Finish(config,provider);}else if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config,provider);}else{self.Error(config,provider,502,now);}return true;}
+        if(now>=self.deadline){if(config.observe&&(self.logId>0||(self.phase==1&&self.frame.used>0))){self.BeginLog(config,now);self.logReason="timeout";}if(self.phase==ReadResponseChunk||self.phase==ReadChunkedResponse){self.HealthFailure(config,now);}if(self.admitted){config.policy.RecordAdmittedTimeout();}if(self.phase==ClientHandshake){self.Finish(config,provider);}else if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config,provider);}else{self.Error(config,provider,502,now);}return true;}
         if(self.phase==ClientHandshake){
             const result=provider.Handshake(self.slotIndex+config.clientOffset);if(result==-1){return false;}
             if(result!=1){self.Finish(config,provider);return true;}
@@ -346,7 +374,7 @@ class Slot {
         }
         if(self.phase==1){
             self.buffered=false;
-            var result:int32=0;if(config.tlsDownOn){result=provider.ReadFrame(self.slotIndex+config.clientOffset,self.frame);}else{result=self.frame.ReadStep(self.client);}if(result==-1){return false;}
+            var result:int32=0;if(config.tlsDownOn){result=provider.ReadFrame(self.slotIndex+config.clientOffset,self.frame);}else{result=self.frame.ReadStep(self.client);}if(config.observe&&self.frame.used>0){self.BeginLog(config,now);}if(result==-1){return false;}
             if(result==-2){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}return true;}
             if(result==0){return true;}
             self.head=self.frame.head;
@@ -363,7 +391,7 @@ class Slot {
             }
             const route=config.routes.Get(self.routeIndex);const mask=config.Eligible(route,now);
             if(route.origins.Len()>1){route.selection.Observe(mask);}
-            if(mask==0){config.HealthReject();self.Error(config,provider,503,now);return true;}
+            if(mask==0){config.HealthReject();if(config.observe){self.logReason="health_unavailable";}self.Error(config,provider,503,now);return true;}
             if(config.policyOn){
                 const policy=config.routes.Get(self.routeIndex).policy;
                 const allowed=policy.Admit(now);const decision=policy.LastDecision();
@@ -374,7 +402,7 @@ class Slot {
             var chosen:int32=0;if(route.origins.Len()>1){chosen=route.selection.Choose(mask);}
             if(chosen<0){self.Error(config,provider,503,now);return true;}self.originIndex=chosen;
             const endpoint=config.routes.Get(self.routeIndex).origins.Get(self.originIndex);self.activeProbeEpoch=config.ActiveEpoch(endpoint);
-            if(config.healthOn){const token=endpoint.health.Allow(now);if(token<=0){self.Error(config,provider,503,now);return true;}self.healthToken=token;}
+            if(config.healthOn){const token=endpoint.health.Allow(now);if(token<=0){if(config.observe){self.logReason="health_unavailable";}self.Error(config,provider,503,now);return true;}self.healthToken=token;}
             if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[self.frame.bodyOffset+prefix+i];}}else{self.carryLength=0;}
             self.frame.bodyLength=prefix;
             self.phase=2;self.deadline=now+frames.Timeout;self.exchangeDeadline=self.deadline;return true;
@@ -409,7 +437,7 @@ class Slot {
         }
         if(self.phase==ReadRequestChunk){
             var count:int32=0;if(config.tlsDownOn){count=provider.ReadChunk(self.slotIndex+config.clientOffset,self.frame,self.requestRemaining);}else{count=self.frame.ReadChunk(self.client,self.requestRemaining);}if(count==-1){return false;}
-            if(count<=0){self.Error(config,provider,400,now);return true;}
+            if(count<=0){if(config.observe){self.logReason="request_truncated";}self.Error(config,provider,400,now);return true;}
             self.requestRemaining-=count;if(self.admitted){config.policy.RecordRequestBytes(count as int64);}self.frame.StartChunk(count);self.phase=WriteRequestChunk;return true;
         }
         if(self.phase==WriteRequestChunk){
@@ -427,7 +455,7 @@ class Slot {
         if(self.phase==4){
             var result:int32=0;if(config.tlsOn){result=provider.ReadFrame(self.slotIndex,self.frame);}else{result=self.frame.ReadStep(self.origin);}if(result==-1){return false;}if(result==-2){self.Error(config,provider,502,now);return true;}
             if(result==1){
-                self.chunkResponse=self.frame.chunked;self.responseRemaining=0;
+                self.chunkResponse=self.frame.chunked;self.responseRemaining=0;if(config.observe){self.logStatus=self.frame.status;}
                 if(self.chunkResponse){
                     if(!self.relay.BeginWithTrailers(self.frame.data,self.frame.bodyOffset,self.frame.used-self.frame.bodyOffset,false,self.frame.trailerMask)||self.relay.Prepare()==-2){self.Error(config,provider,502,now);return true;}
                     self.frame.bodyLength=0;if(self.admitted){self.responseStatus=self.frame.status;self.responseBytes=0;}
@@ -446,19 +474,19 @@ class Slot {
         }
         if(self.phase==ReadResponseChunk){
             var count:int32=0;if(config.tlsOn){count=provider.ReadChunk(self.slotIndex,self.frame,self.responseRemaining);}else{count=self.frame.ReadChunk(self.origin,self.responseRemaining);}if(count==-1){return false;}
-            if(count<=0){self.HealthFailure(config,now);self.Finish(config,provider);return true;}
+            if(count<=0){self.HealthFailure(config,now);if(config.observe){self.logReason="origin_truncated";}self.Finish(config,provider);return true;}
             self.responseRemaining-=count;self.frame.StartChunk(count);self.phase=WriteResponseChunk;return true;
         }
         if(self.phase==ReadChunkedResponse){
-            var result:int32=0;if(config.tlsOn){result=provider.ReadRelay(self.slotIndex,self.relay);}else{result=self.relay.ReadStep(self.origin);}if(result==-1){return false;}if(result==-2){self.HealthFailure(config,now);self.Finish(config,provider);return true;}
+            var result:int32=0;if(config.tlsOn){result=provider.ReadRelay(self.slotIndex,self.relay);}else{result=self.relay.ReadStep(self.origin);}if(result==-1){return false;}if(result==-2){self.HealthFailure(config,now);if(config.observe){self.logReason="origin_truncated";}self.Finish(config,provider);return true;}
             if(result==1){self.phase=WriteChunkedResponse;}else if(result==2){self.AdvanceChunkResponse(config,provider,now);}return true;
         }
         if(self.phase==WriteChunkedResponse){
-            var result:int32=0;if(config.tlsDownOn){result=provider.WriteRelay(self.slotIndex+config.clientOffset,self.relay);}else{result=self.relay.WriteStep(self.client);}if(result==-1){return false;}if(result==-2){self.Finish(config,provider);return true;}
+            var result:int32=0;if(config.tlsDownOn){result=provider.WriteRelay(self.slotIndex+config.clientOffset,self.relay);}else{result=self.relay.WriteStep(self.client);}if(result==-1){return false;}if(result==-2){if(config.observe){self.logReason="client_write_error";}self.Finish(config,provider);return true;}
             if(result>0){self.AdvanceChunkResponse(config,provider,now);}return true;
         }
         var result:int32=0;if(config.tlsDownOn){result=provider.WriteFrame(self.slotIndex+config.clientOffset,self.frame);}else{result=self.frame.WriteStep(self.client);}if(result==-1){return false;}
-        if(result==-2){self.Finish(config,provider);return true;}
+        if(result==-2){if(config.observe){self.logReason="client_write_error";}self.Finish(config,provider);return true;}
         if(result==1){
             if(self.chunkResponse){self.AdvanceChunkResponse(config,provider,now);return true;}
             if(self.responseRemaining>0){self.phase=ReadResponseChunk;return true;}
@@ -472,7 +500,7 @@ fn DrainNameValid(name:string)->bool{
     const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
     return true;
 }
-fn NewSlots(capacity:int32)->List<Slot>{const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{generation:0,frame:frames.New(),routeIndex:0,originIndex:0,slotIndex:i,relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,healthToken:0,activeProbeEpoch:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}return slots;}
+fn NewSlots(capacity:int32)->List<Slot>{const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{generation:0,frame:frames.New(),routeIndex:0,originIndex:0,slotIndex:i,relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,healthToken:0,activeProbeEpoch:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0,logId:0,logAt:0,logStatus:0,logReason:""});}return slots;}
 fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,bound:string){
     const slots:List<Slot> = NewSlots(capacity);
     const pollCount=capacity+1+config.probes.Len() as int32;const table=new Readiness{data:Bytes.New(pollCount*16)};
@@ -494,9 +522,9 @@ fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,
             }else{nextDrainCheck=tick+100;}
         }
         if(config.draining&&tick>=drainDeadline){
-            var forced:int32=0;for j in 0..capacity{const slot=slots.Get(j);if(slot.phase!=0){forced+=1;slot.Finish(config,provider);}}
+            var forced:int32=0;for j in 0..capacity{const slot=slots.Get(j);if(slot.phase!=0){forced+=1;if(config.observe){slot.logReason="forced_drain";}slot.Finish(config,provider);}}
             config.ClosePools();if(secure){provider.Shutdown();}
-            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);}
+            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);}if(config.observe){config.EmitReadiness(0,capacity,tick,true);}
             Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
         }
         var free=false;var active:int32=0;var nearest=config.Sweep(tick);
@@ -514,9 +542,10 @@ fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,
             if(!config.draining){const before=probe.Epoch();probe.Tick(tick);config.ProbeTransition(i,before);nearest=Math.Imin(nearest,probe.Next());}
             var handle:int64=0;const interest=probe.Interest();if(interest>0){handle=probe.socket;}table.Set(capacity+1+i,handle,interest);
         }
+        if(config.observe){config.EmitReadiness(active,capacity,tick,false);}
         if(config.draining&&active==0){
             config.ClosePools();if(secure){provider.Shutdown();}
-            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);}
+            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);}if(config.observe){config.EmitReadiness(0,capacity,tick,true);}
             Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;
         }
         if(config.draining){nearest=Math.Imin(nearest,drainDeadline);}
@@ -556,7 +585,7 @@ class GatewayReloadState{
     lastDigest:string;fault:string;
     fn Reject(reason:string){if(reason!=self.fault){self.fault=reason;Sys.OsStdioWrite("stderr","reload rejected reason="+reason+"\n");}}
     fn Regular(meta:json)->bool{return Json.AsBool(Json.Get(meta,"ok"))&&Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_file"))&&!Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_symlink"));}
-    fn Poll(path:string,currentVersion:int64,bound:string,poolCapacity:int32,metricsMs:int64,drainFile:string,drainMs:int64,threshold:int32,cooldown:int64,probePath:string,probeMs:int64,now:int64)->List<Gateway>{
+    fn Poll(path:string,currentVersion:int64,bound:string,poolCapacity:int32,metricsMs:int64,observe:bool,drainFile:string,drainMs:int64,threshold:int32,cooldown:int64,probePath:string,probeMs:int64,now:int64)->List<Gateway>{
         const before=Sys.FsStat(path,false);if(!Json.AsBool(Json.Get(before,"ok"))&&Json.AsString(Json.Get(before,"kind"))=="NotFound"){self.fault="";return NoRouteCandidate();}
         if(!self.Regular(before)){self.Reject("descriptor_invalid");return NoRouteCandidate();}
         const meta=Json.Get(before,"value");const size=Json.AsI64(Json.Get(meta,"size"));const modified=Json.AsI64(Json.Get(meta,"modified"));if(size<1||size>8192){self.Reject("descriptor_size");return NoRouteCandidate();}
@@ -579,7 +608,7 @@ class GatewayReloadState{
         const finalBytes=Result.UnwrapOr(finalRead,b"");if(finalBytes.Len()!=size||Crypto.Sha256Hex(Crypto.HexEncode(finalBytes))!=digest){self.Reject("descriptor_superseded");return NoRouteCandidate();}
         const probes:List<activeHealth.Probe> =List.New();
         if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len()as int32;probes.Push(activeHealth.New(origin.upstream,route.hostName,probePath,probeMs,now));}}}
-        const config=new Gateway{version:d.version,routes:routes,origins:origins,probes:probes,tlsOn:false,tlsDownOn:false,clientOffset:0,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:traffic.NewRoutePolicy(0,0,now),policyOn:policyOn,metricsMs:metricsMs,proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
+        const config=new Gateway{version:d.version,routes:routes,origins:origins,probes:probes,tlsOn:false,tlsDownOn:false,clientOffset:0,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:traffic.NewRoutePolicy(0,0,now),policyOn:policyOn,metricsMs:metricsMs,observe:observe,nextLogId:0,readinessState:"",readinessAt:0,proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
         const out:List<Gateway> =List.New();out.Push(config);return out;
     }
 }
@@ -610,11 +639,11 @@ class ReloadRunner{
             }else{nextDrain=tick+100;}
         }
         if(current.draining&&tick>=drainDeadline){
-            var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.phase!=0){forced+=1;const pinned=self.generations.Get(ConfigIndex(slot.generation,current.version,self.generations.Len()as int32));slot.Finish(pinned,provider);}}
-            for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
+            var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.phase!=0){forced+=1;const pinned=self.generations.Get(ConfigIndex(slot.generation,current.version,self.generations.Len()as int32));if(pinned.observe){slot.logReason="forced_drain";}slot.Finish(pinned,provider);}}
+            for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}if(current.observe){current.EmitReadiness(0,capacity,tick,true);}Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
         }
         if(!current.draining&&self.generations.Len()==1&&tick>=nextReload){
-            const candidate=state.Poll(path,current.version,bound,poolCapacity,current.metricsMs,current.drainFile,current.drainMs,threshold,cooldown,probePath,probeMs,tick);nextReload=tick+500;
+            const candidate=state.Poll(path,current.version,bound,poolCapacity,current.metricsMs,current.observe,current.drainFile,current.drainMs,threshold,cooldown,probePath,probeMs,tick);nextReload=tick+500;
             if(candidate.Len()==1){
                 current.StartDrain();current.ClosePools();
                 for i in 0..capacity{slots.Get(i).BeginDrain(current,provider);}
@@ -636,7 +665,8 @@ class ReloadRunner{
             if(i<live.probes.Len()&&!live.draining){const probe=live.probes.Get(i);const before=probe.Epoch();probe.Tick(tick);live.ProbeTransition(i,before);nearest=Math.Imin(nearest,probe.Next());interest=probe.Interest();if(interest>0){handle=probe.socket;}}
             table.Set(capacity+1+i,handle,interest);
         }}
-        if(live.draining&&active==0){for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
+        if(live.observe){live.EmitReadiness(active,capacity,tick,false);}
+        if(live.draining&&active==0){for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}if(live.observe){live.EmitReadiness(0,capacity,tick,true);}Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
         if(live.draining){nearest=Math.Imin(nearest,drainDeadline);}else{if(live.drainFile!=""){nearest=Math.Imin(nearest,nextDrain);}if(self.generations.Len()==1){nearest=Math.Imin(nearest,nextReload);}}
         if(live.metricsMs>0){if(tick>=nextMetrics){Sys.OsStdioWrite("stderr","reload metrics version="+ToString(live.version)+"\n");live.EmitMetrics(liveActive,peak,capacity);nextMetrics=tick+live.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         if(!live.draining&&free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
@@ -665,12 +695,12 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
 }
 
 pub fn Main(provider:transport.Provider,requireTls:bool){
-    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var reloadFile="";var threshold:int32=0;var cooldown:int64=2000;var cooldownExplicit=false;var probePath="";var probeMs:int64=1000;var probeExplicit=false;var i:int32=0;const routeSpecs:List<string> = List.New();
+    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var observe=false;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var reloadFile="";var threshold:int32=0;var cooldown:int64=2000;var cooldownExplicit=false;var probePath="";var probeMs:int64=1000;var probeExplicit=false;var i:int32=0;const routeSpecs:List<string> = List.New();
     while(i<args.Len()){
         const key=args.Get(i);if(key=="--version"){Io.Println("proxysss-wang 0.1.0");return;}
         if(i+1>=args.Len()){Fail("missing flag value");return;}
         i+=1;const value=args.Get(i);
-        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--tls-name"){tlsName=value;}else if(key=="--tls-ca"){tlsCa=value;}else if(key=="--tls-cert"){tlsCert=value;}else if(key=="--tls-key"){tlsKey=value;}else if(key=="--drain-file"){drainFile=value;}else if(key=="--reload-file"){if(reloadFile!=""||!DrainNameValid(value)){Fail("reload file must be simple cwd filename");return;}reloadFile=value;}else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){Fail("drain deadline must be 100..30000 ms");return;}}else if(key=="--failure-threshold"){const n=Decimal(value,100);if(n<0){Fail("failure threshold 0..100");return;}threshold=n as int32;}else if(key=="--failure-cooldown-ms"){cooldown=Decimal(value,60000);cooldownExplicit=true;if(cooldown<100){Fail("failure cooldown 100..60000 ms");return;}}else if(key=="--health-probe-path"){probePath=value;}else if(key=="--health-probe-ms"){probeExplicit=true;probeMs=Decimal(value,60000);if(probeMs<1000){Fail("health probe interval 1000..60000 ms");return;}}else if(key=="--route"){if(routeSpecs.Len()>=7||value.Len()>4500){Fail("at most 8 configured routes");return;}routeSpecs.Push(value);}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{Fail("mode must be event or serial");return;}}else if(key=="--rate"){rate=Decimal(value,1000000);if(rate<0){Fail("rate must be 0..1000000 requests/s");return;}}else if(key=="--burst"){burst=Decimal(value,1000000);if(burst<0){Fail("burst must be 0..1000000 requests");return;}}else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){Fail("metrics interval must be 0 or 1000..60000 ms");return;}}else if(key=="--origin-pool"){const parsed=Decimal(value,32);if(parsed<0){Fail("origin pool must be 0..32");return;}originPool=parsed as int32;}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--tls-name"){tlsName=value;}else if(key=="--tls-ca"){tlsCa=value;}else if(key=="--tls-cert"){tlsCert=value;}else if(key=="--tls-key"){tlsKey=value;}else if(key=="--drain-file"){drainFile=value;}else if(key=="--reload-file"){if(reloadFile!=""||!DrainNameValid(value)){Fail("reload file must be simple cwd filename");return;}reloadFile=value;}else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){Fail("drain deadline must be 100..30000 ms");return;}}else if(key=="--failure-threshold"){const n=Decimal(value,100);if(n<0){Fail("failure threshold 0..100");return;}threshold=n as int32;}else if(key=="--failure-cooldown-ms"){cooldown=Decimal(value,60000);cooldownExplicit=true;if(cooldown<100){Fail("failure cooldown 100..60000 ms");return;}}else if(key=="--health-probe-path"){probePath=value;}else if(key=="--health-probe-ms"){probeExplicit=true;probeMs=Decimal(value,60000);if(probeMs<1000){Fail("health probe interval 1000..60000 ms");return;}}else if(key=="--route"){if(routeSpecs.Len()>=7||value.Len()>4500){Fail("at most 8 configured routes");return;}routeSpecs.Push(value);}else if(key=="--observe"){if(value=="1"){observe=true;}else if(value=="0"){observe=false;}else{Fail("observe must be 0 or 1");return;}}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{Fail("mode must be event or serial");return;}}else if(key=="--rate"){rate=Decimal(value,1000000);if(rate<0){Fail("rate must be 0..1000000 requests/s");return;}}else if(key=="--burst"){burst=Decimal(value,1000000);if(burst<0){Fail("burst must be 0..1000000 requests");return;}}else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){Fail("metrics interval must be 0 or 1000..60000 ms");return;}}else if(key=="--origin-pool"){const parsed=Decimal(value,32);if(parsed<0){Fail("origin pool must be 0..32");return;}originPool=parsed as int32;}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
         i+=1;
     }
     if(!Loopback(listen,true)||!RouteValid(host,prefix,upstream)){Fail("require explicit loopback upstream, valid host and path");return;}
@@ -692,7 +722,7 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     }
     var clientOffset:int32=0;if(tlsOn&&tlsDownOn){clientOffset=capacity;}
     var policyOn=rate>0||metricsMs>0;
-    if(serial&&(originPool>0||policyOn)){Fail("origin pool and traffic policy require event mode");return;}
+    if(serial&&(originPool>0||policyOn||observe)){Fail("origin pool and traffic policy require event mode");return;}
     const policy=traffic.NewRoutePolicy(0,0,Time.NowUs()/1000);if(!policy.Valid()){Fail("invalid traffic policy");return;}
 
     listen=CanonicalEndpoint(listen);
@@ -722,7 +752,7 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     var proto=b"\r\nX-Forwarded-Proto: http\r\n";if(tlsDownOn){proto=b"\r\nX-Forwarded-Proto: https\r\n";}
     const probes:List<activeHealth.Probe> = List.New();
     if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len() as int32;probes.Push(activeHealth.New(origin.upstream,route.hostName,probePath,probeMs,Time.NowUs()/1000));}}}
-    const gateway=new Gateway{version:0,routes:routes,origins:origins,probes:probes,tlsOn:tlsOn,tlsDownOn:tlsDownOn,clientOffset:clientOffset,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:policy,policyOn:policyOn,metricsMs:metricsMs,proto:proto,bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
+    const gateway=new Gateway{version:0,routes:routes,origins:origins,probes:probes,tlsOn:tlsOn,tlsDownOn:tlsDownOn,clientOffset:clientOffset,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:policy,policyOn:policyOn,metricsMs:metricsMs,observe:observe,nextLogId:0,readinessState:"",readinessAt:0,proto:proto,bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
     if(serial){const server=new Serial{frame:frames.New()};Sys.OsStdioWrite("stdout","ready "+bound+"\n");while(true){const conn=Net.TcpAccept(listener);if(conn>0){server.Serve(conn,gateway);Net.Close(conn);}}}
     else if(reloadFile!=""){const generations:List<Gateway> =List.New();generations.Push(gateway);const runner=new ReloadRunner{generations:generations};runner.Run(listener,provider,capacity,bound,reloadFile,originPool,threshold,cooldown,probePath,probeMs);}
     else{Run(listener,gateway,provider,capacity,bound);}
