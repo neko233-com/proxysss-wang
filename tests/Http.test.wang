@@ -21,7 +21,7 @@ fn RequestFraming(){
 }
 @Test
 fn StripHeadersPreserveRepeatedEndToEnd(){
-    const frame=frames.New();Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: LOCALHOST\r\nConnection: foo, close\r\nFoo: secret\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\nX-Original-URL: /hidden\r\nCookie: x\r\nCookie: y",true,false));
+    const frame=frames.New();Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: LOCALHOST\r\nConnection: TE, close, absent\r\nTE: secret\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\nX-Original-URL: /hidden\r\nCookie: x\r\nCookie: y",true,false));
     Assert(frame.Matches(b"localhost",b"/"));Assert(frame.Encode(true,b"127.0.0.1:80",b"\r\nX-Forwarded-Proto: http\r\n"));
     const encoded=frame.output.Slice(0,frame.outLength).AsString();
     Assert(!encoded.Contains("secret"));Assert(!encoded.Contains("spoof"));Assert(!encoded.Contains("/hidden"));Assert(encoded.Contains("Host: 127.0.0.1:80\r\n"));Assert(encoded.Contains("Cookie: x\r\nCookie: y\r\n"));
@@ -102,4 +102,20 @@ fn DeclaredTrailerAllowlist(){
     Assert(!Parse(f,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Authorization",false,false));
     Assert(!Parse(f,"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Digest",false,false));
     Assert(Parse(f,"GET / HTTP/1.1\r\nHost: localhost",true,false));AssertEq(f.trailerMask,0);
+}
+
+@Test
+fn ConnectionNominationNeverErasesEndToEndPolicy(){
+    const frame=frames.New();const names:List<string> = List.New();
+    names.Push("Authorization");names.Push("Cookie");names.Push("Origin");names.Push("Content-Type");names.Push("Content-Encoding");names.Push("Cache-Control");names.Push("Content-Security-Policy");names.Push("Set-Cookie");names.Push("X-Game-Session");names.Push("Foo");
+    for i in 0..names.Len(){const name=names.Get(i);const raw="Connection: close, "+name.ToLower()+", "+name.ToUpper()+"\r\n"+name+": fixture";
+        Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\n"+raw,true,false));
+        Assert(!Parse(frame,"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n"+raw,false,false));
+    }
+    Assert(!Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Connection",true,false));
+    Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close, close, absent, TE, X-Forwarded-For\r\nTE: trailers\r\nX-Forwarded-For: spoof\r\nAuthorization: fixture\r\nCookie: session=fixture",true,false));
+    Assert(frame.Encode(true,b"127.0.0.1:80",b"\r\nX-Forwarded-Proto: http\r\n"));
+    const request=frame.output.Slice(0,frame.outLength).AsString();Assert(request.Contains("Authorization: fixture\r\n"));Assert(request.Contains("Cookie: session=fixture\r\n"));Assert(!request.Contains("TE: trailers"));Assert(!request.Contains("spoof"));
+    Assert(Parse(frame,"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: KEEP-ALIVE, keep-alive, Proxy-Authenticate, absent\r\nProxy-Authenticate: ignored\r\nContent-Security-Policy: default-src 'none'\r\nSet-Cookie: x=1\r\nSet-Cookie: y=2",false,false));
+    Assert(frame.Encode(false,b"",b""));const response=frame.output.Slice(0,frame.outLength).AsString();Assert(response.Contains("Content-Security-Policy: default-src 'none'\r\n"));Assert(response.Contains("Set-Cookie: x=1\r\nSet-Cookie: y=2\r\n"));Assert(!response.Contains("Proxy-Authenticate:"));
 }

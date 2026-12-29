@@ -56,8 +56,14 @@ pub class Frame {
             var a=start;var b=stop;while(a<b&&(data[a]==32||data[a]==9)){a+=1;}while(b>a&&(data[b-1]==32||data[b-1]==9)){b-=1;}
             if(b<=a||b-a>128){return false;}for j in a..b{if(!Token(data[j])){return false;}}
             if(Equal(data,a,b,self.closeToken,true)){self.connectionClose=true;}
-            const kind=FindKind(self,a,b);if(kind==1||kind==2||kind==3||kind==8||kind==9||(self.trailerMask>0&&trailers.Has(self.trailerMask,trailers.Kind(data,a,b)))){return false;}
-            for j in 0..self.count{const h=self.headers.Get(j);if(SameSpan(data,a,b,h.start,h.colon)){h.skip=true;}}
+            const kind=FindKind(self,a,b);if(kind==1||kind==2||kind==3||kind==4||kind==8||kind==9||(self.trailerMask>0&&trailers.Has(self.trailerMask,trailers.Kind(data,a,b)))){return false;}
+            // This fixed security gateway intentionally does not honor arbitrary
+            // nominated end-to-end fields. Otherwise either peer can silently
+            // remove auth, cache or representation policy (including custom
+            // application fields). Only headers already independently marked
+            // hop-only or intentionally spoof-filtered in this direction may
+            // be nominated. Absent unknown tokens have no field to remove.
+            for j in 0..self.count{const h=self.headers.Get(j);if(SameSpan(data,a,b,h.start,h.colon)&&!h.skip){return false;}}
             if(stop==span.valueEnd){return true;}start=stop+1;
         }
         return false;

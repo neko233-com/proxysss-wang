@@ -65,8 +65,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/octet-stream')
         self.send_header('Set-Cookie', 'a=1')
         self.send_header('Set-Cookie', 'b=2')
-        self.send_header('Connection', 'close, internal')
-        self.send_header('Internal', 'do-not-forward')
+        self.send_header('Connection', 'close, Proxy-Authenticate')
+        self.send_header('Proxy-Authenticate', 'do-not-forward')
         self.end_headers()
         if self.command != 'HEAD': self.wfile.write(payload[:2]); self.wfile.flush(); self.wfile.write(payload[2:])
         self.close_connection = True
@@ -203,14 +203,14 @@ def main():
         ready = child.stdout.readline().strip()
         assert ready.startswith('ready 127.0.0.1:'), ready
         port = int(ready.rsplit(':', 1)[1])
-        status, headers, body = call(port, b'POST /api?x=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\nConnection: close, ghost\r\nGhost: spoof\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\n\r\n', payload)
+        status, headers, body = call(port, b'POST /api?x=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\nConnection: close, TE\r\nTE: spoof\r\nX-Forwarded-For: spoof\r\nForwarded: spoof\r\n\r\n', payload)
         assert status == 201 and body == payload, (status, body)
-        assert headers.count(b'set-cookie:') == 2 and b'internal:' not in headers
+        assert headers.count(b'set-cookie:') == 2 and b'proxy-authenticate:' not in headers
         method, path, upstream, uploaded = received[-1]
         upstream = {key.lower(): value for key, value in upstream.items()}
         assert method == 'POST' and path == '/api?x=1' and uploaded == payload
         assert upstream['host'] == f'127.0.0.1:{origin.server_port}' and upstream['x-forwarded-host'] == 'localhost'
-        assert 'ghost' not in upstream and 'x-forwarded-for' not in upstream and 'forwarded' not in upstream
+        assert 'te' not in upstream and 'x-forwarded-for' not in upstream and 'forwarded' not in upstream
         status, header, body = call(port, b'HEAD /api HTTP/1.1\r\nHost: localhost\r\n\r\n')
         assert status == 200 and b'content-length: 6' in header and body == b''
         assert call(port, b'GET /api/empty HTTP/1.1\r\nHost: localhost\r\n\r\n')[0:1] == (204,)
