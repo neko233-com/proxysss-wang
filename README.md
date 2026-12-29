@@ -106,9 +106,19 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 
 **Persistent game transport performance caveat:** real static Linux x64 half-close and WS functional gates passed. The matched 32 persistent-connection raw TCP test (25 idle, 4 fixed low-rate, 2 stalled, 1 active 64-byte roundtrip) had zero errors but mean active throughput Wang 6,041 vs minimal Go 37,849 messages/s (-84%), Wang ~96–98% one-core CPU vs Go ~44–46%. This is a failed performance gate, not a winner claim; prior HTTP connection-close results do not apply. See [exact receipt](bench/README.md). Ownership-safe persistent readiness registration is the next priority.
 
-### UDP prerequisites (not a shipping relay)
+## Fixed UDP datagram gateway / UDP 游戏网关
 
-`src/UdpAssociations.wang` is a pure, tested policy table, **not** a UDP socket implementation: at most 32 total active+retired, exact 127.0.0.1/port peer record, fixed configured origin only, 4096-byte datagram cap, independent bounded equal payload-byte and packet credit from actual forward successes, wrong peer/handle/expiry rejection. A retired upstream socket must stay bound for the finite quarantine before owner closes/reclaims the exact handle; this mitigates port reuse within that window, not arbitrarily late datagrams. Zero-length datagrams valid. Real relay awaits Wang source-aware nonblocking recvfrom/sendto, explicit truncation and UDP readiness.
+```sh
+wang build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
+./build/udp/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4 --idle-ms 30000 --quarantine-ms 3000 --metrics-ms 1000
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/UdpSmoke.py build/udp/proxysss-wang
+```
+
+Separate explicit loopback-only fixed IPv4 datagram relay using Wang source-aware nonblocking UDP APIs from [38a40195](https://github.com/neko233-com/wang-mig/commit/38a40195b2ddb277d152f3b6b04ed106d54f023d). At most 1–32 total active+retired associations, distinct bound upstream socket for each exact client peer, one reusable 4096-byte payload window and source record, preserved datagram boundaries including zero length. Overlimit/truncated datagrams are consumed/dropped; no send queue, retry or dynamic destination. Readiness bursts bound each upstream to four and listener to sixteen datagrams per tick, rotating reply order. Reply requires exact configured origin address/port and association handle plus bounded cumulative packet and payload byte credit granted only from successful forwarded datagrams (max 64 packets/65536 bytes). This is a conservative nonamplifying subset, not support for arbitrary server push or amplified game protocols; no per-message correlation or authenticity. Idle deadline/quarantine 100..60000ms (30s/3s defaults), retired ports remain reserved, not polled, until finite quarantine, mitigating port reuse only within that interval. `--stop-file` optional simple cwd marker terminates and closes all sockets immediately (no retransmission or pending Java/Go-style drain), preserves marker; `--metrics-ms` optional aggregate counters. No public bind/open proxy/DTLS/QUIC or public deployment.
+
+Actual strict VM/native policy 3/3 each, independent Mac native Python and Linux x64 static Kiri Go real socket gates verified 4096/empty packets, exact distinct sources and packet boundaries, wrong source/oversize/credit/capacity, expiry finite quarantine and late drop, reclaim plus marker exit and rebind: 7 forwards/7 replies, 2 oversize/4 denied/2 capacity drops/0 send drops in each. Correctness only; UDP sustained load/performance, reliability/security protocol, public deployment not verified.
+
+中文：原生固定 UDP 游戏网关仅本机回环，独立客户端源身份和专属上游套接字，保留包边界及空包，限长4096字节，严格回复来源与字节/包信用、有限容量/隔离期，超限/错误不转发、不重试。Mac 与 Linux x64 Kiri 都已实际验证，未宣称持续吞吐、公网或可靠传输。
 
 Poll-pin candidate rerun (Wang 75fd5ca native core): current game active mean 10,784 vs same-run Go 27,680 msgs/s (-61.0%), previous separate Wang round 6,041. FD peak dropped 136→75 and CPU 96.9→69.7% of one core, but host conditions varied and low-rate P99 worsened. Functional gate zero errors; active game throughput remains a failed gate.
 
