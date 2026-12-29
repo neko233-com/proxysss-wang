@@ -290,3 +290,16 @@ Gateway source `1bf683fb56ab59a6d786e3dd42c7bd54c2edfcc8`. Static Linux x64 ELF 
 - No production throughput or general trailer support/digest verification claim; loopback only.
 
 中文：Kiri 隔离 Linux x64 实测显式声明的摘要 Trailer 双向、流式边界及真实上游超时分桶计数均通过。只测试小样本，无 OOM、FD 回收，未重测旧性能基准。
+
+## Opt-in verified TLS origin: native socket acceptance
+
+Proxy source `26c730ab6af4aa9f22ac13fa927692084b8382fa`. Wang opt-in TLS API introduced at `ab80d74c1d5a927de72b31fea4d2f4af1062f222`; exact APFS-cloned compiler SHA256 `cf442985fd02607807c471a81faa0862139848b9ef452f10e694b3dd085e2116` unchanged before/after. Offline Rustls static archive SHA256 `d9a4841d8ef75e07b3368eba7b807633062fc2f7db82dc6148249639a4379aba`; actual static Linux x64 ELF SHA256 `eddea17a293cf82806823395a85411ac43dacb77f652af983066e69e28db52b0`. Reproduce on Mac with cached dependencies/images via `scripts/RunTlsGate.sh`. This compiles the separate `src/MainTls.wang` entrypoint only. Same isolated Kiri cached Ubuntu24 amd64 image with 2 CPU / 384 MiB / pid cap128 / network none.
+
+- Independent Go actual TCP/TLS peer: TLS 1.3, selected ALPN http/1.1, verified DNS localhost and IP 127.0.0.1 SAN, SNI localhost on DNS path and no DNS SNI for IP. TLS-origin rewritten Host checked.
+- POST binary 32,768 bytes (including NUL and high bytes) roundtrip byte-identical, HEAD bodyless. Wrong hostname and untrusted DER root each yielded 502, **zero unauthenticated application requests at origin**. The two expected peer handshake EOF errors occurred.
+- Authentic partial HTTP response (declared 8 bytes, sent 2 and abrupt TCP close without TLS close_notify) yielded 502 before any response prefix. Reset POST reached the origin exactly once then 502, subsequent request recovered. Independent ledger recorded six total authenticated origin requests (five DNS, one IP).
+- Strict compiler checks for both entrypoints passed without diagnostics before the run. Archive built offline with two jobs (~96 MiB target); the cloned compiler, generated one-day CA/server keys, Go fixture and all build/container scratch were removed. No production certificate, private key or binary is committed.
+
+No throughput, FD/RSS measurement, event-loop TLS, TLS listener/public ingress, general trust-store/rotation or cross-platform native TLS claim. The default event gateway remains plaintext and archive-free. The TLS comparison lane intentionally buffers at most 256 KiB and processes a single exchange at a time.
+
+中文：独立 Go TLS 对端、实际 TCP 套接字验证成功；双向 32 KiB、域名/IP 验证、错误证书/主机名拒绝、截断 502、POST 不重放。只为静态 Linux x64 串行比较通道验收；未测试事件网关 TLS 并发或公网入站。
