@@ -303,3 +303,14 @@ Proxy source `26c730ab6af4aa9f22ac13fa927692084b8382fa`. Wang opt-in TLS API int
 No throughput, FD/RSS measurement, event-loop TLS, TLS listener/public ingress, general trust-store/rotation or cross-platform native TLS claim. The default event gateway remains plaintext and archive-free. The TLS comparison lane intentionally buffers at most 256 KiB and processes a single exchange at a time.
 
 中文：独立 Go TLS 对端、实际 TCP 套接字验证成功；双向 32 KiB、域名/IP 验证、错误证书/主机名拒绝、截断 502、POST 不重放。只为静态 Linux x64 串行比较通道验收；未测试事件网关 TLS 并发或公网入站。
+
+## Opt-in nonblocking event TLS upstream: actual socket acceptance
+
+Exact source `a4e58743c9e0b1cdd93de54215bcdccc590d3514`, frozen APFS-cloned Wang compiler SHA256 `2d1003cb509a927dab1bf252b26e0fbc5859bf5bca8e5419c981dbda7cdd47a9` unchanged before/after. Rustls static archive SHA256 `d9a4841d8ef75e07b3368eba7b807633062fc2f7db82dc6148249639a4379aba`, tested static Linux x64 ELF `80528196948db31bec9300c34791fe7c9ce2fdaa768895193095a8fccd767ce1`. Reproduce on Mac with `scripts/RunTlsGate.sh --event`, cached Ubuntu24 amd64 Kiri container, 2 CPU/384 MiB/network none/128 PID cap, explicit four downstream slots.
+
+- Independent actual TLS peer verifies the same DNS/IP SAN, SNI, TLS 1.3/ALPN http/1.1, binary POST/HEAD, unknown CA/wrong name no origin application request, truncated response 502 and reset POST once/recovery as the serial TLS gate.
+- Actual streamed Content-Length 307,200 decoded bytes each direction; chunked 32,768-byte body with extension and declared digest trailers; two FIFO downstream responses routed to separate TLS sessions. Intentionally hold the first origin TLS handshake: independent peer completes in 0.673 ms, held request resumes successfully. No throughput claim.
+- 24 additional sequential requests beyond the earlier exchanges prove session reuse past the backend's 16-live-session bound. First expanded FD check observed startup 11→final 12; diagnostic confirmed both warm and final 12 and identified the added descriptor as the same listener socket inode during the readiness poll (no extra origin inode). RSS 8,808→9,296 KiB, cgroup memory events all zero. Not sustained memory-stability evidence. Child gateways stopped/reaped, private generated keys and owned scratch (~96 MiB Rustls target plus artifacts) removed.
+- Archive-free plaintext shared Gateway strict check and real Mac native smoke, FIFO/streaming/backpressure, chunk relay, virtual-route smoke all passed. State-machine source shared but no old throughput sweep performed. No TLS ingress, TLS pool/reuse, multi-route TLS, system trust/rotation, physical Linux or production sign-off.
+
+中文：独立非阻塞事件 TLS 上游通过真实 Kiri 套接字：双向 300 KiB、32 KiB 分块摘要 Trailer、FIFO、TLS 握手阻塞时独立快请求、额外 24 次连接会话回收。FD 暖态稳定、无 OOM；不是生产压力测试或 TLS 入站验收。
