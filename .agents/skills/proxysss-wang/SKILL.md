@@ -148,3 +148,12 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   64/64 close/reuse gates, FD4→4, merged kqueue filters, bounded EINTR and
   true half-close/full HUP. Not Wang native Mac or gateway support until
   checked integration separately verified.
+
+- Shared WS/WSS bounded first-flag `--check-config` uses
+  `WebSocketConfig.wang`: no bind/connect/write, repeated distinct
+  Origin only; duplicate scalar/empty or stale marker refused. WSS regular
+  explicit cert/CA/key metadata≤16KiB, private mode and complete dual trust
+  cap8, `tls_validated:false` (not crypto/held descriptor proof).
+  Runtime no-follow dangling/dir marker drains fail-closed and retained.
+  Actual Mac WS config/upgrade and Linux native WSS config/drain+dual
+ 256KiB/close_notify/trust/no replay passed, guest-only certificate fixture.

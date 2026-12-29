@@ -1,0 +1,101 @@
+// Shared bounded operator configuration and no-follow marker policy.
+import os;
+import "Frames.wang" as frames;
+import "WebSocketHandshake.wang" as handshake;
+import "ConfigReport.wang" as configReport;
+pub class Launch {
+    listen:string;upstream:string;host:string;path:string;origins:List<string>;allowMissingOrigin:bool;
+    slots:int32;idleMs:int64;maxMs:int64;metricsMs:int64;drainFile:string;drainMs:int64;
+    certPath:string;keyPath:string;upstreamCa:string;upstreamName:string;
+}
+pub fn Fail(secure:bool,message:string){
+    var name="proxysss-wang-websocket";if(secure){name="proxysss-wang-wss";}
+    Io.Println(name+": "+message);os.exit(2);
+}
+fn Empty()->Launch{return new Launch{listen:"",upstream:"",host:"",path:"",origins:List.New(),allowMissingOrigin:false,slots:0,idleMs:0,maxMs:0,metricsMs:0,drainFile:"",drainMs:0,certPath:"",keyPath:"",upstreamCa:"",upstreamName:""};}
+fn Reject(check:bool,secure:bool,message:string)->Launch{
+    if(check){configReport.Fail(message);}else{Fail(secure,message);}return Empty();
+}
+fn Decimal(text:string,max:int64)->int64{
+    if(text.Len()<1||text.Len()>10){return -1;}const raw=text.AsBytes();var value:int64=0;
+    for i in 0..raw.Len(){if(raw[i]<48||raw[i]>57){return -1;}value=value*10+raw[i]-48;if(value>max){return -1;}}
+    return value;
+}
+fn Port(endpoint:string,listen:bool)->int64{
+    if(!endpoint.StartsWith("127.0.0.1:")){return -1;}
+    const port=Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535);
+    if(port<0||(!listen&&port==0)){return -1;}return port;
+}
+fn HostValid(host:string)->bool{
+    if(host.Len()<1||host.Len()>253){return false;}const parts=host.Split(":");if(parts.Len()>2){return false;}
+    if(parts.Len()==2&&Decimal(parts.Get(1),65535)<1){return false;}
+    const labels=parts.Get(0).Split(".");
+    for j in 0..labels.Len(){const label=labels.Get(j);if(label.Len()<1||label.Len()>63||label.StartsWith("-")||label.EndsWith("-")){return false;}const raw=label.AsBytes();for k in 0..raw.Len(){const ch=raw[k];if(!((ch>=48&&ch<=57)||(ch>=97&&ch<=122)||ch==45)){return false;}}}return true;
+}
+fn DrainNameValid(name:string)->bool{
+    if(name.Len()<1||name.Len()>128||name=="."||name==".."){return false;}
+    const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
+    return true;
+}
+// 0 exact absent, 1 regular marker, 2 invalid/inaccessible (fail closed).
+pub fn MarkerStatus(name:string)->int32{
+    const meta=Sys.FsStat(name,false);
+    if(!Json.AsBool(Json.Get(meta,"ok"))){if(Json.AsString(Json.Get(meta,"kind"))=="NotFound"){return 0;}return 2;}
+    const value=Json.Get(meta,"value");
+    if(!Json.AsBool(Json.Get(value,"is_file"))||Json.AsBool(Json.Get(value,"is_symlink"))){return 2;}
+    return 1;
+}
+pub fn Parse(secure:bool)->Launch{
+    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";
+    var listen="127.0.0.1:0";var upstream="";var slots:int32=32;if(secure){slots=8;}
+    var certPath="";var keyPath="";var upstreamCa="";var upstreamName="";
+    var idleMs:int64=30000;var maxMs:int64=300000;var metricsMs:int64=0;
+    var drainFile="";var drainMs:int64=3000;var drainExplicit=false;
+    var host="localhost";var path="/game";const origins:List<string> = List.New();var allowMissingOrigin=false;
+    var i:int32=0;if(check){i=1;}
+    if(args.Len()-i>48){return Reject(check,secure,"too many WebSocket options");}
+    const seen:List<string> = List.New();
+    while(i<args.Len()){
+        const key=args.Get(i);i+=1;if(i>=args.Len()){return Reject(check,secure,"missing option value");}
+        const value=args.Get(i);i+=1;
+        if(key!="--allow-origin"){if(seen.Contains(key)){return Reject(check,secure,"duplicate WebSocket option");}seen.Push(key);}
+        if(key=="--listen"){listen=value;}
+        else if(key=="--upstream"){upstream=value;}
+        else if(key=="--host"){host=value.ToLower();}
+        else if(key=="--path"){path=value;}
+        else if(key=="--allow-origin"){const o=value.ToLower();if(origins.Len()>=8||!handshake.OriginValid(o)||origins.Contains(o)){return Reject(check,secure,"invalid or duplicate allowed origin");}origins.Push(o);}
+        else if(key=="--allow-no-origin"){if(value=="true"){allowMissingOrigin=true;}else if(value=="false"){allowMissingOrigin=false;}else{return Reject(check,secure,"allow-no-origin true or false");}}
+        else if(key=="--tls-cert"&&secure){certPath=value;}
+        else if(key=="--tls-key"&&secure){keyPath=value;}
+        else if(key=="--tls-upstream-ca"&&secure){upstreamCa=value;}
+        else if(key=="--tls-upstream-name"&&secure){upstreamName=value;}
+        else if(key=="--slots"){var limit:int64=32;if(secure){limit=16;}const n=Decimal(value,limit);if(n<1){return Reject(check,secure,"invalid connection capacity");}slots=n as int32;}
+        else if(key=="--idle-ms"){idleMs=Decimal(value,60000);if(idleMs<100){return Reject(check,secure,"idle deadline 100..60000 ms");}}
+        else if(key=="--lifetime-ms"){maxMs=Decimal(value,600000);if(maxMs<100){return Reject(check,secure,"lifetime 100..600000 ms");}}
+        else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){return Reject(check,secure,"metrics 0 or 1000..60000 ms");}}
+        else if(key=="--drain-file"){if(!DrainNameValid(value)){return Reject(check,secure,"drain file must be simple cwd filename");}drainFile=value;}
+        else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){return Reject(check,secure,"drain deadline 100..30000 ms");}}
+        else{return Reject(check,secure,"unknown option");}
+    }
+    const lp=Port(listen,true);const up=Port(upstream,false);
+    if(lp<0||up<1||lp==up||!HostValid(host)||!frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){return Reject(check,secure,"explicit fixed loopback upstream required; no self route");}
+    if(allowMissingOrigin&&origins.Len()==0){return Reject(check,secure,"allow-no-origin requires explicit origin allowlist");}
+    if(drainFile!=""){
+        if(MarkerStatus(drainFile)!=0){return Reject(check,secure,"drain marker must be accessible and absent");}
+    }else if(drainExplicit){return Reject(check,secure,"drain deadline requires marker");}
+    const dual=upstreamCa!=""||upstreamName!=""||seen.Contains("--tls-upstream-ca")||seen.Contains("--tls-upstream-name");
+    if(secure){
+        if(!configReport.FileMetadata(certPath,1,16384,false)||!configReport.FileMetadata(keyPath,1,16384,true)){return Reject(check,secure,"invalid TLS certificate or private key metadata");}
+        if(dual&&(slots>8||upstreamName==""||upstreamName.Contains(":")||!HostValid(upstreamName.ToLower())||!configReport.FileMetadata(upstreamCa,1,16384,false))){return Reject(check,secure,"dual WSS requires explicit CA/name metadata and at most eight slots");}
+    }
+    if(check){
+        var mode="websocket";if(secure){mode="wss";}const report=configReport.Begin(mode);
+        Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(65536));
+        Json.Set(report,"origin_allowlist_count",Json.FromI64(origins.Len() as int64));Json.Set(report,"allow_no_origin",Json.FromBool(allowMissingOrigin));
+        Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));
+        Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));
+        Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"tls_ingress",Json.FromBool(secure));Json.Set(report,"tls_origin",Json.FromBool(dual));Json.Set(report,"tls_validated",Json.FromBool(false));Json.Set(report,"automatic_retry",Json.FromBool(false));
+        configReport.Emit(report);return Empty();
+    }
+    return new Launch{listen:"127.0.0.1:"+ToString(lp),upstream:"127.0.0.1:"+ToString(up),host:host,path:path,origins:origins,allowMissingOrigin:allowMissingOrigin,slots:slots,idleMs:idleMs,maxMs:maxMs,metricsMs:metricsMs,drainFile:drainFile,drainMs:drainMs,certPath:certPath,keyPath:keyPath,upstreamCa:upstreamCa,upstreamName:upstreamName};
+}

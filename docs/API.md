@@ -77,3 +77,13 @@ pressure gate. CPU lower, throughput parity not established; see receipts.
 ### Weighted fixed origins / 权重上游
 
 `--upstream "127.0.0.1:9000@3,127.0.0.1:9001@1"` or same grouped UPSTREAM in `--route`; weight1..100, default1, max4 unique normalized fixed endpoints per route/16 total origin instances, global idle pool32, plain event only. `WeightedOrigins.Selection.Choose(mask)` smooth deterministic weighted round-robin with mask transition reset, one choice after route rate admission, no retry/replay. Independent origin active/passive health/pool generations; all unavailable503 before user-origin attempt. Host rewrite uses exact selected upstream. Serial/TLS grouping rejected; actual Mac and independent grouped Linux x64 gate, plus single-origin Linux TLS regression. / 固定权重、独立源健康及连接池、限流后一次选择，不重放。
+
+
+WS/WSS optional first `--check-config` uses shared WebSocketConfig, bounded JSON
+and no network/write/TLS parsing. Scalar duplicates rejected; only distinct
+repeated Origin allows up to8. WSS metadata checks exact regular file/size1..16KiB,
+private key group/world bits and complete CA/name, dual max8. No paths/labels
+or key bytes printed; `tls_validated:false`. Marker startup exact absent,
+runtime no-follow dangling/directory/inaccessible triggers fail-closed bounded
+drain, retained marker. Actual Mac WS and Linux WSS config+drain and dual
+adjacent protocols pass. No descriptor-private-mode or immutable content claim.

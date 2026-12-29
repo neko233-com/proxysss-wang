@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -559,7 +561,158 @@ func negative(binaryPath, ca, name string, secure bool) error {
 	}
 	return nil
 }
+
+// Actual native config and no-follow drain only. Certificates are generated
+// inside the disposable guest by the existing certgen fixture. No key
+// material or operator file is read by the config-only parser.
+func configDrain(binaryPath string) error {
+	o, e := startOrigin(false)
+	if e != nil {
+		return e
+	}
+	defer o.ln.Close()
+	occupied, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return e
+	}
+	defer occupied.Close()
+	// The guest certgen cwd is the explicit local FS grant root. Keep
+	// relative paths within it; do not copy keys or bypass the root.
+	root, e := os.Getwd()
+	if e != nil {
+		return e
+	}
+	cert, keyPath, ca := "server.der", "server-key.der", "ca.der"
+	prefix := fmt.Sprintf("wss-config-%d-", os.Getpid())
+	base := []string{"--upstream", o.ln.Addr().String(), "--tls-cert", cert, "--tls-key", keyPath, "--slots", "1"}
+	execute := func(opts []string, ok bool) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binaryPath, opts...)
+		cmd.Dir = root
+		raw, err := cmd.Output()
+		if !ok {
+			if ex, valid := err.(*exec.ExitError); !valid || ex.ExitCode() != 2 {
+				return fmt.Errorf("unexpected config failure: %v", err)
+			}
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("metadata positive exit: %v %s", err, string(raw))
+		}
+		if len(raw) > 2048 || bytes.Contains(raw, []byte(cert)) || bytes.Contains(raw, []byte(keyPath)) || bytes.Contains(raw, []byte(ca)) || bytes.Contains(raw, []byte(o.ln.Addr().String())) {
+			return errors.New("config leaked path/label")
+		}
+		var report map[string]any
+		if err = json.Unmarshal(raw, &report); err != nil || report["ok"] != true || report["mode"] != "wss" || report["network_verified"] != false || report["bind_verified"] != false || report["tls_validated"] != false {
+			return errors.New("invalid metadata-only WSS config report")
+		}
+		return nil
+	}
+	good := append([]string{"--check-config", "--listen", occupied.Addr().String()}, base...)
+	if e = execute(good, true); e != nil {
+		return e
+	}
+	if e = execute(append(append([]string{}, good...), "--tls-upstream-ca", ca, "--tls-upstream-name", "localhost"), true); e != nil {
+		return e
+	}
+	if e = execute(append(append([]string{}, good...), "--slots", "2"), false); e != nil {
+		return e
+	}
+	if e = execute(append(append([]string{}, good...), "--tls-upstream-name", "localhost"), false); e != nil {
+		return e
+	}
+	for _, kind := range []string{"regular", "symlink", "directory"} {
+		name := prefix + "startup-" + kind + ".marker"
+		path := filepath.Join(root, name)
+		defer os.Remove(path)
+		switch kind {
+		case "regular":
+			e = os.WriteFile(path, []byte("operator"), 0600)
+		case "symlink":
+			e = os.Symlink("missing", path)
+		case "directory":
+			e = os.Mkdir(path, 0700)
+		}
+		if e != nil {
+			return e
+		}
+		if e = execute(append(append([]string{}, good...), "--drain-file", name), false); e != nil {
+			return e
+		}
+		opts := append([]string{"--listen", occupied.Addr().String()}, base...)
+		if e = execute(append(opts, "--drain-file", name), false); e != nil {
+			return e
+		}
+	}
+	for _, kind := range []string{"symlink", "directory"} {
+		name := prefix + "runtime-" + kind + ".marker"
+		path := filepath.Join(root, name)
+		defer os.Remove(path)
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		opts := append(append([]string{}, base...), "--drain-file", name, "--drain-ms", "150")
+		cmd := exec.CommandContext(ctx, binaryPath, opts...)
+		cmd.Dir = root
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			return err
+		}
+		var logs bytes.Buffer
+		cmd.Stderr = &logs
+		if err = cmd.Start(); err != nil {
+			cancel()
+			return err
+		}
+		lines := make(chan string, 1)
+		go func() { line, _ := bufio.NewReader(out).ReadString('\n'); lines <- line }()
+		select {
+		case line := <-lines:
+			if !strings.HasPrefix(line, "ready 127.0.0.1:") {
+				cancel()
+				_ = cmd.Wait()
+				return errors.New("runtime marker startup")
+			}
+		case <-time.After(3 * time.Second):
+			cancel()
+			_ = cmd.Wait()
+			return errors.New("marker ready timeout")
+		}
+		if kind == "symlink" {
+			e = os.Symlink("missing-runtime", path)
+		} else {
+			e = os.Mkdir(path, 0700)
+		}
+		if e != nil {
+			cancel()
+			_ = cmd.Wait()
+			return e
+		}
+		e = cmd.Wait()
+		cancel()
+		if e != nil || !strings.Contains(logs.String(), "drain marker invalid; fail closed") || !strings.Contains(logs.String(), "drain complete forced=0") {
+			return fmt.Errorf("marker drain: %v %s", e, logs.String())
+		}
+		info, err := os.Lstat(path)
+		if err != nil || (kind == "symlink" && info.Mode()&os.ModeSymlink == 0) || (kind == "directory" && !info.IsDir()) {
+			return errors.New("operator marker overwritten")
+		}
+	}
+	if o.accepted.Load() != 0 || o.requests.Load() != 0 {
+		return errors.New("metadata or idle drain contacted origin")
+	}
+	fmt.Println("WSS native metadata-only config/no bind/no origin; dual config, duplicates/half trust/stale markers rejected; real dangling/directory no-follow idle drain retained")
+	return nil
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[2] == "--config-drain" {
+		if e := configDrain(os.Args[1]); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 2 && len(os.Args) != 3 {
 		fmt.Fprintln(os.Stderr, "usage: WssGate binary [--dual]")
 		os.Exit(2)

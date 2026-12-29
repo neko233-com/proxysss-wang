@@ -895,3 +895,53 @@ docker --context kiri run --rm --pull never --platform linux/amd64 --network non
 中文：当前真实活跃连接每个64B往返恰好2次成功recv、2次成功send，两种模式均零重试；
 epoll 已消除每轮62条描述符扫描，稳定阶段无需修改注册。时钟调用计数不能代表 CPU
 归因，不因小计数盲目重构。此处为自有进程插桩诊断，并非吞吐跑分。
+
+## Shared WS/WSS config and no-follow marker gate
+
+Actual Mac native check/config and real WS after shared parser:
+`scripts/WebSocketConfigSmoke.py` SHA256
+`7b526551c0bca5baf16ef368554f6f411dc67970b5e044b5e0f0bcb7e3dd937a`;
+Mac executable `55a4ebea188a61ca029c5b3fc49917d8674c5ef26ba52dcf536142f173d53a05`.
+First flag config-only checked occupied loopback binder, no origin/file write,
+17 malformed/duplicate option sets, repeated unique Origin, startup
+stale/dangling/dir refused, runtime invalid symlink/dir stopped and retained.
+Adjacent real WS actual RFC upgrade, early origin bytes, masked fragmented
+text/control/131072B binary, FIN, strict Origin and held peer0.361ms. WSS source
+strict and VM metadata-only check accepted synthetic non-DER bytes as
+metadata only, explicitly TLS unverified; dual cap, scalar duplicate,
+half trust/private perms/oversize/symlink/stale markers rejected, no paths
+or payloads printed.
+
+Same immutable compiler9c37a0ce…; static TLS archive exact committed Wang
+`c49f99fc71504df15643067e2b3d3926abf8d3e7`,
+archive SHA256 `2184a7f9b96a29ab914d7a39036cf7969cb621b3f7076df0544d76d526b27506`;
+WSS native Linux x64 ELF `75aef47a25a3390d274a28fa602c08de5bbb1d870ce99978bf4382f7b935d02e`;
+WS main `eb042c548b36281543f2ca635d8cb30da72e6db8396c5a5f8396ec72bc873234`,
+WSS main `bafd910589d83cbcbc4d084cf0e20a49bc523bb0909f3ecb77b1cdd818d0f88d`,
+shared config `0edcc41aea076469557f120a74f721306023739e6e118c03437e0c746a3b5a4e`.
+Go WssGate source `40f63a15c0805a129bc04297ed6bcf2eac5f03dcc078ab0f702e340f33bfd282`,
+ELF `a6cd87c38aa81ad4272f3105b27e4848f7e42b4b43b24694a7bb778e4dbfba2c`;
+existing guest-only certgen ELF `6d3af501c0896167d25db8bf9ec224b81812cb7813ddceb417cda410f44a46d8`.
+Kiri 1CPU/256MiB network-none pids128 max40s: initial fixture incorrectly
+changed guest cwd to another root and supplied absolute certificate paths
+outside authorized FS root; native config rejected exit2. Corrected fixture
+keeps guest-generated cert cwd, relative trusted paths and unique own marker
+basenames. No access policy weakening or mounted/copied keys. Exact same
+WSS binary subsequent group both PASS:
+- actual metadata-only native config/no bind/no origin, dual configuration,
+  scalar duplicate/half trust/stale marker rejects, runtime dangling/dir
+  idle drain and retained marker, no origin traffic;
+- adjacent existing actual WSS ingress and dual TLS1.3/HTTP1.1, trust/name
+  and Origin denials before origin, encrypted502, masked256KiB and early
+  frame/close_notify/reverse FIN twice, client-first authenticated reverse
+  256KiB, truncation no replay; silent handshake isolation111.153/118.888ms.
+  Wrong upstream CA/name/plaintext fallback one attempt/zero HTTP each,
+  dual max8. No WSS throughput, public ingress, cryptographic config-only,
+  held key mode or immutable content claim.
+
+Guest only: build exact WssGate and H2LazyGate certgen; in disposable cached
+Ubuntu Linux x64 run `certgen --certgen /tmp/wss-certs`, cd there, copy guest
+public untrusted DER to wrong.der, create dummy unsafe-key.der mode644,
+`wss-gate <native-binary> --config-drain` then `--dual`. Native executable
+and fixtures only mounted read-only, no host private key. All guest files
+removed with container.
