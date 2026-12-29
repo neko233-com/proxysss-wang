@@ -314,3 +314,19 @@ Exact source `a4e58743c9e0b1cdd93de54215bcdccc590d3514`, frozen APFS-cloned Wang
 - Archive-free plaintext shared Gateway strict check and real Mac native smoke, FIFO/streaming/backpressure, chunk relay, virtual-route smoke all passed. State-machine source shared but no old throughput sweep performed. No TLS ingress, TLS pool/reuse, multi-route TLS, system trust/rotation, physical Linux or production sign-off.
 
 中文：独立非阻塞事件 TLS 上游通过真实 Kiri 套接字：双向 300 KiB、32 KiB 分块摘要 Trailer、FIFO、TLS 握手阻塞时独立快请求、额外 24 次连接会话回收。FD 暖态稳定、无 OOM；不是生产压力测试或 TLS 入站验收。
+
+## Opt-in loopback TLS listener and dual TLS
+
+Source `aaba1201b25b34568328235f813175bfa0d1c783`. Three separate static Linux x64 ELF receipts, each using a frozen cloned Wang compiler and the same pinned offline Rustls archive SHA256 `d9a4841d8ef75e07b3368eba7b807633062fc2f7db82dc6148249639a4379aba`:
+- Dual test compiler `f4aff31416fb619df0ddbdd51f9bf9b4cabf0117eb9e7590a1ec834d1c9bae73`, ELF `ca498e6923033e245143b878d78785ae8c7af97279816258f83e0017a9045899`.
+- Listener-only test compiler `4f46bfde873576c3a1df20bfdbc5674b322d8ec53ea90cce7263ba8c7ab68954`, ELF `350cc928436c8bb825b4c8b5f628996a689f2e7854462d617785aa8b09970a11`.
+- Upstream-only regression compiler `d102144d90932da759adf1f048d31d90d8efb3f02f986d4cdcedd83d5329505a`, ELF `6a9bbf4c22c7474b0ab7c0cea0406e8a597f1ec3cb2d0e46f15d98e57fa5b261`.
+
+Same cached Kiri Ubuntu24 amd64, 2 CPU / 384 MiB / pid cap128 / network none, four slots per fixture. Reproduce with `scripts/RunTlsGate.sh --dual`, `--listener`, and `--event` separately. No keys or executables committed; ephemeral fixture certificate/key files and all owned scratch cleaned. Archive target 96–97 MiB.
+
+- Listener-only real Go TLS client verifies DNS localhost and IP SAN, binary echo to fixed plaintext origin and explicit trusted HTTPS forwarded protocol. Unsafe public bind, dual slots >8, insecure key file mode (dummy bytes), missing key and missing TLS flags each exit 2 pre-listen.
+- Dual real Go clients/origins: wrong trusted root or hostname rejected each direction, zero application requests from unauthenticated clients, raw plaintext did not receive HTTP, silent inbound handshake timed out while independent request completed and fixture proved the silent socket remained open (3.627 ms); authenticated downstream close_notify EOF after complete HTTP. Verified 300 KiB fixed-length both directions, 32 KiB chunked with digest trailers, FIFO two replies and 24 more sessions. Held upstream handshake peer 12.770 ms then released/recovered. Earlier checks exhibited emulated timing jitter (~1 s) and one missed 1 s held-handshake signal; final fixture uses explicit interlock and bounded deadlines, not a tight latency SLA.
+- Dual FD 11 startup → 12 warm → 12 final, extra duplicate listener inode observed during readiness polling; RSS 9,240→9,604 KiB, zero cgroup memory events. Upstream-only regression exact gate also passed, peer .815 ms, FD 12→12→12, RSS 8,692→9,228 KiB, memory events zero. Plain archive-free Mac native multi-route admission and chunk smoke passed.
+- No claims of public ingress, client-certificate authentication, multi-root trust, rotation, TLS pooling, physical Linux or sustained throughput. All test children stopped/reaped.
+
+中文：回环 TLS 入站与双向 TLS 均通过独立 Go 实际套接字验收；拒绝不可信标识、明文回退和危险启动配置；真握手过期，已验证完整响应 close_notify。本阶段仍不是公网、安全正式生产、并发吞吐或证书轮换验收。
