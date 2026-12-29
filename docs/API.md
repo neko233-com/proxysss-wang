@@ -28,11 +28,11 @@ Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failur
 |---|---|---|
 | `TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` | Construct fixed-route token bucket and scalar counters. | 创建固定路由令牌桶和标量计数器。 |
 | `RoutePolicy.Admit(nowMs)` / `LastDecision()` | Decide once using trusted monotonic milliseconds and expose the outcome. | 使用可信单调毫秒时钟作单次放行判断并返回结果。 |
-| `RoutePolicy.RetryAfterMs()` | Exact positive wait for limited request; 0 after admission, -1 invalid. HTTP 429 does not emit it yet. | 限流时返回准确的正数等待时间，放行返回 0，无效返回 -1；HTTP 429 暂不输出该字段。 |
+| `RoutePolicy.RetryAfterMs()` | Exact positive wait for limited request; 0 after admission, -1 invalid. CLI integer rate yields exact Retry-After: 1. | 限流时返回准确的正数等待时间，放行返回 0，无效返回 -1；CLI 整数速率时 HTTP 429 输出精确 Retry-After: 1。 |
 | `RoutePolicy.RecordRequestBytes(amount)` | Count actual admitted decoded body bytes and reject negative amount. | 统计已放行实际解码请求体字节，拒绝负数。 |
 | `RoutePolicy.Complete(statusCode, amount)` | Count an admitted fully sent response's status and body bytes. | 统计已放行且完整发送响应的状态及响应体字节。 |
 | `RoutePolicy.RecordFailure()` / `Reject()` | Count admitted incomplete response or explicit pre-admission rejection exactly once. | 分别记录已放行未完成响应或放行前明确拒绝，各一次。 |
 
-`TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` creates one fixed route policy. `Admit(nowMs)` uses trusted monotonic milliseconds and distinguishes `Allowed`, `RateLimited`, `InvalidTime`, `InvalidPolicy` through `LastDecision()`. 0/0 disables the limit; negative/mismatched/out-of-range configuration fails. `Reject()` records a pre-admission gateway rejection, `RecordRequestBytes()` counts actual admitted request body reads, `Complete(status, bytes)` records a fully sent admitted response, `RecordFailure()` records an admitted exchange that did not complete exactly once. Metrics must not expose request paths, credentials, body content or unbounded labels.
+`TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` creates one fixed route policy. `Admit(nowMs)` uses trusted monotonic milliseconds and distinguishes `Allowed`, `RateLimited`, `InvalidTime`, `InvalidPolicy` through `LastDecision()`. 0/0 disables the limit; negative/mismatched/out-of-range configuration fails. `Reject()` records a pre-admission gateway rejection, `RecordRequestBytes()` counts actual admitted request body reads, `Complete(status, bytes)` records a fully sent admitted response, `RecordFailure()` records an admitted exchange that did not complete exactly once. Aggregate metrics include active/peak downstream slots and configured capacity. Metrics must not expose request paths, credentials, body content or unbounded labels.
 
-单个固定路由使用可信单调时钟；0/0 禁用限流，错误配置失败。429 不访问上游，本阶段不输出 Retry-After；请求字节统计实际读取的已放行请求体，完成计数仅包含完整发送的已放行响应及其状态，失败单独计数。拒绝、限流各独立计数，无 IP 字典和请求内容输出。
+单个固定路由使用可信单调时钟；0/0 禁用限流，错误配置失败。429 不访问上游，整数速率输出 Retry-After: 1；请求字节统计实际读取的已放行请求体，完成计数仅包含完整发送的已放行响应及其状态，失败单独计数。拒绝、限流各独立计数，无 IP 字典和请求内容输出。

@@ -31,7 +31,9 @@ def request(port,path,method='GET',body=b''):
             chunk=conn.recv(4096)
             if not chunk:break
             chunks.append(chunk)
-    header,body=b''.join(chunks).split(b'\r\n\r\n',1);return int(header.split(b' ')[1]),body
+    header,body=b''.join(chunks).split(b'\r\n\r\n',1);status=int(header.split(b' ')[1]);
+    if status==429: assert b'\r\nRetry-After: 1' in header,header
+    return status,body
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('binary',type=Path);args=parser.parse_args()
@@ -67,7 +69,17 @@ def main():
         expected={'requests':'5','admitted':'3','limited':'1','rejected':'1','completed':'2','failures':'1','request_body_bytes':'5','completed_response_body_bytes':'4','status_2xx':'2','status_5xx':'0'}
         assert final is not None and all(final.get(k)==v for k,v in expected.items()),final
         assert received==[('/api/first','GET',b''),('/api/reset','POST',b'abc'),('/api/last','POST',b'xy')],received
-        print('fixed-route policy passed: cap/refill + 429 HEAD, no denied origin traffic, 502 admitted failure once, exact byte/status metrics, serial cannot bypass')
+        assert final['active_connections']=='0' and 1<=int(final['peak_connections'])<=2 and final['connection_capacity']=='2',final
+        with socket.create_connection(('127.0.0.1',port),timeout=3) as first, socket.create_connection(('127.0.0.1',port),timeout=3) as second:
+            until=time.monotonic()+2;observed=False
+            while time.monotonic()<until:
+                line=metrics.get(timeout=max(.1,until-time.monotonic()))
+                if not line.startswith('metrics '): continue
+                values=dict(word.split('=',1) for word in line.strip().split()[1:])
+                if values.get('active_connections')=='2':
+                    assert values['peak_connections']=='2' and values['connection_capacity']=='2';observed=True;break
+            assert observed,'two simultaneously occupied slots were not visible'
+        print('fixed-route policy passed: Retry-After and connection gauges, cap/refill + 429 HEAD, no denied origin traffic, 502 admitted failure once, exact byte/status metrics, serial cannot bypass')
     finally:
         if child is not None:
             child.terminate()

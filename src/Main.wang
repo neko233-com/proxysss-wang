@@ -74,9 +74,9 @@ class Gateway {
     limitedHead:bytes;
     unavailable:bytes;
     unavailableHead:bytes;
-    fn EmitMetrics(){
+    fn EmitMetrics(active:int32,peak:int32,capacity:int32){
         const p=self.policy;
-        Sys.OsStdioWrite("stderr","metrics requests="+ToString(p.RequestCount())+" admitted="+ToString(p.AdmittedCount())+" limited="+ToString(p.RateLimitedCount())+" rejected="+ToString(p.RejectedCount())+" completed="+ToString(p.ResponseCount())+" failures="+ToString(p.FailureCount())+" request_body_bytes="+ToString(p.RequestByteCount())+" completed_response_body_bytes="+ToString(p.ResponseByteCount())+" status_2xx="+ToString(p.Response2xxCount())+" status_3xx="+ToString(p.Response3xxCount())+" status_4xx="+ToString(p.Response4xxCount())+" status_5xx="+ToString(p.Response5xxCount())+"\n");
+        Sys.OsStdioWrite("stderr","metrics requests="+ToString(p.RequestCount())+" admitted="+ToString(p.AdmittedCount())+" limited="+ToString(p.RateLimitedCount())+" rejected="+ToString(p.RejectedCount())+" completed="+ToString(p.ResponseCount())+" failures="+ToString(p.FailureCount())+" request_body_bytes="+ToString(p.RequestByteCount())+" completed_response_body_bytes="+ToString(p.ResponseByteCount())+" status_2xx="+ToString(p.Response2xxCount())+" status_3xx="+ToString(p.Response3xxCount())+" status_4xx="+ToString(p.Response4xxCount())+" status_5xx="+ToString(p.Response5xxCount())+" active_connections="+ToString(active)+" peak_connections="+ToString(peak)+" connection_capacity="+ToString(capacity)+"\n");
     }
 }
 // Explicit serial comparison lane; no hidden change to baseline semantics.
@@ -327,18 +327,18 @@ fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
     const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,admitted:false,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}
     const table=new Readiness{data:Bytes.New((capacity+1)*16)};
     const window=table.data;
-    Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;var nextMetrics=Time.NowUs()/1000+config.metricsMs;
+    Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;var peak:int32=0;var nextMetrics=Time.NowUs()/1000+config.metricsMs;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
-        const tick=Time.NowUs()/1000;var free=false;var nearest=config.pool.Sweep(tick);
-        if(config.metricsMs>0){if(tick>=nextMetrics){config.EmitMetrics();nextMetrics=tick+config.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        const tick=Time.NowUs()/1000;var free=false;var active:int32=0;var nearest=config.pool.Sweep(tick);
         for j in 0..capacity{
             const slot=slots.Get(j);
             if(slot.phase==1&&slot.buffered){slot.Step(config,Time.NowUs()/1000);}
             if(slot.phase==2){slot.Step(config,Time.NowUs()/1000);}
-            if(slot.phase==0){free=true;}else{nearest=Math.Imin(nearest,slot.deadline);}
+            if(slot.phase==0){free=true;}else{active+=1;nearest=Math.Imin(nearest,slot.deadline);}
             slot.UpdateInterest(table,j+1);
         }
+        if(config.metricsMs>0){if(tick>=nextMetrics){config.EmitMetrics(active,peak,capacity);nextMetrics=tick+config.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         if(free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
         const result=Net.TcpPoll(window,0,capacity+1,wait);
@@ -359,11 +359,16 @@ fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
         if(listenerReady>0){
             var accepted=0;
             for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(slot.phase==0){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,Time.NowUs()/1000);accepted+=1;}}}
+            if(config.metricsMs>0&&accepted>0){var current:int32=0;for j in 0..capacity{if(slots.Get(j).phase!=0){current+=1;}}if(current>peak){peak=current;}}
         }
     }
 }
 fn Failure(status:string,reason:string,head:bool)->bytes{
-    var response="HTTP/1.1 "+status+" "+reason+"\r\nContent-Type: text/plain\r\nContent-Length: "+ToString(reason.Len())+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";if(!head){response+=reason;}return response.AsBytes();
+    var response="HTTP/1.1 "+status+" "+reason+"\r\nContent-Type: text/plain\r\nContent-Length: "+ToString(reason.Len())+"\r\nCache-Control: no-store\r\nConnection: close\r\n";
+    // CLI rate is integer requests/second >=1, so a valid limited request
+    // always has 0 < RetryAfterMs <= 1000: ceiling delta-seconds is exactly 1.
+    if(status=="429"){response+="Retry-After: 1\r\n";}
+    response+="\r\n";if(!head){response+=reason;}return response.AsBytes();
 }
 
 fn main(){
