@@ -210,6 +210,11 @@ pub class Frame {
         const ok=WriteWindow(conn,self.output,0,self.outLength,deadline)&&WriteWindow(conn,self.data,self.bodyOffset,self.bodyLength,deadline);Net.TcpSetNonblocking(conn,false);return ok;
     }
 
+    // Explicit bounded copy from a transport-owned plaintext window.
+    pub fn CopyInput(source:bytes,offset:int32,count:int32)->bool{
+        if(offset<0||count<0||count>source.Len()||offset>self.data.Len()-count){return false;}
+        for i in 0..count{self.data[offset+i]=source[i];}return true;
+    }
     pub fn ParseBytes(raw:bytes,request:bool,headResponse:bool)->bool{
         if(raw.Len()>MaximumHeader+4){return false;}for i in 0..raw.Len(){self.data[i]=raw[i];}
         const end=HeadEnd(self.data,0,raw.Len() as int32);if(end<0||end+4!=raw.Len()){return false;}

@@ -3,6 +3,7 @@
 | API | English | 中文 |
 |---|---|---|
 | `Frames.New()` | Allocate one reusable data buffer, header output, fixed span table and rules per connection slot. | 每连接槽预分配可复用接收、首部输出、固定区间表与规则。 |
+| `Frame.CopyInput(source, offset, count)` | Copy only a bounded transport window into frame-owned input; used by opt-in TLS comparison lane. | 有界复制传输窗口到连接槽自有输入缓冲；用于可选 TLS 比较通道。 |
 | `Frame.Parse(end, request, headResponse)` | Validate ASCII metadata and framing in place. | 原地校验 ASCII 首部、边界与消息长度。 |
 | `Frames.ValidPath(path)` | Validate canonical ASCII path for route configuration. | 校验路由配置中的规范 ASCII 路径。 |
 | `--route` (host/path/upstream) | Up to 8 fixed routes including default, exact host + longest path segment prefix; bounded separate origin pools, multi-route rate configuration rejected. | 最多 8 条固定路由（含默认），精确 Host 与最长路径段匹配，独立有界上游连接池，多路由限流配置明确拒绝。 |
@@ -39,3 +40,5 @@ Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failur
 `TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` creates one fixed route policy. `Admit(nowMs)` uses trusted monotonic milliseconds and distinguishes `Allowed`, `RateLimited`, `InvalidTime`, `InvalidPolicy` through `LastDecision()`. 0/0 disables the limit; negative/mismatched/out-of-range configuration fails. `Reject()` records a pre-admission gateway rejection, `RecordRequestBytes()` counts actual admitted request body reads, `Complete(status, bytes)` records a fully sent admitted response, `RecordFailure()` records an admitted exchange that did not complete exactly once. Aggregate metrics include active/peak downstream slots and configured capacity. Metrics must not expose request paths, credentials, body content or unbounded labels.
 
 单个固定路由使用可信单调时钟；0/0 禁用限流，错误配置失败。429 不访问上游，整数速率输出 Retry-After: 1；请求字节统计实际读取的已放行请求体，完成计数仅包含完整发送的已放行响应及其状态，失败单独计数。拒绝、限流各独立计数，无 IP 字典和请求内容输出。
+
+Separate opt-in static Linux x64 `MainTls.wang` uses Wang native TLS 1.3, explicit DER CA and DNS/IP verification; buffered serial HTTP only. No plaintext fallback, no replay, no TLS ingress. See README and bench receipt. / 独立可选 TLS 通道仅为静态 Linux x64 串行有界比较，不表示事件网关 TLS 并发支持。
