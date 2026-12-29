@@ -128,7 +128,7 @@ def main():
             if hold:hold.close()
             if idle:idle.close()
             a.release.set();p.close()
-        for flags in (["--mode","serial"],["--failure-threshold","1"],["--health-probe-path","/health"],["--tls-name","localhost","--tls-ca","none"]):
+        for flags in (["--mode","serial"],["--failure-cooldown-ms","100"],["--health-probe-ms","1000"],["--tls-name","localhost","--tls-ca","none"]):
             x=subprocess.run([str(binary),"--upstream",a.endpoint(),"--reload-file","routes.manifest",*flags],cwd=root,capture_output=True,timeout=2);assert x.returncode==2
     for o in (a,b,c):o.close()
 if __name__=="__main__":main()
