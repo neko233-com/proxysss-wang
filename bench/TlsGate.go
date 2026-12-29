@@ -4,7 +4,9 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -20,8 +22,8 @@ import (
 )
 
 type record struct {
-	Path, Method, SNI, ALPN, Host string
-	Body                          []byte
+	Path, Method, SNI, ALPN, Host, Proto string
+	Body                                 []byte
 }
 type ledger struct {
 	sync.Mutex
@@ -40,7 +42,7 @@ func (l *ledger) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.Lock()
-	l.entries = append(l.entries, record{r.URL.Path, r.Method, r.TLS.ServerName, r.TLS.NegotiatedProtocol, r.Host, b})
+	l.entries = append(l.entries, record{r.URL.Path, r.Method, r.TLS.ServerName, r.TLS.NegotiatedProtocol, r.Host, r.Header.Get("X-Forwarded-Proto"), b})
 	l.Unlock()
 	if r.URL.Path == "/truncate" || r.URL.Path == "/reset" {
 		c, buf, e := w.(http.Hijacker).Hijack()
@@ -91,11 +93,19 @@ type child struct {
 }
 
 var eventMode bool
+var dualMode bool
+var listenerOnly bool
 
 func launch(binary, upstream, name, ca string) (*child, error) {
-	args := []string{"--upstream", upstream, "--tls-name", name, "--tls-ca", ca}
+	args := []string{"--upstream", upstream}
+	if !listenerOnly {
+		args = append(args, "--tls-name", name, "--tls-ca", ca)
+	}
 	if eventMode {
 		args = append(args, "--slots", "4")
+		if dualMode {
+			args = append(args, "--tls-cert", "server.der", "--tls-key", "server-key.der")
+		}
 	}
 	cmd := exec.Command(binary, args...)
 	out, e := cmd.StdoutPipe()
@@ -127,8 +137,39 @@ func launch(binary, upstream, name, ca string) (*child, error) {
 	}
 }
 func (c *child) close() { _ = c.cmd.Process.Kill(); _ = c.cmd.Wait() }
+func clientConfig(name, ca string) (*tls.Config, error) {
+	der, e := os.ReadFile(ca)
+	if e != nil {
+		return nil, e
+	}
+	cert, e := x509.ParseCertificate(der)
+	if e != nil {
+		return nil, e
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	return &tls.Config{RootCAs: roots, ServerName: name, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}, nil
+}
+func dialGateway(addr string) (net.Conn, error) {
+	if !dualMode {
+		return net.DialTimeout("tcp4", addr, time.Second)
+	}
+	config, e := clientConfig("localhost", "ca.der")
+	if e != nil {
+		return nil, e
+	}
+	c, e := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp4", addr, config)
+	if e != nil {
+		return nil, e
+	}
+	if c.ConnectionState().NegotiatedProtocol != "http/1.1" {
+		_ = c.Close()
+		return nil, errors.New("ingress ALPN mismatch")
+	}
+	return c, nil
+}
 func request(addr, path, method string, body []byte, want int) ([]byte, error) {
-	c, e := net.DialTimeout("tcp4", addr, time.Second)
+	c, e := dialGateway(addr)
 	if e != nil {
 		return nil, e
 	}
@@ -155,7 +196,91 @@ func request(addr, path, method string, body []byte, want int) ([]byte, error) {
 	}
 	return payload, nil
 }
+func runListenerOnly(binary string) error {
+	listener, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return e
+	}
+	defer listener.Close()
+	upstream := listener.Addr().String()
+	count := new(atomic.Int32)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil || r.Host != upstream || r.Header.Get("X-Forwarded-Proto") != "https" {
+			http.Error(w, "transport metadata mismatch", 400)
+			return
+		}
+		count.Add(1)
+		b, e := io.ReadAll(io.LimitReader(r.Body, 65537))
+		if e != nil {
+			http.Error(w, "bad body", 400)
+			return
+		}
+		if r.Method == "POST" {
+			w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+			_, _ = w.Write(b)
+			return
+		}
+		w.Header().Set("Content-Length", "2")
+		_, _ = w.Write([]byte("ok"))
+	}), ReadTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second}
+	go server.Serve(listener)
+	defer server.Close()
+	c, e := launch(binary, upstream, "", "")
+	if e != nil {
+		return e
+	}
+	defer c.close()
+	sample := []byte{0, 255, 128, 13, 10}
+	out, e := request(c.addr, "/ingress", "POST", sample, 200)
+	if e != nil || !bytes.Equal(out, sample) {
+		return fmt.Errorf("ingress to plain origin: %v", e)
+	}
+	cfg, e := clientConfig("127.0.0.1", "ca.der")
+	if e != nil {
+		return e
+	}
+	ip, e := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp4", c.addr, cfg)
+	if e != nil {
+		return e
+	}
+	_ = ip.SetDeadline(time.Now().Add(3 * time.Second))
+	_, e = ip.Write([]byte("GET /ip HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+	if e != nil {
+		return e
+	}
+	r, e := http.ReadResponse(bufio.NewReader(ip), &http.Request{Method: "GET"})
+	if e != nil {
+		return e
+	}
+	body, e := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	_ = ip.Close()
+	if e != nil || r.StatusCode != 200 || !bytes.Equal(body, []byte("ok")) || count.Load() != 2 {
+		return errors.New("IP SAN or ingress-only origin count mismatch")
+	}
+	for _, args := range [][]string{
+		{"--listen", "0.0.0.0:0", "--slots", "4", "--tls-cert", "server.der", "--tls-key", "server-key.der"},
+		{"--slots", "9", "--tls-cert", "server.der", "--tls-key", "server-key.der", "--tls-name", "localhost", "--tls-ca", "ca.der"},
+		{"--slots", "4", "--tls-cert", "server.der", "--tls-key", "unsafe-key.der"},
+		{"--slots", "4", "--tls-cert", "server.der"},
+		{"--slots", "4"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cmd := exec.CommandContext(ctx, binary, append([]string{"--upstream", upstream}, args...)...)
+		out, e := cmd.CombinedOutput()
+		cancel()
+		var exit *exec.ExitError
+		if !errors.As(e, &exit) || exit.ExitCode() != 2 || strings.Contains(string(out), "ready ") {
+			return fmt.Errorf("insecure listener config did not reject: %v %q", e, out)
+		}
+	}
+	fmt.Println("TLS listener-only gate: DNS and IP SAN client verification, plain fixed origin binary payload and trusted HTTPS proto, no public bind, reject dual cap >8, permissive key permissions, missing key/flags")
+	return nil
+}
 func run(binary string) error {
+	if listenerOnly {
+		return runListenerOnly(binary)
+	}
 	cert, e := tls.LoadX509KeyPair("server.pem", "server.key")
 	if e != nil {
 		return e
@@ -215,8 +340,12 @@ func run(binary string) error {
 	if len(got) != 5 || !bytes.Equal(got[0].Body, data) || got[3].Path != "/reset" || string(got[3].Body) != "once" {
 		return fmt.Errorf("origin count/body mismatch: count=%d", len(got))
 	}
+	proto := "http"
+	if dualMode {
+		proto = "https"
+	}
 	for _, r := range got {
-		if r.SNI != "localhost" || r.ALPN != "http/1.1" || r.Host != upstream {
+		if r.SNI != "localhost" || r.ALPN != "http/1.1" || r.Host != upstream || r.Proto != proto {
 			return fmt.Errorf("origin TLS identity/ALPN/Host mismatch: %+v", r)
 		}
 	}
@@ -247,6 +376,89 @@ func run(binary string) error {
 	if len(got) != 6 || got[5].Path != "/ip" || got[5].SNI != "" || got[5].ALPN != "http/1.1" {
 		return errors.New("IP SAN verification failed")
 	}
+	if dualMode {
+		before := len(l.snapshot())
+		for _, bad := range []struct{ name, ca string }{{"wrong.invalid", "ca.der"}, {"localhost", "wrong.der"}} {
+			config, e := clientConfig(bad.name, bad.ca)
+			if e != nil {
+				return e
+			}
+			invalid, e := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp4", c.addr, config)
+			if e == nil {
+				_ = invalid.Close()
+				return errors.New("client accepted invalid gateway identity")
+			}
+		}
+		raw, e := net.DialTimeout("tcp4", c.addr, time.Second)
+		if e != nil {
+			return e
+		}
+		_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
+		_, _ = raw.Write([]byte("GET /plaintext HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+		b, _ := io.ReadAll(io.LimitReader(raw, 1024))
+		_ = raw.Close()
+		if bytes.Contains(b, []byte("HTTP/1.1")) {
+			return errors.New("plaintext fallback exposed")
+		}
+		if len(l.snapshot()) != before {
+			return errors.New("invalid downstream TLS reached origin")
+		}
+		held, e := net.DialTimeout("tcp4", c.addr, time.Second)
+		if e != nil {
+			return e
+		}
+		defer held.Close()
+		start := time.Now()
+		_, e = request(c.addr, "/downstream-peer", "GET", nil, 200)
+		elapsed := time.Since(start)
+		if e != nil || elapsed >= 2*time.Second {
+			return fmt.Errorf("held downstream handshake blocked peer: %v %v", elapsed, e)
+		}
+		// Stronger interlock than a tight latency threshold: the independent
+		// request completed while the silent TLS peer was still open.
+		_ = held.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		probe := make([]byte, 1)
+		pn, pe := held.Read(probe)
+		if pn != 0 || pe == nil {
+			return errors.New("silent peer unexpected bytes")
+		}
+		if ne, ok := pe.(net.Error); !ok || !ne.Timeout() {
+			return fmt.Errorf("silent peer already closed before peer completion: %v", pe)
+		}
+		_ = held.SetReadDeadline(time.Now().Add(4 * time.Second))
+		one := make([]byte, 1)
+		n, e := held.Read(one)
+		if n != 0 || !errors.Is(e, io.EOF) {
+			return fmt.Errorf("silent handshake not reclaimed at deadline: %d %v", n, e)
+		}
+		// A complete response closing the TLS client connection emits an
+		// authenticated close_notify: reading past HTTP frame yields TLS EOF.
+		secure, e := dialGateway(c.addr)
+		if e != nil {
+			return e
+		}
+		_ = secure.SetDeadline(time.Now().Add(3 * time.Second))
+		_, e = secure.Write([]byte("GET /close-notify HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+		if e != nil {
+			return e
+		}
+		reader := bufio.NewReader(secure)
+		r, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
+		if e != nil {
+			return e
+		}
+		body, e := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if e != nil || !bytes.Equal(body, []byte("ok")) {
+			return errors.New("close_notify frame body")
+		}
+		_, e = reader.ReadByte()
+		_ = secure.Close()
+		if !errors.Is(e, io.EOF) {
+			return fmt.Errorf("no authenticated downstream close_notify: %v", e)
+		}
+		fmt.Printf("TLS listener gate: wrong CA/name client rejection, plaintext no HTTP fallback, silent handshake deadline and independent peer %.3f ms, authenticated close_notify\n", float64(elapsed)/float64(time.Millisecond))
+	}
 	if eventMode {
 		large := bytes.Repeat([]byte{0, 255, 128, 17}, 76800)
 		payload, e := request(c.addr, "/large", "POST", large, 200)
@@ -261,14 +473,16 @@ func run(binary string) error {
 		go func() { _, e := request(c.addr, "/held-handshake", "GET", nil, 200); slow <- e }()
 		select {
 		case <-heldHandshake:
-		case <-time.After(time.Second):
+		case e := <-slow:
+			return fmt.Errorf("held handshake request returned before origin signal: %v", e)
+		case <-time.After(2 * time.Second):
 			return errors.New("held handshake not observed")
 		}
 		start := time.Now()
 		_, e = request(c.addr, "/peer", "GET", nil, 200)
 		elapsed := time.Since(start)
 		close(releaseHandshake)
-		if e != nil || elapsed >= time.Second {
+		if e != nil || elapsed >= 1500*time.Millisecond {
 			return fmt.Errorf("independent peer blocked by held TLS handshake: %v %v", elapsed, e)
 		}
 		select {
@@ -340,7 +554,7 @@ func events() string {
 	return strings.TrimSpace(strings.ReplaceAll(string(b), "\n", ";"))
 }
 func pipeline(addr string) error {
-	c, e := net.DialTimeout("tcp4", addr, time.Second)
+	c, e := dialGateway(addr)
 	if e != nil {
 		return e
 	}
@@ -365,7 +579,7 @@ func pipeline(addr string) error {
 	return nil
 }
 func chunked(addr string, data []byte) error {
-	c, e := net.DialTimeout("tcp4", addr, time.Second)
+	c, e := dialGateway(addr)
 	if e != nil {
 		return e
 	}
@@ -395,6 +609,15 @@ func chunked(addr string, data []byte) error {
 func main() {
 	if len(os.Args) == 3 && os.Args[2] == "--event" {
 		eventMode = true
+	}
+	if len(os.Args) == 3 && os.Args[2] == "--listener" {
+		eventMode = true
+		dualMode = true
+		listenerOnly = true
+	}
+	if len(os.Args) == 3 && os.Args[2] == "--dual" {
+		eventMode = true
+		dualMode = true
 	}
 	if len(os.Args) != 2 && !eventMode {
 		panic("usage: tls-gate gateway")

@@ -24,6 +24,11 @@ class EventPipe {
         self.session=Net.TlsOpenClient(config,name);self.drive=true;self.interest=2;
         return self.session>0;
     }
+    fn BeginServer(socket:int64,config:int64)->bool{
+        self.socket=socket;self.inputStart=0;self.inputEnd=0;self.outputStart=0;self.outputEnd=0;self.pendingPlain=0;
+        self.session=Net.TlsOpenServer(config);self.drive=true;self.interest=1;
+        return self.session>0;
+    }
     fn Fail()->int32{self.drive=false;return -2;}
     // Flush at most one ciphertext window per step. 1 fully drained,
     // 0 made bounded progress (drive again), -1 would block, -2 failure.
@@ -95,6 +100,7 @@ fn NewPipe()->EventPipe{return new EventPipe{socket:-1,session:-1,input:Bytes.Ne
 pub class TlsProvider implements transport.Provider {
     pipes:List<EventPipe>;
     config:int64;
+    serverConfig:int64;
     name:string;
     fn Configure(name:string,caPath:string,capacity:int32)->bool{
         if(self.config>0||name.Len()<1||name.Len()>253||name.Contains(":")||capacity<1||capacity>16){return false;}
@@ -110,6 +116,24 @@ pub class TlsProvider implements transport.Provider {
         for i in 0..capacity{self.pipes.Push(NewPipe());}
         return true;
     }
+    fn ConfigureServer(certPath:string,keyPath:string,capacity:int32)->bool{
+        if(self.serverConfig>0||capacity<1||capacity>16||self.pipes.Len()+capacity>16){return false;}
+        const certStat=Sys.FsStat(certPath,false);const keyStat=Sys.FsStat(keyPath,false);
+        const certMeta=Json.Get(certStat,"value");const keyMeta=Json.Get(keyStat,"value");
+        const certSize=Json.AsI64(Json.Get(certMeta,"size"));const keySize=Json.AsI64(Json.Get(keyMeta,"size"));
+        // Require regular explicit local files; key must not be readable by
+        // group/other. Never print the paths, contents or key material.
+        if(!Json.AsBool(Json.Get(certStat,"ok"))||!Json.AsBool(Json.Get(keyStat,"ok"))||!Json.AsBool(Json.Get(certMeta,"is_file"))||!Json.AsBool(Json.Get(keyMeta,"is_file"))||certSize<1||certSize>16384||keySize<1||keySize>16384||Json.AsI64(Json.Get(keyMeta,"permissions"))%64!=0){return false;}
+        const cert=Sys.FsReadByteBuf(certPath);const key=Sys.FsReadByteBuf(keyPath);
+        if(cert.Len()!=certSize||key.Len()!=keySize){for i in 0..key.Len(){key[i]=0;}return false;}
+        const config=Net.TlsServerConfig(cert,key);
+        // Wipe our transient key window. The TLS backend owns its required key.
+        for i in 0..key.Len(){key[i]=0;}
+        if(config<=0){return false;}self.serverConfig=config;
+        for i in 0..capacity{self.pipes.Push(NewPipe());}
+        return true;
+    }
+    fn BeginServer(index:int32,socket:int64)->bool{return self.pipes.Get(index).BeginServer(socket,self.serverConfig);}
     fn Begin(index:int32,socket:int64)->bool{return self.pipes.Get(index).Begin(socket,self.config,self.name);}
     fn Handshake(index:int32)->int32{return self.pipes.Get(index).Handshake();}
     fn Interest(index:int32)->int32{return self.pipes.Get(index).interest;}
@@ -149,4 +173,4 @@ pub class TlsProvider implements transport.Provider {
         if(n==-1){return -1;}if(n<=0){return -2;}return relay.AcceptInput(p.plain,n);
     }
 }
-pub fn New()->TlsProvider{const pipes:List<EventPipe> = List.New();return new TlsProvider{pipes:pipes,config:-1,name:""};}
+pub fn New()->TlsProvider{const pipes:List<EventPipe> = List.New();return new TlsProvider{pipes:pipes,config:-1,serverConfig:-1,name:""};}

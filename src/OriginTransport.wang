@@ -5,7 +5,9 @@ import "Chunks.wang" as chunks;
 @Version("1")
 pub interface Provider {
     fn Configure(name:string,caPath:string,capacity:int32)->bool;
+    fn ConfigureServer(certPath:string,keyPath:string,capacity:int32)->bool;
     fn Begin(index:int32,socket:int64)->bool;
+    fn BeginServer(index:int32,socket:int64)->bool;
     fn Handshake(index:int32)->int32;
     fn WriteFrame(index:int32,frame:frames.Frame)->int32;
     fn ReadFrame(index:int32,frame:frames.Frame)->int32;
@@ -18,7 +20,9 @@ pub interface Provider {
 }
 pub class Unavailable implements Provider {
     fn Configure(name:string,caPath:string,capacity:int32)->bool{return false;}
+    fn ConfigureServer(certPath:string,keyPath:string,capacity:int32)->bool{return false;}
     fn Begin(index:int32,socket:int64)->bool{return false;}
+    fn BeginServer(index:int32,socket:int64)->bool{return false;}
     fn Handshake(index:int32)->int32{return -2;}
     fn WriteFrame(index:int32,frame:frames.Frame)->int32{return -2;}
     fn ReadFrame(index:int32,frame:frames.Frame)->int32{return -2;}

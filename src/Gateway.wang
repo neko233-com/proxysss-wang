@@ -80,6 +80,8 @@ fn NewRoute(host:string,path:string,upstream:string,poolCapacity:int32,rate:int6
 class Gateway {
     routes:List<Route>;
     tlsOn:bool;
+    tlsDownOn:bool;
+    clientOffset:int32;
     policy:traffic.RoutePolicy;
     policyOn:bool;
     metricsMs:int64;
@@ -153,6 +155,7 @@ const WriteChunkedRequest:int32=12;
 const ReadChunkedResponse:int32=13;
 const WriteChunkedResponse:int32=14;
 const TlsHandshake:int32=15;
+const ClientHandshake:int32=16;
 class Slot {
     frame:frames.Frame;
     routeIndex:int32;
@@ -182,9 +185,10 @@ class Slot {
     exchangeDeadline:int64;
     pollHandle:int64;
     pollInterest:int32;
-    fn Begin(client:int64,now:int64){
+    fn Begin(client:int64,now:int64,config:Gateway,provider:transport.Provider){
         self.client=client;self.routeIndex=0;self.origin=-1;self.originUses=0;self.originReusable=false;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;self.chunkCounted=0;self.admitted=false;self.responseStatus=0;self.responseBytes=0;self.persistent=false;self.buffered=false;
         self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
+        if(config.tlsDownOn){if(!provider.BeginServer(self.slotIndex+config.clientOffset,client)){self.Finish(config,provider);return;}self.phase=ClientHandshake;}
     }
     fn CloseOrigin(config:Gateway,provider:transport.Provider,notify:bool){if(self.origin>0){if(config.tlsOn){provider.Drop(self.slotIndex,notify);}Net.Close(self.origin);self.origin=-1;}self.originReusable=false;}
     fn ReleaseOrigin(config:Gateway,provider:transport.Provider,now:int64){
@@ -192,7 +196,7 @@ class Slot {
         if(self.originReusable&&config.routes.Get(self.routeIndex).pool.Return(self.origin,self.originUses,now)){self.origin=-1;self.originReusable=false;}
         else{self.CloseOrigin(config,provider,true);}
     }
-    fn Finish(config:Gateway,provider:transport.Provider){if(self.admitted){config.policy.RecordFailure();self.admitted=false;}self.CloseOrigin(config,provider,false);if(self.client>0){Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;}
+    fn Finish(config:Gateway,provider:transport.Provider){if(self.admitted){config.policy.RecordFailure();self.admitted=false;}self.CloseOrigin(config,provider,false);if(self.client>0){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,false);}Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;}
     fn Error(config:Gateway,provider:transport.Provider,status:int32,now:int64){
         if(self.admitted){config.policy.RecordFailure();self.admitted=false;}else if(config.policyOn&&(status==400||status==404)){config.policy.Reject();}
         self.CloseOrigin(config,provider,false);self.persistent=false;self.carryLength=0;self.buffered=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;var ok=false;
@@ -204,20 +208,28 @@ class Slot {
         if(!ok){self.Finish(config,provider);return;}self.deadline=now+frames.Timeout;self.phase=5;
     }
     fn TerminalReady(config:Gateway,provider:transport.Provider,now:int64){
-        if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}
+        if(self.phase==ClientHandshake){self.Finish(config,provider);}
+        else if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}
         else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}
         else if(self.phase==3||self.phase==4||self.phase==6||self.phase==TlsHandshake||self.phase==WriteRequestChunk||self.phase==WriteChunkedRequest){self.Error(config,provider,502,now);}
         // After any response prefix may have been sent, never emit a second HTTP status.
         else{self.Finish(config,provider);}
     }
     fn OriginPhase()->bool{return self.phase==3||self.phase==4||self.phase==WriteRequestChunk||self.phase==ReadResponseChunk||self.phase==WriteChunkedRequest||self.phase==ReadChunkedResponse||self.phase==TlsHandshake;}
+    fn ClientPhase()->bool{return self.phase==1||self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest||self.phase==5||self.phase==WriteResponseChunk||self.phase==WriteChunkedResponse||self.phase==ClientHandshake;}
+    fn TransportDrive(config:Gateway,provider:transport.Provider)->bool{
+        if(config.tlsOn&&self.OriginPhase()){return provider.Drive(self.slotIndex);}
+        if(config.tlsDownOn&&self.ClientPhase()){return provider.Drive(self.slotIndex+config.clientOffset);}
+        return false;
+    }
     fn UpdateInterest(config:Gateway,provider:transport.Provider,table:Readiness,index:int32){
         var handle:int64=0;var interest:int32=0;
-        if(self.phase==1||self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest){handle=self.client;interest=1;}
+        if(self.phase==1||self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest||self.phase==ClientHandshake){handle=self.client;interest=1;}
         else if(self.phase==3||self.phase==6||self.phase==WriteRequestChunk||self.phase==WriteChunkedRequest){handle=self.origin;interest=2;}
         else if(self.phase==4||self.phase==ReadResponseChunk||self.phase==ReadChunkedResponse||self.phase==TlsHandshake){handle=self.origin;interest=1;}
         else if(self.phase==5||self.phase==WriteResponseChunk||self.phase==WriteChunkedResponse){handle=self.client;interest=2;}
         if(config.tlsOn&&self.OriginPhase()){interest=provider.Interest(self.slotIndex);}
+        if(config.tlsDownOn&&self.ClientPhase()){interest=provider.Interest(self.slotIndex+config.clientOffset);}
         if(handle!=self.pollHandle||interest!=self.pollInterest){table.Set(index,handle,interest);self.pollHandle=handle;self.pollInterest=interest;}
     }
     fn CompleteConnect(config:Gateway,provider:transport.Provider,now:int64)->bool{
@@ -244,7 +256,7 @@ class Slot {
     fn CompleteResponse(config:Gateway,provider:transport.Provider,now:int64){
         self.ReleaseOrigin(config,provider,now);
         if(self.admitted){config.policy.Complete(self.responseStatus,self.responseBytes);config.policy.RecordCompletionLatency(now-self.admittedAt);self.admitted=false;}
-        if(!self.persistent){self.Finish(config,provider);return;}
+        if(!self.persistent){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,true);}self.Finish(config,provider);return;}
         if(!self.frame.ResumeRequest(self.carry,self.carryLength)){self.Finish(config,provider);return;}
         self.buffered=self.carryLength>0;self.carryLength=0;self.phase=1;self.deadline=now+frames.Timeout;
     }
@@ -257,10 +269,15 @@ class Slot {
     }
     fn Step(config:Gateway,provider:transport.Provider,now:int64)->bool{
         if(self.phase==0){return false;}
-        if(now>=self.deadline){if(self.admitted){config.policy.RecordAdmittedTimeout();}if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config,provider);}else{self.Error(config,provider,502,now);}return true;}
+        if(now>=self.deadline){if(self.admitted){config.policy.RecordAdmittedTimeout();}if(self.phase==ClientHandshake){self.Finish(config,provider);}else if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config,provider);}else{self.Error(config,provider,502,now);}return true;}
+        if(self.phase==ClientHandshake){
+            const result=provider.Handshake(self.slotIndex+config.clientOffset);if(result==-1){return false;}
+            if(result!=1){self.Finish(config,provider);return true;}
+            self.phase=1;self.deadline=now+frames.Timeout;return true;
+        }
         if(self.phase==1){
             self.buffered=false;
-            const result=self.frame.ReadStep(self.client);if(result==-1){return false;}
+            var result:int32=0;if(config.tlsDownOn){result=provider.ReadFrame(self.slotIndex+config.clientOffset,self.frame);}else{result=self.frame.ReadStep(self.client);}if(result==-1){return false;}
             if(result==-2){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}return true;}
             if(result==0){return true;}
             self.head=self.frame.head;
@@ -315,7 +332,7 @@ class Slot {
             if(result==1){if(self.chunkRequest){self.AdvanceChunkRequest(config,provider,now);}else if(self.requestRemaining>0){self.phase=ReadRequestChunk;}else{self.frame.StartRead(false,self.head);self.phase=4;}}return true;
         }
         if(self.phase==ReadRequestChunk){
-            const count=self.frame.ReadChunk(self.client,self.requestRemaining);if(count==-1){return false;}
+            var count:int32=0;if(config.tlsDownOn){count=provider.ReadChunk(self.slotIndex+config.clientOffset,self.frame,self.requestRemaining);}else{count=self.frame.ReadChunk(self.client,self.requestRemaining);}if(count==-1){return false;}
             if(count<=0){self.Error(config,provider,400,now);return true;}
             self.requestRemaining-=count;if(self.admitted){config.policy.RecordRequestBytes(count as int64);}self.frame.StartChunk(count);self.phase=WriteRequestChunk;return true;
         }
@@ -324,7 +341,7 @@ class Slot {
             if(result==1){if(self.requestRemaining>0){self.phase=ReadRequestChunk;}else{self.frame.StartRead(false,self.head);self.phase=4;}}return true;
         }
         if(self.phase==ReadChunkedRequest){
-            const result=self.relay.ReadStep(self.client);self.CountChunkRequest(config);if(result==-1){return false;}
+            var result:int32=0;if(config.tlsDownOn){result=provider.ReadRelay(self.slotIndex+config.clientOffset,self.relay);}else{result=self.relay.ReadStep(self.client);}self.CountChunkRequest(config);if(result==-1){return false;}
             if(result==-2){self.Error(config,provider,400,now);return true;}if(result==1){self.phase=WriteChunkedRequest;}else if(result==2){self.AdvanceChunkRequest(config,provider,now);}return true;
         }
         if(self.phase==WriteChunkedRequest){
@@ -361,10 +378,10 @@ class Slot {
             if(result==1){self.phase=WriteChunkedResponse;}else if(result==2){self.AdvanceChunkResponse(config,provider,now);}return true;
         }
         if(self.phase==WriteChunkedResponse){
-            const result=self.relay.WriteStep(self.client);if(result==-1){return false;}if(result==-2){self.Finish(config,provider);return true;}
+            var result:int32=0;if(config.tlsDownOn){result=provider.WriteRelay(self.slotIndex+config.clientOffset,self.relay);}else{result=self.relay.WriteStep(self.client);}if(result==-1){return false;}if(result==-2){self.Finish(config,provider);return true;}
             if(result>0){self.AdvanceChunkResponse(config,provider,now);}return true;
         }
-        const result=self.frame.WriteStep(self.client);if(result==-1){return false;}
+        var result:int32=0;if(config.tlsDownOn){result=provider.WriteFrame(self.slotIndex+config.clientOffset,self.frame);}else{result=self.frame.WriteStep(self.client);}if(result==-1){return false;}
         if(result==-2){self.Finish(config,provider);return true;}
         if(result==1){
             if(self.chunkResponse){self.AdvanceChunkResponse(config,provider,now);return true;}
@@ -377,7 +394,7 @@ class Slot {
 fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,bound:string){
     const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),routeIndex:0,slotIndex:i,relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}
     const table=new Readiness{data:Bytes.New((capacity+1)*16)};
-    const window=table.data;
+    const window=table.data;const secure=config.tlsOn||config.tlsDownOn;
     Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;var peak:int32=0;var nextMetrics=Time.NowUs()/1000+config.metricsMs;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
@@ -386,8 +403,8 @@ fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,
             const slot=slots.Get(j);
             if(slot.phase==1&&slot.buffered){slot.Step(config,provider,Time.NowUs()/1000);}
             if(slot.phase==2){slot.Step(config,provider,Time.NowUs()/1000);}
-            if(config.tlsOn&&slot.OriginPhase()&&provider.Drive(slot.slotIndex)){slot.Step(config,provider,Time.NowUs()/1000);}
-            if(config.tlsOn&&slot.OriginPhase()&&provider.Drive(slot.slotIndex)){nearest=tick;}
+            if(secure&&slot.TransportDrive(config,provider)){slot.Step(config,provider,Time.NowUs()/1000);}
+            if(secure&&slot.TransportDrive(config,provider)){nearest=tick;}
             if(slot.phase==0){free=true;}else{active+=1;nearest=Math.Imin(nearest,slot.deadline);}
             slot.UpdateInterest(config,provider,table,j+1);
         }
@@ -403,7 +420,7 @@ fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,
             if(slot.phase!=0){
                 const ready=table.Ready(index+1);const now=Time.NowUs()/1000;
                 if(ready>=16){Fail("invalid registered socket");return;}
-                if(ready>0||now>=slot.deadline||slot.buffered||(config.tlsOn&&slot.OriginPhase()&&provider.Drive(slot.slotIndex))){const progressed=slot.Step(config,provider,now);if(!progressed&&ready>=4&&!(config.tlsOn&&slot.OriginPhase()&&provider.Drive(slot.slotIndex))){slot.TerminalReady(config,provider,now);}if(slot.phase==2){slot.Step(config,provider,Time.NowUs()/1000);}}
+                if(ready>0||now>=slot.deadline||slot.buffered||(secure&&slot.TransportDrive(config,provider))){const progressed=slot.Step(config,provider,now);if(!progressed&&ready>=4&&!(secure&&slot.TransportDrive(config,provider))){slot.TerminalReady(config,provider,now);}if(slot.phase==2){slot.Step(config,provider,Time.NowUs()/1000);}}
             }
         }
         cursor=(cursor+1)%capacity;
@@ -411,7 +428,7 @@ fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,
         if(listenerReady>=4){Fail("listener readiness error");return;}
         if(listenerReady>0){
             var accepted=0;
-            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(slot.phase==0){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,Time.NowUs()/1000);accepted+=1;}}}
+            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(slot.phase==0){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,Time.NowUs()/1000,config,provider);accepted+=1;}}}
             if(config.metricsMs>0&&accepted>0){var current:int32=0;for j in 0..capacity{if(slots.Get(j).phase!=0){current+=1;}}if(current>peak){peak=current;}}
         }
     }
@@ -425,22 +442,24 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
 }
 
 pub fn Main(provider:transport.Provider,requireTls:bool){
-    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var serial=false;var tlsName="";var tlsCa="";var i:int32=0;const routeSpecs:List<string> = List.New();
+    const args=os.args();var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var i:int32=0;const routeSpecs:List<string> = List.New();
     while(i<args.Len()){
         const key=args.Get(i);if(key=="--version"){Io.Println("proxysss-wang 0.1.0");return;}
         if(i+1>=args.Len()){Fail("missing flag value");return;}
         i+=1;const value=args.Get(i);
-        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--tls-name"){tlsName=value;}else if(key=="--tls-ca"){tlsCa=value;}else if(key=="--route"){if(routeSpecs.Len()>=7||value.Len()>4500){Fail("at most 8 configured routes");return;}routeSpecs.Push(value);}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{Fail("mode must be event or serial");return;}}else if(key=="--rate"){rate=Decimal(value,1000000);if(rate<0){Fail("rate must be 0..1000000 requests/s");return;}}else if(key=="--burst"){burst=Decimal(value,1000000);if(burst<0){Fail("burst must be 0..1000000 requests");return;}}else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){Fail("metrics interval must be 0 or 1000..60000 ms");return;}}else if(key=="--origin-pool"){const parsed=Decimal(value,32);if(parsed<0){Fail("origin pool must be 0..32");return;}originPool=parsed as int32;}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--host"){host=value.ToLower();}else if(key=="--path"){prefix=value;}else if(key=="--tls-name"){tlsName=value;}else if(key=="--tls-ca"){tlsCa=value;}else if(key=="--tls-cert"){tlsCert=value;}else if(key=="--tls-key"){tlsKey=value;}else if(key=="--route"){if(routeSpecs.Len()>=7||value.Len()>4500){Fail("at most 8 configured routes");return;}routeSpecs.Push(value);}else if(key=="--mode"){if(value=="serial"){serial=true;}else if(value=="event"){serial=false;}else{Fail("mode must be event or serial");return;}}else if(key=="--rate"){rate=Decimal(value,1000000);if(rate<0){Fail("rate must be 0..1000000 requests/s");return;}}else if(key=="--burst"){burst=Decimal(value,1000000);if(burst<0){Fail("burst must be 0..1000000 requests");return;}}else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){Fail("metrics interval must be 0 or 1000..60000 ms");return;}}else if(key=="--origin-pool"){const parsed=Decimal(value,32);if(parsed<0){Fail("origin pool must be 0..32");return;}originPool=parsed as int32;}else if(key=="--slots"){const parsed=Decimal(value,32);if(parsed<1){Fail("slots must be 1..32");return;}capacity=parsed as int32;}else{Fail("unknown option");return;}
         i+=1;
     }
     if(!Loopback(listen,true)||!RouteValid(host,prefix,upstream)){Fail("require explicit loopback upstream, valid host and path");return;}
     if((rate==0)!=(burst==0)){Fail("rate and burst must both be positive or both zero");return;}
-    const tlsOn=tlsName!=""||tlsCa!="";
-    if(requireTls&&!tlsOn){Fail("TLS event binary requires explicit name and CA");return;}
-    if(tlsOn){
-        if(tlsName==""||tlsCa==""||serial||originPool>0||routeSpecs.Len()>0||capacity>16){Fail("TLS requires explicit name/CA, event mode, one route, no pool, <=16 slots");return;}
-        if(!provider.Configure(tlsName,tlsCa,capacity)){Fail("TLS unavailable or invalid configuration; use explicit native TLS event binary");return;}
+    const tlsOn=tlsName!=""||tlsCa!="";const tlsDownOn=tlsCert!=""||tlsKey!="";
+    if(requireTls&&!tlsOn&&!tlsDownOn){Fail("TLS event binary requires explicit TLS options");return;}
+    if(tlsOn||tlsDownOn){
+        if(serial||originPool>0||routeSpecs.Len()>0||capacity>16||(tlsOn&&tlsDownOn&&capacity>8)){Fail("TLS requires event mode, one route, no pool, <=16 slots (dual <=8)");return;}
+        if(tlsOn&&(tlsName==""||tlsCa==""||!provider.Configure(tlsName,tlsCa,capacity))){Fail("TLS upstream unavailable or invalid configuration");return;}
+        if(tlsDownOn&&(tlsCert==""||tlsKey==""||!provider.ConfigureServer(tlsCert,tlsKey,capacity))){Fail("TLS listener unavailable or invalid certificate/key configuration");return;}
     }
+    var clientOffset:int32=0;if(tlsOn&&tlsDownOn){clientOffset=capacity;}
     var policyOn=rate>0||metricsMs>0;
     if(serial&&(originPool>0||policyOn)){Fail("origin pool and traffic policy require event mode");return;}
     const policy=traffic.NewRoutePolicy(0,0,Time.NowUs()/1000);if(!policy.Valid()){Fail("invalid traffic policy");return;}
@@ -465,7 +484,8 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     for i in 0..routes.Len(){if(routes.Get(i).upstream==listen){Fail("self upstream");return;}}
     const listener=Net.TcpListen(listen);
     const bound=Net.LocalAddr(listener);for i in 0..routes.Len(){if(bound==routes.Get(i).upstream){Net.Close(listener);Fail("self upstream");return;}}
-    const gateway=new Gateway{routes:routes,tlsOn:tlsOn,policy:policy,policyOn:policyOn,metricsMs:metricsMs,proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
+    var proto=b"\r\nX-Forwarded-Proto: http\r\n";if(tlsDownOn){proto=b"\r\nX-Forwarded-Proto: https\r\n";}
+    const gateway=new Gateway{routes:routes,tlsOn:tlsOn,tlsDownOn:tlsDownOn,clientOffset:clientOffset,policy:policy,policyOn:policyOn,metricsMs:metricsMs,proto:proto,bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
     if(serial){const server=new Serial{frame:frames.New()};Sys.OsStdioWrite("stdout","ready "+bound+"\n");while(true){const conn=Net.TcpAccept(listener);if(conn>0){server.Serve(conn,gateway);Net.Close(conn);}}}
     else{Run(listener,gateway,provider,capacity,bound);}
 }
