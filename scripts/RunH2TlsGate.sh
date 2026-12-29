@@ -12,12 +12,12 @@ trap 'rm -rf "$scratch"' EXIT
 cp -c "$WANG_BIN" "$scratch/wang"
 if [[ -n "${WANG_COMPILER_SHA256:-}" && "$(shasum -a 256 "$scratch/wang"|awk '{print $1}')" != "$WANG_COMPILER_SHA256" ]];then echo "gate=driver result=DEFERRED reason=compiler_changed_before_freeze" >&2;exit 3;fi
 "$scratch/wang" check src/MainH2Tls.wang
-"$scratch/wang" build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/gateway"
+CWANG=1 "$scratch/wang" build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/gateway"
 if [[ "$mode" != --secure ]]; then
     : "${WANG_H2_STATIC_ARCHIVE:?set trusted standalone H2 x64 archive}"
     : "${WANG_H2_UNWIND_ARCHIVE:?set Rust standalone unwind archive}"
     "$scratch/wang" check src/MainH2.wang
-    "$scratch/wang" build-bin src/MainH2.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/clear"
+    CWANG=1 "$scratch/wang" build-bin src/MainH2.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/clear"
     if [[ "$mode" == --lazy ]]; then
         GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/gate" bench/H2LazyGate.go
         shasum -a 256 bench/H2LazyGate.go

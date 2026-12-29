@@ -18,7 +18,7 @@ CC_x86_64_unknown_linux_musl="$tlsdir/cc-musl" AR_x86_64_unknown_linux_musl="$tl
 export WANG_TLS_STATIC_ARCHIVE="$scratch/target/x86_64-unknown-linux-musl/release/libwang_tls_static_proof.a"
 export WANG_TLS_UNWIND_ARCHIVE="$(rustc --print target-libdir --target x86_64-unknown-linux-musl)/self-contained/libunwind.a"
 mkdir "$scratch/run"
-"$scratch/wang" build-bin src/MainTlsEvent.wang --no-plugins --target linux -o "$scratch/run/gateway"
+CWANG=1 "$scratch/wang" build-bin src/MainTlsEvent.wang --no-plugins --target linux -o "$scratch/run/gateway"
 if [[ "$mode" != --http1-regression-only ]];then
  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/run/tls-route-gate" bench/TlsRouteGate.go
  shasum -a 256 "$scratch/run/tls-route-gate"
@@ -32,7 +32,7 @@ if [[ "$mode" == --regression || "$mode" == --http1-regression-only ]];then
  shasum -a 256 "$scratch/run/http1-tls" "$scratch/run/certgen"
 fi
 if [[ "$mode" == --regression ]];then
- "$scratch/wang" build-bin src/MainWss.wang --no-plugins --target linux -o "$scratch/run/wss"
+ CWANG=1 "$scratch/wang" build-bin src/MainWss.wang --no-plugins --target linux -o "$scratch/run/wss"
  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/run/ws-tls" bench/WssGate.go
  shasum -a 256 "$scratch/run/wss/proxysss-wang" "$scratch/run/ws-tls"
 fi

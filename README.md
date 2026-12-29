@@ -2,8 +2,10 @@
 
 An experimental Wang-native reverse proxy for web and game API workloads. It is not yet a replacement for the full Rust proxysss feature set.
 
+**Toolchain policy:** ordinary validation explicitly uses `CWANG=0`, never silently falls back to `CWANG=1`. Bounded stock providers do not yet establish that every gateway mode builds. Existing operator archive TLS/H2/H3/QUIC gates use explicit `CWANG=1` only as separate temporary compatibility diagnostics; official secure transports must ultimately support stock `CWANG=0`. Historical hosted verification is not a stock proof.
+
 ```sh
-wang build-bin src/Main.wang --backend native --no-plugins -o build
+CWANG=0 wang build-bin src/Main.wang --backend native --no-plugins -o build
 ./build/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:3000 --host localhost --path /api
 python3 scripts/Smoke.py build/proxysss-wang
 python3 scripts/PoolSmoke.py build/proxysss-wang

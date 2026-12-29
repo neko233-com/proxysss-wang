@@ -17,7 +17,7 @@ mkdir "$scratch/run"
 entry=src/MainTls.wang
 if [[ "${1:-}" == "--event" || "${1:-}" == "--dual" || "${1:-}" == "--listener" || "${1:-}" == "--drain" ]]; then entry=src/MainTlsEvent.wang; fi
 if [[ "${1:-}" == "--wss" || "${1:-}" == "--wss-dual" ]]; then entry=src/MainWss.wang; fi
-"$scratch/wang" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/run/gateway"
+CWANG=1 "$scratch/wang" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/run/gateway"
 file "$scratch/run/gateway/proxysss-wang"
 shasum -a 256 "$scratch/run/gateway/proxysss-wang" "$WANG_TLS_STATIC_ARCHIVE"
 gatefile=bench/TlsGate.go

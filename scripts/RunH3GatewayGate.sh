@@ -24,8 +24,8 @@ export WANG_H3_UNWIND_ARCHIVE="$(rustc --print target-libdir --target x86_64-unk
 "$scratch/wang" check src/MainH3.wang
 if [[ "$mode" == --lifecycle ]];then probe=bench/H3LifecycleProbe.wang;gate=bench/H3LifecycleGate.sh;else probe=bench/H3PolicyProbe.wang;gate=bench/H3GatewayGate.sh;fi
 "$scratch/wang" check "$probe"
-"$scratch/wang" build-bin src/MainH3.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/proxy"
-"$scratch/wang" build-bin "$probe" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/policy"
+CWANG=1 "$scratch/wang" build-bin src/MainH3.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/proxy"
+CWANG=1 "$scratch/wang" build-bin "$probe" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/policy"
 rust_peer="$scratch/target/x86_64-unknown-linux-musl/release/wang_h3_proof"
 certgen="$scratch/target/x86_64-unknown-linux-musl/release/examples/ephemeral_cert"
 shasum -a 256 src/MuxRequestPolicy.wang src/Frames.wang

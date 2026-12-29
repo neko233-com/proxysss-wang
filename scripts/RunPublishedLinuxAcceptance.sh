@@ -16,7 +16,7 @@ case "$group" in all|static|static-pressure|http1|udp|held) ;; *) exit 2;; esac
 : "${PROXY_COMMIT:?set exact verified public source commit}"
 [[ "$PROXY_COMMIT" =~ ^[0-9a-f]{40}$ && "$(git rev-parse "$PROXY_COMMIT^{commit}")" == "$PROXY_COMMIT" ]]
 actual=$(shasum -a 256 "$WANG_BIN"|awk '{print $1}');[[ "$actual" == "$WANG_COMPILER_SHA256" ]]
-echo "proxy_source=$PROXY_COMMIT compiler_sha256=$actual group=$group"
+echo "proxy_source=$PROXY_COMMIT compiler_sha256=$actual group=$group cwang=0"
 # Pinned known cached Python-capable image candidate. No install/pull fallback;
 # report UNSUPPORTED inside container if interpreter absent. Caller may specify
 # a different existing cached image (verified ID and architecture in receipt).
@@ -62,7 +62,7 @@ reuse(){
    cp "$artifact" "$scratch/bin/$name";chmod u+x "$scratch/bin/$name";echo "artifact=$name reuse_source=$ref compiler=$compiler"
  else
    [[ "$(shasum -a 256 "$WANG_BIN"|awk '{print $1}')" == "$actual" ]]
-   (cd "$scratch/source"; "$WANG_BIN" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/$name-build")
+   (cd "$scratch/source"; CWANG=0 "$WANG_BIN" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/$name-build")
    [[ "$(shasum -a 256 "$WANG_BIN"|awk '{print $1}')" == "$actual" ]]
    cp "$scratch/$name-build/proxysss-wang" "$scratch/bin/$name";rm -rf "$scratch/$name-build"
  fi
@@ -87,7 +87,7 @@ if [[ "$group" == all || "$group" == held ]];then
  git -C "$WANG_SOURCE" show "$WANG_CORE_COMMIT:tests/fixtures/HeldByteReaderProbe.wang" > "$scratch/HeldByteReaderProbe.wang"
  echo "held_fixture_source=$WANG_CORE_COMMIT";shasum -a 256 "$scratch/HeldByteReaderProbe.wang"
  [[ "$(shasum -a 256 "$WANG_BIN"|awk '{print $1}')" == "$actual" ]]
- (cd "$scratch"; "$WANG_BIN" build-bin HeldByteReaderProbe.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/held-build")
+ (cd "$scratch"; CWANG=0 "$WANG_BIN" build-bin HeldByteReaderProbe.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/held-build")
  [[ "$(shasum -a 256 "$WANG_BIN"|awk '{print $1}')" == "$actual" ]]
  cp "$scratch/held-build/HeldByteReaderProbe" "$scratch/bin/held";rm -rf "$scratch/held-build"
  shasum -a 256 "$scratch/bin/held";file "$scratch/bin/held"

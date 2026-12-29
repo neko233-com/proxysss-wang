@@ -11,6 +11,10 @@ description: Build, configure, test, profile, or extend the Wang-native fixed lo
 2. Use the source-built Wang compiler, not an old installed compiler. The most recent dependent runtime features are pinned in PLAN and receipts (UDP core API: Wang commit `38a40195b2ddb277d152f3b6b04ed106d54f023d`). If concurrently updating Wang, copy the built CLI into an owned scratch directory before comparing artifacts, hash before/after, and record any source-pin uncertainty.
 3. Keep changes narrowly owned. Reuse incremental compiler/cache state; no unrelated repository cleanup, forced git reset, concurrent shared checkout edits or mass regression tests mid-feature. Keep English code and PascalCase Wang annotations/file names, descriptive identifiers and `const`/`var`. Use bounded jobs and timeouts; only remove owned ephemeral artifacts and processes.
 
+## Native toolchain policy
+
+Use explicit `CWANG=0` for every ordinary build/test/verification (including VM/WBC). No automatic retry with `CWANG=1`, no user-system C tool discovery or dependency acquisition. The bounded stock compiler providers do not yet prove all gateway entrypoints; report unsupported stock failures as such. Official TLS/H2/H3/QUIC must ultimately work under `CWANG=0`. Existing explicit archive-adapter gates are temporary separate `CWANG=1` diagnostics, require explicit intent, and are not stock evidence. Historical hosted benchmark/acceptance receipts remain historical.
+
 ## Select the correct native entrypoint
 
 Every lane uses explicitly configured fixed loopback destinations; no public bind, forward proxy, arbitrary targets or credential logging. Each prints `ready 127.0.0.1:PORT` on stdout. Do not mix outputs, since native package binaries share the name `proxysss-wang`.
@@ -29,7 +33,7 @@ Example independent native build and smoke (switch entry/test together):
 
 ```sh
 WANG_BIN="${WANG_BIN:-wang}"
-"$WANG_BIN" build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
+CWANG=0 "$WANG_BIN" build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/UdpSmoke.py build/udp/proxysss-wang
 ./build/udp/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4
 ```
@@ -39,8 +43,8 @@ HTTP/TCP/WS use `--listen`, required `--upstream`, and `--slots 1..32`; HTTP/WS 
 ## Contract-focused checks
 
 ```sh
-"$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet -j 1
-"$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet --native -j 1
+CWANG=0 "$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet -j 1
+CWANG=0 "$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet --native -j 1
 ```
 
 Replace the test with `Http.test.wang`, `Chunks.test.wang`, `TrafficPolicy.test.wang`, `OriginHealth.test.wang`, `ActiveHealth.test.wang`, `WeightedOrigins.test.wang` or `WebSocketHandshake.test.wang` as appropriate. After a small parser/policy change, use strict targeted tests plus its independent native socket fixture. Tests must exercise the real entrypoint for transport changes, not only mock descriptors. Ensure source, exact payloads, boundary errors, timeout/cancellation, no replay, and process/socket cleanup.
@@ -65,7 +69,7 @@ scratch=$(mktemp -d /tmp/proxy-udp-gate.XXXXXX)
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 cp -c "$WANG_BIN" "$scratch/wang" # Mac APFS clone; cp on other hosts
 shasum -a 256 "$scratch/wang"
-"$scratch/wang" build-bin src/MainUdp.wang --backend native --no-plugins --target linux -o "$scratch/udp"
+CWANG=0 "$scratch/wang" build-bin src/MainUdp.wang --backend native --no-plugins --target linux -o "$scratch/udp"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/udp-gate" bench/UdpGate.go
 shasum -a 256 "$scratch/udp/proxysss-wang" "$scratch/udp-gate"
 docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 128m --cpus 1 --pids-limit 64 --mount type=bind,src="$scratch",dst=/proof,readonly ubuntu:24.04 timeout -k 3s 25s /proof/udp-gate /proof/udp/proxysss-wang
