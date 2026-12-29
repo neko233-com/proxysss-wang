@@ -5,6 +5,7 @@
 | `Frames.New()` | Allocate one reusable data buffer, header output, fixed span table and rules per connection slot. | 每连接槽预分配可复用接收、首部输出、固定区间表与规则。 |
 | `Frame.Parse(end, request, headResponse)` | Validate ASCII metadata and framing in place. | 原地校验 ASCII 首部、边界与消息长度。 |
 | `Frames.ValidPath(path)` | Validate canonical ASCII path for route configuration. | 校验路由配置中的规范 ASCII 路径。 |
+| `--route` (host/path/upstream) | Up to 8 fixed routes including default, exact host + longest path segment prefix; bounded separate origin pools, multi-route rate configuration rejected. | 最多 8 条固定路由（含默认），精确 Host 与最长路径段匹配，独立有界上游连接池，多路由限流配置明确拒绝。 |
 | `Frame.Matches(host, prefix)` | Match exact case-insensitive host and path segment boundary. | 匹配不区分大小写的 Host 与路径段边界。 |
 | `Frame.Encode(request, upstream, forwardedProto)` | Rewrite origin Host, strip hop and spoofable request identity headers, and retain end-to-end multiplicity. | 重写上游 Host，移除逐跳及不可信请求身份首部，保留端到端重复首部。 |
 | `Frame.StartRead(request, headResponse)` / `ReadStep(conn)` | Reset input state; take at most one bounded nonblocking read. Request surplus is carried by the slot, never mixed with origin response. | 重置输入状态，每步执行至多一次有界非阻塞读取；请求多余字节由连接槽独立保留。 |
