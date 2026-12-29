@@ -142,3 +142,9 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   records/wait, epoll zero ctl mutations; both exactly 2 recv+2 send and
   ~2 readiness waits/message, 0 retry/error. Go direct syscalls not counted;
   timings under interposition are not throughput evidence. See exact receipt.
+
+- Apple arm64 readiness prototype actual C proof
+  `bench/kqueue-owner-proof/README.md`: same bounded native owner and
+  64/64 close/reuse gates, FD4→4, merged kqueue filters, bounded EINTR and
+  true half-close/full HUP. Not Wang native Mac or gateway support until
+  checked integration separately verified.

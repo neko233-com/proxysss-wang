@@ -58,3 +58,13 @@ unconditional default switch. Actual independent Linux Go functional and
 matched 8-round performance receipt in `bench/README.md`: robust lower CPU,
 variable throughput and still below Go. Mac kqueue/Windows and production
 soak remain open.
+
+## Apple arm64 isolated prototype follow-up
+
+Actual [Mac kqueue C proof](../bench/kqueue-owner-proof/README.md) against exact
+public Linux owner source: socket-close and owner-close wakes64/64 each,
+same own descriptor reuse64/64, FD4→4, full HUP4 versus single-FIN reverse,
+READ/WRITE filter merge, stale filter update, interrupted bounded wait, two
+INVALID records and CLOEXEC. Uses EVFILT_USER and EV_RECEIPT; rare EOF probes
+same guarded descriptor zero-timeout poll for exact HUP semantics, not a hot
+all-FD scan. This is not integrated Wang Mac/gateway support yet.
