@@ -34,11 +34,18 @@ start_proxy "$cert/ca.der" localhost
 if ! "$rust" client "$proxy_addr" "$cert/ca.der" localhost;then cat "$scratch/origin.log";cat "$scratch/proxy.log";exit 1;fi
 finish_origin;grep -q 'four requests' "$scratch/origin.log";stop_proxy
 echo "H3 gateway actual two-leg multiplex/256KiB/trailers/reset/same conn PASS"
-# Lazy connect: three policy violations must produce 400 and zero upstream UDP datagrams.
+# Lazy connect: expanded authority/method/spoof/path policy violations must produce 400 and zero upstream UDP datagrams.
 start_origin "$policy" observe
 start_proxy "$cert/ca.der" localhost
 "$policy" client "$proxy_addr" "$cert/ca.der"
 finish_origin;grep -q 'zero upstream UDP datagrams' "$scratch/origin.log";stop_proxy
+# Late trailer: real prefix crossed both directions before forbidden trailer;
+# valid digest and surviving stream on same mature H3 connection.
+mkdir "$scratch/trailer-markers"
+start_origin "$policy" trailers-origin "$cert/server.der" "$cert/server-key.der" "$scratch/trailer-markers"
+start_proxy "$cert/ca.der" localhost
+"$policy" trailers-client "$proxy_addr" "$cert/ca.der" "$scratch/trailer-markers"
+finish_origin;grep -q 'no replay PASS' "$scratch/origin.log";stop_proxy
 for case in ca name alpn missing;do
     mode=h3;ca="$cert/ca.der";name=localhost
     case "$case" in ca)ca="$cert/untrusted.der";; name)name=wrong.invalid;; alpn)mode=wrong;; missing)mode=missing;; esac

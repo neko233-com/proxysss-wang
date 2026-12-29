@@ -1,9 +1,9 @@
 // Actual H3 gateway local policy and no upstream UDP observer.
 import os;
-fn Meta(method:string,authority:string,spoof:bool)->bytes{
+fn Meta(method:string,authority:string,path:string,spoof:string)->bytes{
     const names:List<string> =List.New();const values:List<string> =List.New();
-    names.Push(":method");values.Push(method);names.Push(":scheme");values.Push("https");names.Push(":authority");values.Push(authority);names.Push(":path");values.Push("/bad");
-    if(spoof){names.Push("x-forwarded-host");values.Push("spoofed");}
+    names.Push(":method");values.Push(method);names.Push(":scheme");values.Push("https");names.Push(":authority");values.Push(authority);names.Push(":path");values.Push(path);
+    if(spoof!=""){names.Push(spoof);values.Push("spoofed");}
     var size:int32=2;for i in 0..names.Len(){size+=4+names.Get(i).Len()+values.Get(i).Len();}
     const b=Bytes.New(size);b[1]=names.Len();var p:int32=2;
     for i in 0..names.Len(){const n=names.Get(i).AsBytes();const v=values.Get(i).AsBytes();b[p]=n.Len()/256;b[p+1]=n.Len()%256;b[p+2]=v.Len()/256;b[p+3]=v.Len()%256;p+=4;for j in 0..n.Len(){b[p]=n[j];p+=1;}for j in 0..v.Len(){b[p]=v[j];p+=1;}}
@@ -17,13 +17,18 @@ fn Status(b:bytes)->string{
 }
 fn Observe(){
     const s=Net.UdpBind("127.0.0.1:0");Assert(s>0);Net.UdpSetNonblocking(s,true);Sys.OsStdioWrite("stdout","ready "+Net.LocalAddr(s)+"\n");
-    const window=Bytes.New(2048);const peer=Bytes.New(8);const until=Time.NowUs()/1000+3500;
+    const window=Bytes.New(2048);const peer=Bytes.New(8);const until=Time.NowUs()/1000+6500;
     while(Time.NowUs()/1000<until){const n=Net.TryUdpRecvFrom(s,window,0,window.Len() as int64,peer);AssertEq(n,-1);Time.SleepMs(2);}
     Net.Close(s);Io.Println("H3 invalid policy zero upstream UDP datagrams PASS");
 }
 fn Client(address:string,ca:string){
     const endpoint=Net.H3Connect(Sys.FsReadByteBuf(ca),"localhost",address);Assert(endpoint>0);
     const events=Bytes.New(16416);const authority="localhost:"+address.Substr(10,(address.Len()-10)as int32);
+    const requests:List<bytes> = List.New();requests.Push(Meta("GET","wrong.invalid","/bad",""));requests.Push(Meta("PUT",authority,"/bad",""));
+    const headers:List<string> = List.New();headers.Push("x-forwarded-host");headers.Push("x-real-ip");headers.Push("true-client-ip");headers.Push("cf-connecting-ip");headers.Push("proxy");headers.Push("via");headers.Push("x-original-url");headers.Push("x-rewrite-url");headers.Push("x-http-method-override");headers.Push("x-method-override");headers.Push("x-http-method");
+    for i in 0..headers.Len(){requests.Push(Meta("GET",authority,"/bad",headers.Get(i)));}
+    const paths:List<string> = List.New();paths.Push("/api%2fhidden");paths.Push("/api/%2e%2e/other");paths.Push("/api/../other");paths.Push("/api//other");paths.Push("/api?x=%GG");paths.Push("/api?x=%0b");paths.Push("/api?x=%7F");
+    for i in 0..paths.Len(){requests.Push(Meta("GET",authority,paths.Get(i),""));}
     var conn:int64=0;var id:int64=0;var phase:int32=0;var got=false;const deadline=Time.NowUs()/1000+6000;
     while(Time.NowUs()/1000<deadline){
         const state=Net.H3Drive(endpoint,1);Assert(state>=0&&state%8<4);
@@ -32,9 +37,70 @@ fn Client(address:string,ca:string){
             else if(kind==3){AssertEq(I64(events,16),id);AssertEq(Status(events),"400");got=true;}
             else if(kind==6){Assert(got&&I64(events,16)==id);phase+=1;id=0;got=false;}else{Assert(false);}
         }
-        if(phase==3){AssertEq(Net.H3Close(endpoint),1);Io.Println("H3 local policy wrong authority/method/spoofed forwarded 400 PASS");return;}
-        if(conn>0&&id==0){var m=Meta("GET","wrong.invalid",false);if(phase==1){m=Meta("PUT",authority,false);}else if(phase==2){m=Meta("GET",authority,true);}
-            const r=Net.H3Request(endpoint,conn,m,0,m.Len()as int64,true);if(r>0){id=r;}else{AssertEq(r,-1);}}
+        if(phase==requests.Len()){AssertEq(Net.H3Close(endpoint),1);Io.Println("H3 local policy authority/method/spoof/ambiguous target "+ToString(phase)+" invalid 400 PASS");return;}
+        if(conn>0&&id==0){const m=requests.Get(phase);const r=Net.H3Request(endpoint,conn,m,0,m.Len()as int64,true);if(r>0){id=r;}else{AssertEq(r,-1);}}
     }Net.H3Close(endpoint);Assert(false);
 }
-fn main(){const args=os.args();Assert(args.Len()>0);if(args.Get(0)=="observe"){Observe();}else{AssertEq(args.Len(),3);Client(args.Get(1),args.Get(2));}}
+// Same mature H3 stack real peers for late trailer isolation, not independent
+// QUIC interoperability. Marker files prove prefix crossed before late failure.
+fn Pair(name:string,value:string)->bytes{
+    const n=name.AsBytes();const v=value.AsBytes();const out=Bytes.New(6+n.Len()+v.Len());out[1]=1;out[2]=n.Len()/256;out[3]=n.Len()%256;out[4]=v.Len()/256;out[5]=v.Len()%256;
+    for i in 0..n.Len(){out[6+i]=n[i];}for i in 0..v.Len(){out[6+n.Len()+i]=v[i];}return out;
+}
+fn Field(b:bytes,length:int32,name:string)->string{
+    Assert(length>=2);const count=b[32]*256+b[33];var p:int32=34;
+    for i in 0..count{const n=b[p]*256+b[p+1];const v=b[p+2]*256+b[p+3];p+=4;const key=b.Slice(p,p+n).AsString();p+=n;if(key==name){return b.Slice(p,p+v).AsString();}p+=v;}return "";
+}
+fn Marker(path:string)->bool{const r=Sys.FsExists(path);return Json.AsBool(Json.Get(r,"ok"))&&Json.AsBool(Json.Get(r,"value"));}
+fn Mark(path:string){const r=Sys.FsWriteByteBuf(path,b"proof");Assert(Json.AsBool(Json.Get(r,"ok")));}
+fn DataEquals(event:bytes,length:int32,expected:bytes,at:int32){Assert(at>=0&&length>=0&&at+length<=expected.Len());for i in 0..length{AssertEq(event[32+i],expected[at+i]);}}
+class TrailerLink{handle:int64;event:bytes;kind:int32;length:int32;conn:int64;stream:int64;
+    fn Drive(){const state=Net.H3Drive(self.handle,1);Assert(state>=0&&state%8<4);}
+    fn Next()->bool{const n=Net.H3NextEvent(self.handle,self.event,0,self.event.Len() as int64);if(n==-1){return false;}Assert(n>=32);self.kind=self.event[0];self.conn=I64(self.event,8);self.stream=I64(self.event,16);self.length=U32(self.event,24);AssertEq(n,self.length+32);return true;}
+    fn Close(){AssertEq(Net.H3Close(self.handle),1);}
+}
+fn TrailerEndpoint(handle:int64)->TrailerLink{Assert(handle>0);return new TrailerLink{handle:handle,event:Bytes.New(16416),kind:0,length:0,conn:0,stream:0};}
+fn TrailerOrigin(cert:string,key:string,markers:string){
+    const h=TrailerEndpoint(Net.H3Listen(Sys.FsReadByteBuf(cert),Sys.FsReadByteBuf(key),"127.0.0.1:0"));const addr=Bytes.New(64);const n=Net.H3LocalAddr(h.handle,addr,0,64);Assert(n>0);Sys.OsStdioWrite("stdout","ready "+addr.Slice(0,n).AsString()+"\n");
+    const ok=Pair(":status","200");const bad=Pair("x-original-url","/spoof");const digest=Pair("repr-digest","sha-256=:eHl6:");
+    var phase:int32=0;var id:int64=0;var oldId:int64=0;var received:int32=0;var sent:int32=0;var header=false;var gotTrailer=false;var digestReady=false;var requests:int32=0;var conn:int64=0;const deadline=Time.NowUs()/1000+10000;
+    while(Time.NowUs()/1000<deadline){
+        h.Drive();while(h.Next()){
+            if(h.kind==1){Assert(conn==0);conn=h.conn;continue;}
+            if(h.kind==2){Assert(id==0&&phase<3&&h.conn==conn);const path=Field(h.event,h.length,":path");var expected="/late-request";if(phase==1){expected="/late-response";}else if(phase==2){expected="/digest";}AssertEq(path,expected);id=h.stream;received=0;sent=0;header=false;gotTrailer=false;digestReady=false;requests+=1;continue;}
+            if(h.stream==oldId&&phase>1){Assert(h.kind==7||h.kind==6);continue;}
+            if(h.kind==4){Assert(h.stream==id&&(phase==0||phase==2));DataEquals(h.event,h.length,b"abc",received);received+=h.length;AssertEq(Net.H3Consume(h.handle,id,h.length),1);if(phase==0&&received==3){Mark(markers+"/request-prefix");}}
+            else if(h.kind==5){Assert(phase==2&&h.stream==id&&!gotTrailer);AssertEq(Field(h.event,h.length,"content-digest"),"sha-256=:YWJj:");gotTrailer=true;}
+            else if(h.kind==6){if(phase==2){Assert(h.stream==id&&received==3&&gotTrailer);digestReady=true;}else{Assert(phase==1&&h.stream==id);}}
+            else if(h.kind==7){if(phase==0){Assert(h.stream==id&&received==3&&!gotTrailer);phase=1;id=0;}else{Assert(phase>=1);}}
+            else{Assert(h.kind==8&&phase==3);}
+        }
+        if(id>0&&(phase==1||(phase==2&&digestReady))){
+            if(!header){const rc=Net.H3Response(h.handle,id,ok,0,ok.Len(),false);if(rc==1){header=true;}else{AssertEq(rc,-1);}}
+            else if(sent<3){var body=b"abc";if(phase==2){body=b"xyz";}const rc=Net.H3Data(h.handle,id,body,sent,3-sent,false);if(rc>0){sent+=rc;}else{AssertEq(rc,-1);}}
+            else if(phase==2||Marker(markers+"/response-prefix")){var trailer=bad;if(phase==2){trailer=digest;}const rc=Net.H3Trailers(h.handle,id,trailer,0,trailer.Len());if(rc==1){oldId=id;id=0;phase+=1;}else{AssertEq(rc,-1);}}
+        }
+        if(phase==3&&Marker(markers+"/finished")){AssertEq(requests,3);h.Close();Io.Println("H3 late trailer origin prior request data/reset, exact valid digest, no replay PASS");return;}
+        Time.SleepMs(1);
+    }h.Close();Assert(false);
+}
+fn TrailerClient(address:string,ca:string,markers:string){
+    const h=TrailerEndpoint(Net.H3Connect(Sys.FsReadByteBuf(ca),"localhost",address));const authority="localhost:"+address.Substr(10,(address.Len()-10)as int32);const bad=Pair("x-real-ip","spoofed");const digest=Pair("content-digest","sha-256=:YWJj:");
+    var conn:int64=0;var id:int64=0;var phase:int32=0;var sent:int32=0;var received:int32=0;var header=false;var trailerSent=false;var trailerSeen=false;const deadline=Time.NowUs()/1000+10000;
+    while(Time.NowUs()/1000<deadline){
+        h.Drive();while(h.Next()){
+            if(h.kind==1){Assert(conn==0);conn=h.conn;continue;}
+            AssertEq(h.stream,id);
+            if(h.kind==3){Assert(phase>0&&!header);AssertEq(Field(h.event,h.length,":status"),"200");header=true;}
+            else if(h.kind==4){Assert(phase>0&&header);var expected=b"abc";if(phase==2){expected=b"xyz";}DataEquals(h.event,h.length,expected,received);received+=h.length;AssertEq(Net.H3Consume(h.handle,id,h.length),1);if(phase==1&&received==3){Mark(markers+"/response-prefix");}}
+            else if(h.kind==5){Assert(phase==2&&!trailerSeen);AssertEq(Field(h.event,h.length,"repr-digest"),"sha-256=:eHl6:");trailerSeen=true;}
+            else if(h.kind==6){Assert(phase==2&&header&&received==3&&trailerSeen);Mark(markers+"/finished");h.Close();Io.Println("H3 late request/response reset before spoof, exact digest trailers/recovery PASS");return;}
+            else if(h.kind==7){Assert(phase<2);if(phase==0){Assert(!header&&sent==3&&trailerSent);}else{Assert(header&&received==3&&!trailerSeen);}phase+=1;id=0;sent=0;received=0;header=false;trailerSent=false;trailerSeen=false;}
+            else{Assert(false);}
+        }
+        if(conn>0&&id==0){var path="/late-request";var method="POST";if(phase==1){path="/late-response";method="GET";}else if(phase==2){path="/digest";}const meta=Meta(method,authority,path,"");const rc=Net.H3Request(h.handle,conn,meta,0,meta.Len(),phase==1);if(rc>0){id=rc;}else{AssertEq(rc,-1);}}
+        if(id>0&&phase!=1){if(sent<3){const rc=Net.H3Data(h.handle,id,b"abc",sent,3-sent,false);if(rc>0){sent+=rc;}else{AssertEq(rc,-1);}}else if(!trailerSent&&(phase==2||Marker(markers+"/request-prefix"))){var trailer=bad;if(phase==2){trailer=digest;}const rc=Net.H3Trailers(h.handle,id,trailer,0,trailer.Len());if(rc==1){trailerSent=true;}else{AssertEq(rc,-1);}}}
+        Time.SleepMs(1);
+    }h.Close();Assert(false);
+}
+fn main(){const args=os.args();Assert(args.Len()>0);if(args.Get(0)=="observe"){Observe();}else if(args.Get(0)=="trailers-origin"){AssertEq(args.Len(),4);TrailerOrigin(args.Get(1),args.Get(2),args.Get(3));}else if(args.Get(0)=="trailers-client"){AssertEq(args.Len(),4);TrailerClient(args.Get(1),args.Get(2),args.Get(3));}else{AssertEq(args.Len(),3);Client(args.Get(1),args.Get(2));}}

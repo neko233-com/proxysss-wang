@@ -1,4 +1,5 @@
 // Fixed H3->H3 route; mature QUIC endpoints, Wang stream routing and policy.
+import "MuxRequestPolicy.wang" as requestPolicy;
 const Chunk:int32=8192;const QueueBytes:int32=98304;
 pub fn DrainNameValid(name:string)->bool{if(name.Len()<1||name.Len()>128||name=="."||name==".."){return false;}const b=name.AsBytes();for i in 0..b.Len(){const c=b[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}return true;}
 pub fn DrainMs(value:string)->int64{if(value.Len()<3||value.Len()>5){return -1;}const b=value.AsBytes();var n:int64=0;for i in 0..b.Len(){if(b[i]<48||b[i]>57){return -1;}n=n*10+b[i]-48;}if(n<100||n>60000){return -1;}return n;}
@@ -15,27 +16,7 @@ fn BadRequest(endpoint:int64,id:int64){
     const h=Bytes.New(16);h[1]=1;h[3]=7;h[5]=3;const name=b":status";const v=b"400";for i in 0..7{h[6+i]=name[i];}for i in 0..3{h[13+i]=v[i];}
     if(Net.H3Response(endpoint,id,h,0,h.Len(),true)!=1){Net.H3Cancel(endpoint,id);}
 }
-fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{
-    // H3 engine already validated HTTPS pseudo-fields and header bounds.
-    // Preserve ordinary raw values; rewrite only exact authority.
-    if(length<2){return Bytes.New(0);}const count=event[32]*256+event[33];var p:int32=34;var method="";var path="";var seen=false;const host=origin.AsBytes();var size=length;
-    for i in 0..count{
-        if(p+4>length+32){return Bytes.New(0);}const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;if(p+a+b>length+32){return Bytes.New(0);}
-        const key=event.Slice(p,p+a).AsString();const v=p+a;
-        if(key==":authority"){if(event.Slice(v,v+b).AsString()!=authority){return Bytes.New(0);}seen=true;size+=host.Len()-b;}
-        if(key==":path"){path=event.Slice(v,v+b).AsString();}
-        if(key==":method"){method=event.Slice(v,v+b).AsString();}
-        if(key=="host"||key=="forwarded"||key.StartsWith("x-forwarded-")||key=="proxy-authorization"){return Bytes.New(0);}p+=a+b;
-    }
-    if(p!=length+32||!seen||!path.StartsWith("/")||path.StartsWith("//")||path.Contains("\\")||path.Contains("#")||!(method=="GET"||method=="HEAD"||method=="POST")||size<2||size>16384){return Bytes.New(0);}
-    const out=Bytes.New(size);out[0]=event[32];out[1]=event[33];p=34;var q:int32=2;
-    for i in 0..count{
-        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;const key=event.Slice(p,p+a).AsString();var vlen=b;if(key==":authority"){vlen=host.Len();}
-        out[q]=a/256;out[q+1]=a%256;out[q+2]=vlen/256;out[q+3]=vlen%256;q+=4;
-        for j in 0..a{out[q+j]=event[p+j];}q+=a;p+=a;
-        if(key==":authority"){for j in 0..vlen{out[q+j]=host[j];}}else{for j in 0..b{out[q+j]=event[p+j];}}q+=vlen;p+=b;
-    }return out;
-}
+fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{return requestPolicy.Rewrite(event,length,32,authority,origin);}
 class Endpoint{
     handle:int64;event:bytes;conn:int64;stream:int64;kind:int32;length:int32;failed:bool;
     fn Drive()->bool{if(self.handle<=0){return false;}const status=Net.H3Drive(self.handle,1);if(status<0||status%8>=4){self.failed=true;return false;}return status%2==1;}
@@ -90,6 +71,7 @@ class Session{
         const s=self.streams.Get(index);if(s.dead){return;}
         if(down.kind==7){self.Reject(index,down);return;}
         if(down.kind==6&&s.upward.ended){return;}
+        if(down.kind==5&&!requestPolicy.TrailersAllowed(down.event,down.length,32)){self.Reject(index,down);return;}
         if(down.kind==4||down.kind==5||down.kind==6){if(!s.upward.Add(down.kind,down.event.Slice(32,32+down.length))){self.Reject(index,down);}}
         else{self.Reject(index,down);}
     }
@@ -104,6 +86,7 @@ class Session{
             const s=self.streams.Get(index);if(s.dead){continue;}
             if(self.up.kind==7){self.Reject(index,down);continue;}
             if(self.up.kind==6&&s.downward.ended){continue;}
+            if(self.up.kind==5&&!requestPolicy.TrailersAllowed(self.up.event,self.up.length,32)){self.Reject(index,down);continue;}
             if(self.up.kind==3||self.up.kind==4||self.up.kind==5||self.up.kind==6){if(!s.downward.Add(self.up.kind,self.up.event.Slice(32,32+self.up.length))){self.Reject(index,down);}}
             else{self.Reject(index,down);}
         }return !self.up.failed;
