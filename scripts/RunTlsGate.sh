@@ -16,12 +16,12 @@ export WANG_TLS_UNWIND_ARCHIVE="$(rustc --print target-libdir --target x86_64-un
 mkdir "$scratch/run"
 entry=src/MainTls.wang
 if [[ "${1:-}" == "--event" || "${1:-}" == "--dual" || "${1:-}" == "--listener" || "${1:-}" == "--drain" ]]; then entry=src/MainTlsEvent.wang; fi
-if [[ "${1:-}" == "--wss" ]]; then entry=src/MainWss.wang; fi
+if [[ "${1:-}" == "--wss" || "${1:-}" == "--wss-dual" ]]; then entry=src/MainWss.wang; fi
 "$scratch/wang" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/run/gateway"
 file "$scratch/run/gateway/proxysss-wang"
 shasum -a 256 "$scratch/run/gateway/proxysss-wang" "$WANG_TLS_STATIC_ARCHIVE"
 gatefile=bench/TlsGate.go
-if [[ "${1:-}" == "--wss" ]]; then gatefile=bench/WssGate.go; fi
+if [[ "${1:-}" == "--wss" || "${1:-}" == "--wss-dual" ]]; then gatefile=bench/WssGate.go; fi
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/run/tls-gate" "$gatefile"
 cd "$scratch/run"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -sha256 -subj '/CN=Ephemeral Proxy TLS Gate CA' \
@@ -31,7 +31,7 @@ printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -set_serial 1 -days 1 -sha256 -extfile server.ext -out server.pem >/dev/null 2>&1
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -sha256 -subj '/CN=Ephemeral Wrong CA' \
  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout wrong.key -out wrong.pem >/dev/null 2>&1
-if [[ "${1:-}" == "--dual" || "${1:-}" == "--listener" || "${1:-}" == "--drain" || "${1:-}" == "--wss" ]]; then
+if [[ "${1:-}" == "--dual" || "${1:-}" == "--listener" || "${1:-}" == "--drain" || "${1:-}" == "--wss" || "${1:-}" == "--wss-dual" ]]; then
  openssl x509 -in server.pem -outform DER -out server.der
  openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out server-key.der
  chmod 600 server-key.der
@@ -43,6 +43,7 @@ openssl x509 -in wrong.pem -outform DER -out wrong.der
 rm ca.key ca.pem wrong.key wrong.pem server.csr server.ext
 mode="${1:-}"
 set -- /bench/tls-gate /bench/gateway/proxysss-wang
+if [[ "$mode" == "--wss-dual" ]]; then set -- "$@" "--dual"; fi
 if [[ "$mode" == "--event" || "$mode" == "--dual" || "$mode" == "--listener" || "$mode" == "--drain" ]]; then set -- "$@" "$mode"; fi
 docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 384m --cpus 2 --pids-limit 128 \
  --mount type=bind,src="$scratch/run",dst=/bench,readonly --workdir /bench ubuntu:24.04 \

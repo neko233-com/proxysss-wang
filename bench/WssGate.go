@@ -111,17 +111,28 @@ func wsRead(r io.Reader, wantMask bool) (byte, []byte, error) {
 }
 
 type origin struct {
-	ln       net.Listener
-	accepted atomic.Int64
-	done     chan error
+	ln          net.Listener
+	accepted    atomic.Int64
+	requests    atomic.Int64
+	rejectPlain bool
+	done        chan error
+	tlsConfig   *tls.Config
 }
 
-func startOrigin() (*origin, error) {
+func startOrigin(secure bool) (*origin, error) {
 	ln, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return nil, e
 	}
 	o := &origin{ln: ln, done: make(chan error, 16)}
+	if secure {
+		cert, e := tls.LoadX509KeyPair("server.pem", "server.key")
+		if e != nil {
+			ln.Close()
+			return nil, e
+		}
+		o.tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}
+	}
 	go func() {
 		for {
 			c, e := ln.Accept()
@@ -134,14 +145,43 @@ func startOrigin() (*origin, error) {
 	}()
 	return o, nil
 }
+func closeWrite(c net.Conn) error {
+	if secure, ok := c.(*tls.Conn); ok {
+		return secure.CloseWrite()
+	}
+	return c.(*net.TCPConn).CloseWrite()
+}
 func (o *origin) handle(c net.Conn) error {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(8 * time.Second))
+	if o.rejectPlain {
+		var only [1]byte
+		_, e := io.ReadFull(c, only[:])
+		if e != nil {
+			return e
+		}
+		if only[0] != 22 {
+			return errors.New("unexpected non-TLS bytes at plaintext origin")
+		}
+		return errors.New("plaintext origin received and refused TLS ClientHello")
+	}
+	if o.tlsConfig != nil {
+		secure := tls.Server(c, o.tlsConfig)
+		if e := secure.Handshake(); e != nil {
+			return e
+		}
+		if secure.ConnectionState().NegotiatedProtocol != "http/1.1" || secure.ConnectionState().Version != tls.VersionTLS13 {
+			return errors.New("origin TLS ALPN/version")
+		}
+		c = secure
+		defer secure.Close()
+	}
 	r := bufio.NewReader(c)
 	req, e := http.ReadRequest(r)
 	if e != nil {
 		return e
 	}
+	o.requests.Add(1)
 	if req.Host != o.ln.Addr().String() || req.Header.Get("X-Forwarded-Proto") != "https" || req.Header.Get("X-Forwarded-Host") != "localhost" || req.Header.Get("Sec-WebSocket-Extensions") != "" || req.Header.Get("Origin") != "https://example.invalid" || req.Header.Get("Sec-WebSocket-Key") != key {
 		return errors.New("origin rewrite/identity")
 	}
@@ -177,7 +217,7 @@ func (o *origin) handle(c net.Conn) error {
 		if e = put(c, wsFrame(2, duplex, false)); e != nil {
 			return e
 		}
-		return c.(*net.TCPConn).CloseWrite()
+		return closeWrite(c)
 	}
 	if e = put(c, wsFrame(2, duplex, false)); e != nil {
 		return e
@@ -189,7 +229,7 @@ func (o *origin) handle(c net.Conn) error {
 	if e = put(c, wsFrame(8, []byte{3, 232}, false)); e != nil {
 		return e
 	}
-	if e = c.(*net.TCPConn).CloseWrite(); e != nil {
+	if e = closeWrite(c); e != nil {
 		return e
 	}
 	if _, e = r.ReadByte(); !errors.Is(e, io.EOF) {
@@ -294,8 +334,8 @@ func complete(address, path string, roots *x509.CertPool, o *origin) error {
 	}
 	return await(o)
 }
-func run(binaryPath string) error {
-	o, e := startOrigin()
+func run(binaryPath string, dual bool) error {
+	o, e := startOrigin(dual)
 	if e != nil {
 		return e
 	}
@@ -310,7 +350,11 @@ func run(binaryPath string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binaryPath, "--listen", "127.0.0.1:0", "--upstream", o.ln.Addr().String(), "--slots", "4", "--tls-cert", "server.der", "--tls-key", "server-key.der", "--allow-origin", "https://example.invalid")
+	args := []string{"--listen", "127.0.0.1:0", "--upstream", o.ln.Addr().String(), "--slots", "4", "--tls-cert", "server.der", "--tls-key", "server-key.der", "--allow-origin", "https://example.invalid"}
+	if dual {
+		args = append(args, "--tls-upstream-ca", "ca.der", "--tls-upstream-name", "localhost")
+	}
+	cmd := exec.CommandContext(ctx, binaryPath, args...)
 	out, e := cmd.StdoutPipe()
 	if e != nil {
 		return e
@@ -446,19 +490,108 @@ func run(binaryPath string) error {
 	if e = await(o); e != nil {
 		return e
 	}
-	if o.accepted.Load() != 5 {
+	if o.accepted.Load() != 5 || o.requests.Load() != 5 {
 		return fmt.Errorf("origin admissions %d", o.accepted.Load())
 	}
-	fmt.Printf("WSS native: TLS1.3/HTTP1.1 trust/name+Origin denials before origin, bad 101 encrypted 502, exact masked 256KiB/early/close frame+authenticated close_notify/reverse FIN x2 and client-first 256KiB reverse, truncation no replay, silent handshake isolation %v\n", elapsed)
+	fmt.Printf("WSS native dual=%v: TLS1.3/HTTP1.1 trust/name+Origin denials before origin, bad 101 encrypted 502, exact masked 256KiB/early/close frame+authenticated close_notify/reverse FIN x2 and client-first 256KiB reverse, truncation no replay, silent handshake isolation %v\n", dual, elapsed)
+	return nil
+}
+
+// Upstream certificates deliberately fail trust or name, or origin is
+// plaintext despite explicit TLS origin configuration. Only one TCP attempt,
+// zero HTTP requests, encrypted 502 and no fallback/replay.
+func negative(binaryPath, ca, name string, secure bool) error {
+	o, e := startOrigin(secure)
+	if e != nil {
+		return e
+	}
+	defer o.ln.Close()
+	o.rejectPlain = !secure
+	roots, e := pool("ca.der")
+	if e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binaryPath, "--upstream", o.ln.Addr().String(), "--slots", "2", "--tls-cert", "server.der", "--tls-key", "server-key.der", "--allow-origin", "https://example.invalid", "--tls-upstream-ca", ca, "--tls-upstream-name", name)
+	out, e := cmd.StdoutPipe()
+	if e != nil {
+		return e
+	}
+	cmd.Stderr = os.Stderr
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	lines := make(chan string, 1)
+	go func() { line, _ := bufio.NewReader(out).ReadString('\n'); lines <- strings.TrimSpace(line) }()
+	var line string
+	select {
+	case line = <-lines:
+	case <-time.After(3 * time.Second):
+		return errors.New("negative startup timeout")
+	}
+	if !strings.HasPrefix(line, "ready 127.0.0.1:") {
+		return fmt.Errorf("negative ready %s", line)
+	}
+	c, e := dial(strings.TrimPrefix(line, "ready "), roots, "localhost")
+	if e != nil {
+		return e
+	}
+	_, e = response(c, "/game/room", "https://example.invalid", 502)
+	c.Close()
+	if e != nil {
+		return e
+	}
+	select {
+	case e = <-o.done:
+		if e == nil {
+			return errors.New("invalid upstream TLS accepted")
+		}
+		if !secure && e.Error() != "plaintext origin received and refused TLS ClientHello" {
+			return fmt.Errorf("plaintext fallback evidence: %v", e)
+		}
+	case <-time.After(4 * time.Second):
+		return errors.New("invalid upstream origin did not finish")
+	}
+	if o.accepted.Load() != 1 || o.requests.Load() != 0 {
+		return fmt.Errorf("upstream TLS failure replayed/HTTP admitted: %d/%d", o.accepted.Load(), o.requests.Load())
+	}
 	return nil
 }
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: WssGate binary")
+	if len(os.Args) != 2 && len(os.Args) != 3 {
+		fmt.Fprintln(os.Stderr, "usage: WssGate binary [--dual]")
 		os.Exit(2)
 	}
-	if e := run(os.Args[1]); e != nil {
+	if e := run(os.Args[1], false); e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
+	}
+	if len(os.Args) == 3 && os.Args[2] == "--dual" {
+		if e := run(os.Args[1], true); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		for _, x := range []struct {
+			ca, name string
+			secure   bool
+		}{{"wrong.der", "localhost", true}, {"ca.der", "wrong.invalid", true}, {"ca.der", "localhost", false}} {
+			if e := negative(os.Args[1], x.ca, x.name, x.secure); e != nil {
+				fmt.Fprintln(os.Stderr, e)
+				os.Exit(1)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[1], "--upstream", "127.0.0.1:9", "--slots", "9", "--tls-cert", "server.der", "--tls-key", "server-key.der", "--tls-upstream-ca", "ca.der", "--tls-upstream-name", "localhost")
+		if e := cmd.Run(); e == nil {
+			fmt.Fprintln(os.Stderr, "dual slot cap not enforced")
+			os.Exit(1)
+		} else if x, ok := e.(*exec.ExitError); !ok || x.ExitCode() != 2 {
+			fmt.Fprintln(os.Stderr, "unexpected dual cap exit", e)
+			os.Exit(1)
+		}
+		fmt.Println("Dual WSS upstream wrong CA/name and plaintext fallback rejected with exactly one attempt and zero HTTP requests each; max8 dual slots")
 	}
 }
