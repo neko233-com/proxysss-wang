@@ -51,7 +51,8 @@ pub fn Prepare(persistent:bool)->Launch{
         }configReport.Emit(report);return Empty();
     }
     listen="127.0.0.1:"+ToString(lp);upstream="127.0.0.1:"+ToString(up);
-    const listener=Net.TcpListen(listen);const bound=Net.LocalAddr(listener);
+    const opened=Net.TryTcpListen(listen);if(!Result.IsOk(opened)){Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return Empty();}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){Fail("TCP listener unavailable");return Empty();}const bound=Net.LocalAddr(listener);
     if(bound==upstream){Net.Close(listener);Fail("self route");return Empty();}
     return new Launch{listener:listener,bound:bound,upstream:upstream,capacity:slots,idleMs:idleMs,maxMs:maxMs,metricsMs:metricsMs,drainFile:drainFile,drainMs:drainMs};
 }

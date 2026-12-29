@@ -87,7 +87,8 @@ fn main(){
     const config=Net.TlsClientConfig(ca);
     if(config<=0){Fail("invalid CA DER");return;}
     listen="127.0.0.1:"+ToString(lp);upstream="127.0.0.1:"+ToString(up);
-    const listener=Net.TcpListen(listen);const bound=Net.LocalAddr(listener);
+    const opened=Net.TryTcpListen(listen);if(!Result.IsOk(opened)){Net.TlsCloseConfig(config);Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){Net.TlsCloseConfig(config);Fail("TCP listener unavailable");return;}const bound=Net.LocalAddr(listener);
     if(bound==upstream){Net.Close(listener);Net.TlsCloseConfig(config);Fail("self upstream");return;}
     const frame=frames.New();const pipe=tls.New();const endpoint=upstream.AsBytes();const hostBytes=host.AsBytes();const pathBytes=path.AsBytes();
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");

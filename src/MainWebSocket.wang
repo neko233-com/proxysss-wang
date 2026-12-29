@@ -51,7 +51,8 @@ fn Run(listener:int64,bound:string,config:ws.Config,capacity:int32,metricsMs:int
 }
 fn main(){
     const config=launch.Parse(false);if(config.slots<=0){return;}
-    const listener=Net.TcpListen(config.listen);const bound=Net.LocalAddr(listener);
+    const opened=Net.TryTcpListen(config.listen);if(!Result.IsOk(opened)){Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){Fail("TCP listener unavailable");return;}const bound=Net.LocalAddr(listener);
     if(bound==config.upstream){Net.Close(listener);Fail("self route");return;}
     const settings=new ws.Config{host:config.host,path:config.path,upstream:config.upstream,idleMs:config.idleMs,maxMs:config.maxMs,origins:config.origins,allowMissingOrigin:config.allowMissingOrigin};
     Run(listener,bound,settings,config.slots,config.metricsMs,config.drainFile,config.drainMs);

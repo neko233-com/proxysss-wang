@@ -184,3 +184,14 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   actual PASS. Do not claim original18/18, secure VM/TLS/H2/H3 or overall
   platform/performance. See `docs/PUBLISHED-LINUX-ACCEPTANCE.md`; no broad
   repeat until feature closure.
+
+- All TCP entrypoints require checked Wang `db54b244` `Net.TryTcpListen`:
+  occupied listener bounded AddressInUse exit2, no Trap/no labels/origin,
+  explicit acquired TLS provider cleanup; H2 RunWith returns status before
+  owner shutdown. Actual Mac plain/static/tunnel/ready/WS5 and native Linux
+  TLS serial/event/WSS dual/H2C/H2TLS5, original listener intact then fresh
+  bind, H2 idle drain exit0; adjacent Mac kqueue both FIN. H3 UDP unchanged.
+  Reproduce exact [startup receipt](../../../docs/TCP-LISTENER-STARTUP.md).
+  Normal gateway no user C FFI or explicit archive; optional native TLS/H2/H3
+  archive builds explicit CWANG=1 intent only, older receipt predates default
+  CWANG0 enforcement. Never claim stock toolchain policy from this gate.

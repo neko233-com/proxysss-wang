@@ -264,7 +264,8 @@ fn main(){
         }
         Json.Set(report,"reload_descriptor",Json.FromString(reloadStatus));configReport.Emit(report);return;
     }
-    const listener=Net.TcpListen(listen);if(listener<=0){os.exit(2);}Net.TcpSetNonblocking(listener,true);
+    const opened=Net.TryTcpListen(listen);if(!Result.IsOk(opened)){StaticFail(false,"TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){StaticFail(false,"TCP listener unavailable");return;}Net.TcpSetNonblocking(listener,true);
     const host=Net.LocalAddr(listener);Sys.OsStdioWrite("stdout","ready "+host+"\n");
     const slots:List<Slot> =List.New();for i in 0..4{slots.Push(new Slot{socket:-1,frame:frames.NewHeaderOnly(),header:Bytes.New(0),body:Bytes.New(0),at:0,bodyAt:0,phase:0,deadline:0,id:0,started:0,status:0,reader:streams.Empty(),streaming:false,streamIdle:0,streamAbsolute:0,manifestVersion:0,mediaType:manifests.DefaultMediaType});}
     const hostBytes=host.AsBytes();const observer=new Observer{enabled:observe,nextId:0,state:"",stateAt:0};var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextHealth:int64=0;var available=true;var availableAssets:int32=0;var nextReload:int64=0;const reloadState=new ReloadState{lastDigest:"",fault:"",quiet:false};const manifestState=new ManifestReloadState{lastDigest:initialManifestDigest,fault:""};var nextManifest:int64=0;

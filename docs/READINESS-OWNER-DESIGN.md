@@ -84,7 +84,7 @@ Actual Mac opt-in native `MainTunnelReady.wang` executable SHA256
 `TunnelConfigSmoke.py <binary> kqueue` confirms config-only occupied bind,
 no writes/origin traffic, 14 malformed/duplicate/stale marker rejections,
 runtime invalid/dangling marker forced drain retains marker, records
-legacy occupied TCP runtime trap (recoverable listener pending). The report
+historical legacy occupied TCP runtime trap (now superseded by checked listener `db54b244`, see [actual startup](TCP-LISTENER-STARTUP.md)). The report
 uses `readiness_backend:kqueue` and `readiness_verified:false`: it is only
 structural preflight. `TunnelSmoke.py <binary>` independently verifies
 262,144 bytes each direction, stalled-origin 2,097,152 exact, independent

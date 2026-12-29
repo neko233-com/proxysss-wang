@@ -786,7 +786,8 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
         for i in 0..tlsNames.Len(){if(!provider.ConfigureRoute(tlsNames.Get(i),tlsCas.Get(i),i+1,capacity)){provider.Shutdown();ConfigFail(check,"TLS route trust unavailable or invalid configuration");return;}}
     }
     if(tlsDownOn&&!provider.ConfigureServer(tlsCert,tlsKey,capacity)){provider.Shutdown();ConfigFail(check,"TLS listener unavailable or invalid certificate/key configuration");return;}
-    const listener=Net.TcpListen(listen);if(listener<=0){provider.Shutdown();ConfigFail(check,"listener unavailable");return;}
+    const opened=Net.TryTcpListen(listen);if(!Result.IsOk(opened)){provider.Shutdown();ConfigFail(check,"TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){provider.Shutdown();ConfigFail(check,"TCP listener unavailable");return;}
     const bound=Net.LocalAddr(listener);for i in 0..origins.Len(){if(bound==origins.Get(i).upstream){Net.Close(listener);provider.Shutdown();ConfigFail(check,"self upstream");return;}}
     var proto=b"\r\nX-Forwarded-Proto: http\r\n";if(tlsDownOn){proto=b"\r\nX-Forwarded-Proto: https\r\n";}
     const probes:List<activeHealth.Probe> = List.New();

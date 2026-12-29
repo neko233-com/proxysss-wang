@@ -28,10 +28,10 @@ def main():
         for path in (regular,dangling,directory):check(base+["--drain-file",path.name],False)
         try:origin.accept()[0].close();raise AssertionError("config-only connected to origin")
         except BlockingIOError:pass
-        # Actual occupied startup still uses legacy trapping TCP listen;
+        # Actual runtime returns a recoverable checked bind result and exit2;
         # structural preflight deliberately does not certify availability.
         actual=subprocess.run([str(binary),*base],cwd=root,text=True,capture_output=True,timeout=3)
-        assert actual.returncode!=0 and "ready " not in actual.stdout and "E_TRAP_IO_UNAVAILABLE" in actual.stderr
+        assert actual.returncode==2 and "ready " not in actual.stdout and "TCP listener bind failed: AddressInUse" in actual.stdout and actual.stderr==""
         for suffix in ("symlink","directory"):
             marker=root/f"runtime-{suffix}.marker";p=subprocess.Popen([str(binary),"--upstream",target,"--drain-file",marker.name,"--slots","1","--drain-ms","500"],cwd=root,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             try:
@@ -44,5 +44,5 @@ def main():
                 stop(p);p.stdout.close();p.stderr.close()
         try:origin.accept()[0].close();raise AssertionError("idle runtime connected to origin")
         except BlockingIOError:pass
-        print("TCP tunnel config-only occupied bind/no write/no origin+14 malformed/duplicate/stale-marker refusal; runtime dangling and invalid directory drain fail closed retained; actual occupied TCP listen runtime trap recorded PASS")
+        print("TCP tunnel config-only occupied bind/no write/no origin+14 malformed/duplicate/stale-marker refusal; runtime dangling and invalid directory drain fail closed retained; actual occupied TCP listen recoverable AddressInUse exit2 PASS")
 if __name__=="__main__":main()

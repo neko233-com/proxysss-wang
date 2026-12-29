@@ -58,7 +58,8 @@ fn main(){
         if(!provider.Configure(config.upstreamName,config.upstreamCa,config.slots)){provider.Shutdown();Fail("invalid configured TLS origin trust");return;}
     }
     if(!provider.ConfigureServer(config.certPath,config.keyPath,config.slots)){provider.Shutdown();Fail("invalid TLS certificate/key or configuration");return;}
-    const listener=Net.TcpListen(config.listen);const bound=Net.LocalAddr(listener);
+    const opened=Net.TryTcpListen(config.listen);if(!Result.IsOk(opened)){provider.Shutdown();Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){provider.Shutdown();Fail("TCP listener unavailable");return;}const bound=Net.LocalAddr(listener);
     if(bound==config.upstream){Net.Close(listener);provider.Shutdown();Fail("self route");return;}
     const settings=new ws.Config{host:config.host,path:config.path,upstream:config.upstream,idleMs:config.idleMs,maxMs:config.maxMs,origins:config.origins,allowMissingOrigin:config.allowMissingOrigin};
     Run(listener,bound,settings,provider,config.slots,config.metricsMs,config.drainFile,config.drainMs);
