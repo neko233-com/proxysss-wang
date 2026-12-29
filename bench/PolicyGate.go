@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,13 @@ func (o *origin) handler(w http.ResponseWriter, r *http.Request) {
 	o.mu.Lock()
 	o.requests = append(o.requests, receipt{r.URL.Path, r.Method, b})
 	o.mu.Unlock()
+	if r.URL.Path == "/api/stall" {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+		return
+	}
 	if r.URL.Path == "/api/reset" {
 		h, ok := w.(http.Hijacker)
 		if !ok {
@@ -290,9 +298,52 @@ func run() error {
 	if len(got) != 3 || got[0].path != "/api/first" || got[0].method != "GET" || got[1].path != "/api/reset" || got[1].method != "POST" || !bytes.Equal(got[1].body, []byte("abc")) || got[2].path != "/api/last" || got[2].method != "POST" || !bytes.Equal(got[2].body, []byte("xy")) {
 		return fmt.Errorf("origin admitted records mismatch: %+v", got)
 	}
+	time.Sleep(1100 * time.Millisecond)
+	if _, e = request(addr, "/api/stall", "GET", nil, 502); e != nil {
+		return e
+	}
+	timeoutDeadline := time.After(3 * time.Second)
+	var timeoutLine string
+	for timeoutLine == "" {
+		select {
+		case l := <-metric:
+			values := map[string]string{}
+			for _, word := range strings.Fields(strings.TrimPrefix(l, "metrics ")) {
+				k, v, ok := strings.Cut(word, "=")
+				if ok {
+					values[k] = v
+				}
+			}
+			if values["admitted_timeouts"] == "1" {
+				if values["failures"] != "2" || values["completed"] != "2" {
+					return fmt.Errorf("incorrect timeout metrics: %s", l)
+				}
+				var latency int
+				for k, v := range values {
+					if strings.HasPrefix(k, "latency_ms_") {
+						n, err := strconv.Atoi(v)
+						if err != nil {
+							return err
+						}
+						latency += n
+					}
+				}
+				if latency != 2 {
+					return fmt.Errorf("latency count expected 2: %s", l)
+				}
+				timeoutLine = l
+			}
+		case <-timeoutDeadline:
+			return errors.New("admitted deadline metrics missing")
+		}
+	}
+	if got := o.snapshot(); len(got) != 4 || got[3].path != "/api/stall" {
+		return fmt.Errorf("deadline origin record mismatch: %+v", got)
+	}
+	fmt.Println(timeoutLine)
 	time.Sleep(100 * time.Millisecond)
 	finalFD := fd(cmd.Process.Pid)
-	fmt.Printf("%s\npolicy_gate_pass origin_requests=3 reset_post_once=true refill=true fd_before=%d fd_after=%d rss=%s events=%q\n", final, initialFD, finalFD, rss(cmd.Process.Pid), events())
+	fmt.Printf("%s\npolicy_gate_pass origin_requests=4 admitted_deadline=true reset_post_once=true refill=true fd_before=%d fd_after=%d rss=%s events=%q\n", final, initialFD, finalFD, rss(cmd.Process.Pid), events())
 	if finalFD < 0 || initialFD < 0 || finalFD > initialFD {
 		return errors.New("policy gateway FD count not reclaimed")
 	}

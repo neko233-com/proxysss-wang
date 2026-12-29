@@ -280,3 +280,13 @@ Source `de35979d37c738154dd65a5cee3193c7589ac858`; frozen Wang compiler SHA256 `
 - No new throughput claim, no production ingress. Both gateway children stopped/reaped; owned scratch removed.
 
 中文：静态 Linux x64 的分块扩展、429 等待秒数和连接数指标已通过两组隔离用例；无 OOM、FD 回收。未重复旧吞吐基准，未验证非空 Trailer。
+
+## Declared digest trailers and admitted deadline metrics: Kiri acceptance
+
+Gateway source `1bf683fb56ab59a6d786e3dd42c7bd54c2edfcc8`. Static Linux x64 ELF SHA256: chunk gate `be0411e7097161ef1746e52f35e27a4476402c381c59166fce9ea28731cf9791`; policy gate `14f388050ecb64af3163382655deab879ced534154469581435e5588081d7aa4`. Shared compiler hash before each emission `e352591f8db1dfe4f93ec059d84585f9fe27b625133b5abc6d0309e1d9071bd7`; after the second run it had changed to `6554a4fb59e480fcf8bc5beb65caef145d97f4c6e11c346ee0b97046d2803575` due to concurrent core development. This receipt is for the exact tested ELF artifacts, not a frozen compiler attribution. Same cached Ubuntu24 x64, 2 CPU / 384 MiB / 128 PIDs / network none; sequential isolated containers, owned scratch removed.
+
+- ChunkGate: 307,200 decoded bytes each direction with quoted extension, Content-Digest upload and Repr-Digest download field values exactly matched by independent Go protocol reader; split terminal, early 4096-byte prefix, FIFO and keepalive; peers .667/.159 ms. Five rejected headers before origin, five malformed bodies did not complete at origin; decoded partial 0/0/1/1/0; late invalid response no second status. FD 11→11, RSS 7,020→7,068 KiB, zero memory events. Mac raw socket smoke separately proves exact terminal bytes, declared-name restrictions, no replay and late invalid terminal omission.
+- PolicyGate: first attempt at the added stall fixture got 429 before its token refill (correct admission behavior). The fixture now explicitly waits 1.1 s before opening the stall. Re-run admitted it, returned 502 on actual deadline, counted 6 attempts / 4 admitted / 1 limited / 1 rejected / 2 completed / 2 failures / 1 admitted timeout. Completion latency buckets summed to 2 (1 in 0–1 ms and 1 in 2–10 ms), not 3; no partial response included. FD 11→11, RSS 6,220→6,284 KiB, zero memory events.
+- No production throughput or general trailer support/digest verification claim; loopback only.
+
+中文：Kiri 隔离 Linux x64 实测显式声明的摘要 Trailer 双向、流式边界及真实上游超时分桶计数均通过。只测试小样本，无 OOM、FD 回收，未重测旧性能基准。

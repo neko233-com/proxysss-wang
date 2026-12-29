@@ -159,11 +159,11 @@ func (o *origin) handle(c net.Conn, id int) {
 		// Do not respond successfully to a malformed, incomplete or oversized body.
 		switch req.URL.Path {
 		case "/chunk-upload":
-			if !bytes.Equal(data, payload) {
+			if !bytes.Equal(data, payload) || req.Trailer.Get("Content-Digest") != "sha-256=:YWJj:" {
 				return
 			}
 		case "/chunk-download":
-			if e = put(c, []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")); e != nil {
+			if e = put(c, []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Repr-Digest\r\nConnection: close\r\n\r\n")); e != nil {
 				return
 			}
 			if e = fragments(c, []byte("2"), []byte("000;note=\"exact\"\r"), []byte("\n"), payload[:prefixSize]); e != nil {
@@ -180,7 +180,7 @@ func (o *origin) handle(c net.Conn, id int) {
 			if e = put(c, payload[8192:]); e != nil {
 				return
 			}
-			_ = fragments(c, []byte("\r\n0\r"), []byte("\n\r"), []byte("\n"))
+			_ = fragments(c, []byte("\r\n0\r"), []byte("\nRepr-Digest: sha-256=:eHl6:\r\n\r"), []byte("\n"))
 			return
 		case "/chunk-truncated":
 			_ = put(c, append([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2000\r\n"), payload[:prefixSize]...))
@@ -255,7 +255,7 @@ func upload(addr string, o *origin) error {
 		return e
 	}
 	defer c.Close()
-	if e = fragments(c, chunkHead("/chunk-upload", "", false), []byte("2"), []byte("000;note=\"exact\"\r"), []byte("\n"), payload[:prefixSize]); e != nil {
+	if e = fragments(c, chunkHead("/chunk-upload", "Trailer: Content-Digest\r\n", false), []byte("2"), []byte("000;note=\"exact\"\r"), []byte("\n"), payload[:prefixSize]); e != nil {
 		return e
 	}
 	select {
@@ -277,7 +277,7 @@ func upload(addr string, o *origin) error {
 	if e = put(c, payload[8192:]); e != nil {
 		return e
 	}
-	if e = fragments(c, []byte("\r\n0\r"), []byte("\n\r"), append([]byte("\n"), get("/after-upload", true)...)); e != nil {
+	if e = fragments(c, []byte("\r\n0\r"), []byte("\nContent-Digest: sha-256=:YWJj:\r\n\r"), append([]byte("\n"), get("/after-upload", true)...)); e != nil {
 		return e
 	}
 	if e = response(r, "POST", 200, []byte("ok"), false); e != nil {
@@ -290,7 +290,7 @@ func upload(addr string, o *origin) error {
 	if !ok || !rec.chunked || !rec.complete || !rec.exact || rec.size != len(payload) {
 		return fmt.Errorf("origin chunked upload receipt invalid: %+v", rec)
 	}
-	fmt.Printf("chunk_upload decoded_exact=%d early_prefix=%d peer_ms=%.3f pipeline_surplus=true upstream_te_chunked=true\n", rec.size, prefixSize, float64(peer)/float64(time.Millisecond))
+	fmt.Printf("chunk_upload decoded_exact=%d early_prefix=%d peer_ms=%.3f pipeline_surplus=true upstream_te_chunked=true declared_content_digest=true\n", rec.size, prefixSize, float64(peer)/float64(time.Millisecond))
 	return nil
 }
 func download(addr string, o *origin) error {
@@ -330,7 +330,7 @@ func download(addr string, o *origin) error {
 	close(o.downloadRelease)
 	_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
 	tail, e := io.ReadAll(io.LimitReader(r.Body, int64(len(payload)-prefixSize+1)))
-	if e != nil || !bytes.Equal(tail, payload[prefixSize:]) {
+	if e != nil || !bytes.Equal(tail, payload[prefixSize:]) || r.Trailer.Get("Repr-Digest") != "sha-256=:eHl6:" {
 		return fmt.Errorf("chunked download tail size=%d error=%v", len(tail), e)
 	}
 	if e = put(c, get("/after-download", true)); e != nil {
@@ -339,7 +339,7 @@ func download(addr string, o *origin) error {
 	if e = response(reader, "GET", 200, []byte("ok"), true); e != nil {
 		return e
 	}
-	fmt.Printf("chunk_download decoded_exact=%d early_prefix=%d peer_ms=%.3f keepalive_tail=true downstream_te_chunked=true\n", len(payload), prefixSize, float64(peer)/float64(time.Millisecond))
+	fmt.Printf("chunk_download decoded_exact=%d early_prefix=%d peer_ms=%.3f keepalive_tail=true downstream_te_chunked=true declared_repr_digest=true\n", len(payload), prefixSize, float64(peer)/float64(time.Millisecond))
 	return nil
 }
 func headerRejects(addr string, o *origin) error {
