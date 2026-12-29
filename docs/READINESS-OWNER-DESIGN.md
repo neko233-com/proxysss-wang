@@ -37,3 +37,11 @@ Mac backend eventually same API using level kqueue EVFILT_READ/WRITE, EVFILT_USE
 1. Isolated Linux adapter/native fixture first, using existing lifetime-safe socket registry, no shared source changes until parent explicit handoff. Test tiny actual loopback64B, listener/pending/connect, idle timeout, exact READ/WRITE masks, simultaneous ready slots and kernel ordering/dedupe deterministic application accounting, interest disabled, stale owner/token/slot, duplicate/wrong-kind/blocking socket, explicit half-close/reverse, close during wait wake and no reused fd; owner close during wait and allocation cap. Direct C negative and FD baseline, exact source and static Kiri x64 no external network. No heavy full suite or performance claim.
 2. Wire exact checked frontend and opt-in raw TCP tunnel readiness mode preserving default TcpPoll, all existing fixed windows/backpressure/cancellation/drain/half-close. Test actual Wang native with independent Go fixture; unsupported VM/WBC/other targets rejected, no silent fallback. Fresh source marker cross-target assets only if changed; no unsupported claim.
 3. One frozen compiler/source same-run old-vs-new 32-peer bounded fixture (real two stalled producers, all bytes/error/low-rate/FD/memory gates) and independent Go reference, then retain only measured improvement with no scoped safety regression. Profile on-CPU/syscalls/registration count independently, repeat only justified changes. Mac kqueue separate native proof, then Windows strategy. No extrapolation to public traffic/production or throughput on untested hardware.
+
+## Isolated Linux prototype evidence
+
+The first C-only stage is now actual: [bounded proof and exact receipt](../bench/epoll-owner-proof/README.md).
+Linux x64 Kiri network-none (1CPU/128MiB), real loopback and exact registry
+input, 64/64 socket-close wakes, 64/64 owner-close wakes, 64/64 forced reuse
+of the fixture's own descriptor with fresh logical IDs, FD8→8. No Wang native
+lowering, gateway readiness mode, Mac backend or performance claim yet.

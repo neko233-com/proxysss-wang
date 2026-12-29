@@ -1,0 +1,47 @@
+--- registry.inc
++++ registry.inc
+@@ -15,7 +15,10 @@
+     int nonblocking;
+     int ipv4_udp;
+     int removed;
++    struct PxReadyOwner *ready_owner;
++    unsigned ready_slot;
+ } PxSocket;
++static void pn_ready_socket_closed_locked(PxSocket *socket);
+ #define PN_BUCKET_COUNT 2048U
+ static pthread_mutex_t pn_guard = PTHREAD_MUTEX_INITIALIZER;
+ static PxSocket *pn_buckets[PN_BUCKET_COUNT];
+@@ -43,14 +46,14 @@
+     PxSocket *s = malloc(sizeof(*s));
+     if (!s) { close(fd); return trap ? pn_fail("net: cannot allocate handle") : -2; }
+     pthread_mutex_lock(&pn_guard);
+-    if (pn_next == INT64_MAX) {
++    if (pn_next == (INT64_C(1)<<61)-1) {
+         pthread_mutex_unlock(&pn_guard);
+         close(fd); free(s);
+         return trap ? pn_fail("net: logical handles exhausted") : -2;
+     }
+     int64_t id = ++pn_next;
+     PxSocket **bucket = pn_bucket(id);
+-    *s = (PxSocket){*bucket, id, fd, kind, deadline_ms, 0, 0, 0, !!(flags & O_NONBLOCK), ipv4_udp, 0};
++    *s = (PxSocket){*bucket, id, fd, kind, deadline_ms, 0, 0, 0, !!(flags & O_NONBLOCK), ipv4_udp, 0, NULL, 0};
+     *bucket = s;
+     pthread_mutex_unlock(&pn_guard);
+     return id;
+@@ -139,7 +142,7 @@
+     }
+     // Mode changes on the same logical socket are owner-serialized. Refuse
+     // a racing mode change while a pinned recoverable read/write is in flight.
+-    if (s->io_pins) {
++    if (s->io_pins || (s->ready_owner && !enabled)) {
+         pthread_mutex_unlock(&pn_guard);
+         return pn_fail("set_nonblocking on handle %lld: active I/O", (long long)id);
+     }
+@@ -160,6 +163,7 @@
+         pthread_mutex_unlock(&pn_guard);
+         return pn_fail("unknown network handle %lld", (long long)id);
+     }
++    pn_ready_socket_closed_locked(s);
+     *link = s->next;
+     s->removed = 1;
+     /* Wake any stream wait and existing duplicate I/O. Listener/pending

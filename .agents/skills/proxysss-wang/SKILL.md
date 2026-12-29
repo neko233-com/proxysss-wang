@@ -119,3 +119,9 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
 - Raw TCP tunnel first-flag --check-config exact bounded structured dry-run (no bind/connect/write/labels, bind_verified/network_verified false), unique flags, fixed loopback/nonself and slot/windows/deadline/metrics/drain limits. No-follow drain marker must be absent startup; dangling/nonregular/error runtime fail closed retained. Actual Mac TunnelConfigSmoke.py and TunnelSmoke.py pressure/FIN/idle/forced pass. Actual occupied legacy TcpListen traps; do not imply graceful bind recovery. Linux pending.
 
 - Mac current stable TCP diagnostic only: build bench/GameTunnelGate.go and run game-profile profile-mac <exact tunnel> <new owned scratch sample path>. Samples only the fixture-created exact PID during bounded 32-peer real stalled pressure, 3s/1ms; no root privileges/name lookup or other process sampling. Actual stable65f34bc/b0f, 2021 wall stacks poll1540/recv259/send132, getter/bytes tiny; blocked time included, not on-CPU profile or QPS. See bench/README.md; prioritize measured persistent readiness/syscall I/O work after core coordination rather than speculative scan micro-tunes; no raw sample publication.
+
+- Persistent readiness remains opt-in design, not shipped. Read
+  `docs/READINESS-OWNER-DESIGN.md`; the isolated Linux C proof
+  `bench/epoll-owner-proof/README.md` actually verified 64/64 socket and
+  owner close wakes, exact same owned FD recycle64/64 and FD8→8. Do not
+  substitute this for checked Wang AOT support or a gateway benchmark.
