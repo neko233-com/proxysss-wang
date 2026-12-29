@@ -1,0 +1,74 @@
+---
+name: proxysss-wang
+description: Build, configure, test, profile, or extend the Wang-native fixed loopback HTTP, TLS, TCP, WebSocket and UDP proxysss gateway. Use for its CLI modes, routing/framing, native transport, resource ownership, Kiri acceptance, and performance comparisons.
+---
+
+# proxysss-wang agent guide
+
+## Start here
+
+1. Confirm the exact checkout, branch, and current changes. Read `PLAN.md` for what has actually passed; `README.md` and `docs/API.md` for the current CLI/API, and `bench/README.md` for source/artifact hashes, limits, and actual measurements.
+2. Use the source-built Wang compiler, not an old installed compiler. The most recent dependent runtime features are pinned in PLAN and receipts (UDP core API: Wang commit `38a40195b2ddb277d152f3b6b04ed106d54f023d`). If concurrently updating Wang, copy the built CLI into an owned scratch directory before comparing artifacts, hash before/after, and record any source-pin uncertainty.
+3. Keep changes narrowly owned. Reuse incremental compiler/cache state; no unrelated repository cleanup, forced git reset, concurrent shared checkout edits or mass regression tests mid-feature. Keep English code and PascalCase Wang annotations/file names, descriptive identifiers and `const`/`var`. Use bounded jobs and timeouts; only remove owned ephemeral artifacts and processes.
+
+## Select the correct native entrypoint
+
+Every lane uses explicitly configured fixed loopback destinations; no public bind, forward proxy, arbitrary targets or credential logging. Each prints `ready 127.0.0.1:PORT` on stdout. Do not mix outputs, since native package binaries share the name `proxysss-wang`.
+
+| Entry | Scope | Focused real socket gate |
+|---|---|---|
+| `src/Main.wang` | HTTP/1.1 event default or serial baseline; fixed exact Host and longest segment route, strict framing/trailers, streams/pipeline, per-route pool/rate/health, marker drain | `Smoke.py`, `ChunkSmoke.py`, `TrailerSmoke.py`, `PoolSmoke.py`, `RouteSmoke.py`, `MultiRateSmoke.py`, `HealthSmoke.py`, `DrainSmoke.py`, `PolicySmoke.py` (choose changed contract) |
+| `src/MainTls.wang` | Separate static Linux x64 serial verified TLS origin lane, explicit CA/name | `bash scripts/RunTlsGate.sh` |
+| `src/MainTlsEvent.wang` | Bounded event TLS origin or ingress/dual, TLS1.3/HTTP1.1, explicit DER cert/key/CA; no insecure fallback | `bash scripts/RunTlsGate.sh --event` / `--listener` / `--dual` / `--drain` |
+| `src/MainTunnel.wang` | Fixed TCP duplex, two 64 KiB windows/slot, nonblocking connect, true half-close/FIN, bounded idle/lifetime and marker drain | `TunnelSmoke.py` |
+| `src/MainWebSocket.wang` | Fixed HTTP/1.1 WebSocket upgrade, strict key/accept/subprotocol, optional exact Origin allowlist, then opaque TCP duplex | `WebSocketSmoke.py` |
+| `src/MainUdp.wang` | Fixed loopback IPv4 UDP, max4096-byte exact packets including zero, 32 active+retired, exact peer and dedicated upstream socket, bounded cumulative packet+byte reply credits and finite port quarantine | `UdpSmoke.py` / independent `bench/UdpGate.go` |
+
+Example independent native build and smoke (switch entry/test together):
+
+```sh
+WANG_BIN="${WANG_BIN:-../wang/target/debug/wang}"
+"$WANG_BIN" build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/UdpSmoke.py build/udp/proxysss-wang
+./build/udp/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4
+```
+
+HTTP/TCP/WS use `--listen`, required `--upstream`, and `--slots 1..32`; HTTP/WS select exact `--host` and `--path`. HTTP extra `--route "HOST|PATH|127.0.0.1:PORT|RATE|BURST"` creates immutable separate route policy (max eight total); optional pool/rate/metrics are event-only. WS `--allow-origin` max eight exact HTTP(S) origins, `--allow-no-origin true` permits missing Origin only with an explicit allowlist. Authentication remains upstream. UDP `--idle-ms`, `--quarantine-ms`, optional `--metrics-ms` and `--stop-file` regular cwd marker (immediate stop, no queue). TCP/HTTP/WS `--drain-file` and `--drain-ms` are opt-in bounded marker drain, not OS signal/reload. Verify exact TLS CLI in README; don't improvise certificate paths or bypass trust.
+
+## Contract-focused checks
+
+```sh
+"$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet -j 1
+"$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet --native -j 1
+```
+
+Replace the test with `Http.test.wang`, `Chunks.test.wang`, `TrafficPolicy.test.wang`, `OriginHealth.test.wang` or `WebSocketHandshake.test.wang` as appropriate. After a small parser/policy change, use strict targeted tests plus its independent native socket fixture. Tests must exercise the real entrypoint for transport changes, not only mock descriptors. Ensure source, exact payloads, boundary errors, timeout/cancellation, no replay, and process/socket cleanup.
+
+- HTTP framing: reject ambiguous CL/TE, duplicate or nominated fields, unsupported target encodings, malformed chunk extensions/trailers; after partial response close rather than send a second status. Never retry an ambiguous or partially sent request.
+- TCP/WS: owner owns reusable windows and sockets; no overwrite of pending bytes, bounded readiness bursts, preserve reverse stream after FIN, validated handshake before adopting sockets. No frame-level WebSocket enforcement or compression. Invalid Origin never reaches origin when policy configured.
+- UDP: `Net.TryUdpRecvFrom`/`TryUdpSendTo` use exact independent 8-byte IPv4 peer window; 0 valid datagram, -1 would block, -2 error, -3 truncation consumed/drop. Never use payload or peer from failed receive. `Net.UdpPoll` UDP only. A successful upstream whole datagram grants capped credit; exact configured source+handle plus credit must authorize reply, spent even if send drops. Retired sockets held then exactly closed/reclaimed; finite grace, not indefinite late-packet security. No arbitrary server push, reliability/DTLS/QUIC or public exposure.
+- TLS: exact CA/name verification, explicit scoped DER/key files, ephemeral disposable certs only in test scratch, no secrets in logs or commits, no plaintext fallback. Native opt-in Linux x64 current scope; no broad platform, TLS pooling, WSS, mTLS or rotation claims.
+
+## Local Linux x64 Kiri gates
+
+Use cached Kiri only, coordinate other workers; no GitHub Actions and no external network. Example UDP static acceptance:
+
+```sh
+set -e
+scratch=$(mktemp -d /tmp/proxy-udp-gate.XXXXXX)
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+cp -c "$WANG_BIN" "$scratch/wang" # Mac APFS clone; cp on other hosts
+shasum -a 256 "$scratch/wang"
+"$scratch/wang" build-bin src/MainUdp.wang --backend native --no-plugins --target linux -o "$scratch/udp"
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/udp-gate" bench/UdpGate.go
+shasum -a 256 "$scratch/udp/proxysss-wang" "$scratch/udp-gate"
+docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 128m --cpus 1 --pids-limit 64 --mount type=bind,src="$scratch",dst=/proof,readonly ubuntu:24.04 timeout -k 3s 25s /proof/udp-gate /proof/udp/proxysss-wang
+```
+
+TLS script builds its explicitly opted-in archive offline, makes disposable certificates, uses bounded isolated Kiri, cleans scratch. TCP/WS benchmark `bench/GameTunnelGate.go` takes tunnel and WS binaries plus optional baseline tunnel, runs functional Linux gates then exact 32-peer persistent load (25 idle, two stalled, four low-rate, one active). Revised slow stream is 32 MiB/peer from one fixed 64 KiB pattern; producer completion before/during measurement invalidates result. Use one frozen compiler for candidate/baseline A/B, mirrored order, 2CPU/384MiB, 300MiB safety stop. Do not allocate 32 MiB bodies or massive disk files. Keep compiler/harness/ELF hashes, exact error count, latency/CPU/FD/RSS and test source; benchmark native artifacts, not a description.
+
+## Evidence and release discipline
+
+- Read current receipts rather than recycling headline numbers. The measured short-close plain HTTP C32 15s sample beat its same-run minimal Go reference (14,726 vs 10,634 QPS); not TLS/persistent game performance. Latest matched raw game eager-send candidate improved 21,322 to 27,924 msgs/s but same-run Go 40,840, still 31.6% slower. Persistent game performance gate remains failed. Linux/Mac UDP gates prove small exact correctness, not load/security/public readiness.
+- Never silently weaken a safety or formal contract to make a test pass. Mark failed, blocked, unverified, disabled, or out-of-scope honestly; a local compilation does not close a runtime contract; physical x64 and emulated Kiri are different evidence.
+- Keep `PLAN.md`, relevant bilingual README/API, and benchmark receipts updated with exact scopes and residual work. Commit only relevant stable files; no test credentials/binaries/cache, no unrelated cleanup. Push normal main only when the user has authorized the destination. Verify remote main equals committed SHA. No automatic releases or public deployment.
