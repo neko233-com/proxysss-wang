@@ -1005,3 +1005,66 @@ One Kiri network-none1CPU/256MiB, pids128, outer80s individual10/40/22s group
 
 Exact public H2/H3 credential loaders not yet migrated in this stage; no
 production security/throughput or broad platform claim.
+
+## H2 TLS and H3 held credential loader — separate actual secure gates
+
+Same Wang private-reader production `634877887c0d4bf41452b15f3e6e2b1c928d88a1`,
+frozen895a2d compiler. H2TLS public CA/cert exact held bounds, native client
+trust config and local SNI syntax probe before private key load, native
+server configuration then direct local wipe regardless recoverable result,
+failed client config closed. H3 public CA/cert then private key, direct wipe
+immediately after H3Listen before long-serving Run (no original key bytes
+retained by Wang driver). Native H3 origin trust still verified on connection,
+not a preflight network validation. No path-stat/whole-read fallback,
+immutable same-size snapshot or all-memory zeroization claim. Existing
+stale marker immediate fail-closed drain semantics unchanged in H2/H3.
+
+Exact source:
+- H2TlsTransport `105957b835314df933d5fd8cfcfbcd9c28936e66b56612ee8d16f1acd4200632`,
+  MainH2Tls `f9c097f39308fe37690460ab74b9b0c334556085f53c5a4e2a776956b3f2ce82`.
+- H3Gateway `ab4393b085e9ee2e85a5c03ee699192d9e54e74162ed811f095a58808db9c0f9`,
+  MainH3 `02f5a02646442bbb0437e324bda8af5faaa83eee2b02d7c0ee22818a61f24888`.
+- Existing exact TlsFiles988ddf30…, strict source both.
+- Offline combined H2TLS archive source `31984c20c04fe48f46f439c0bc2e06eec90727bc`,
+  H2 component `f24c427060baaaf1a2e7e99f08770c394766cd9a`,
+  TLS component `c49f99fc71504df15643067e2b3d3926abf8d3e7`;
+  archive `8ac9d0aea43def147cc4e26eeb5477dd8de749e88fa0acfb68de1c944022d8e4`,
+  native H2TLS ELF `8fe299b0e529499d5bf091b8d6b3941d6ae512051f527f1d22ea5eecec470dd8`,
+  independent Go ELF `cec51cf557d452a19781b9c35ca0c24ed2a03fbe7b607b3373e37ae26ed79752`.
+- H3 runtime source `bf9b53b595eee752fa599275b2e35e16be7b3b4b`,
+  archive `28f5178666ab075a752254c57550207a141abfa0131c0ff5da6a3c66526f9bb5`,
+  native H3 ELF `c7e2d27c590026524cc2e4c2b2d7c03e10b11f609a41196a66e26e1081c8ee43`,
+  policy peer `20e1161baaf7dab618b70daa442de9130bcc12d0a862284b4064a90e3842f7b0`,
+  Rust separate mature peer `6f8d05a03a029b0a9a0fa78400339fd907f51cff34dd865e0bec1b9833fe9535`,
+  guest H3 certgen `a5a14f400d59bb3cc48b4fd4db93033b3373e805732de92ada2dd272b8852a91`.
+- Guest-only credential script `a23bd5377794ae03350e8b940dcc10ec6d1f0333811740af9e3529aec544bd55`,
+  synthetic ACL helper6ce00ee2…, Go H2 guest certgen6d3af501….
+
+Actual distinct Kiri x64 Linux network-none containers each1CPU/256MiB,
+pids64, outer52s H2 and57s H3 caps. No concurrent workloads, guest-only
+synthetic key copies mode600 with ACL xattr or foreign UID and linked CA,
+each startup rejected exit2, no ready/path labels. H2 extra invalid
+SNI syntax local preflight rejected. No host/user keys mounted.
+
+H2 actual independent Go TLS1.3/ALPN H2 one client and origin TCP
+throughout, held upload/fast independent, exact 256KiB duplex, valid
+request/response trailers, invalid authority/method/forwarded headers,
+reset and surviving same connection/no replay. Wrong CA/name, HTTP1 ALPN,
+no ALPN and plaintext origin each exactly one origin TCP attempt,
+zero application bytes/no replay.
+
+H3 actual separate process **same mature implementation**, not independent
+stack: 256KiB held/fast both directions, trailers/reset/same connection;
+four exact requests; 20 invalid local400 and zero upstream UDP datagrams;
+late request/response prefix before forbidden trailer reset, exact valid
+digest and recovery/no replay; wrong CA/name/ALPN/missing ALPN each zero
+application bidi streams. No H1/WSS repeats, no throughput, independent
+H3 implementation/commercial or public deployment claims.
+
+Reproduce with exact frozen compiler, offline archives and only the
+gateway/peer/test ELFs mounted into guest. `scripts/H23PrivateGateGuest.sh h2`
+and then separate `h3` invocation, same cached Ubuntu Linux x64 bounded
+containers. Required explicit paths under /bench as the script documents;
+guest generates synthetic DER there, removes all with --rm. Do not use
+host private keys or mount a live project. Owned archive build target,
+fixtures and processes cleaned after verified receipt.

@@ -1,4 +1,5 @@
 // Native exact TLS1.3 ALPN H2 pipe, bounded windows. No plaintext fallback.
+import "TlsFiles.wang" as tlsFiles;
 import "H2Gateway.wang" as h2;
 const Window:int32=16384;
 class Pipe{
@@ -65,8 +66,25 @@ pub class SecureProvider implements h2.Provider{
     pub fn Shutdown(){for i in 0..self.pipes.Len(){self.pipes.Get(i).Drop(false);}if(self.serverConfig>0){Net.TlsCloseConfig(self.serverConfig);self.serverConfig=-1;}if(self.clientConfig>0){Net.TlsCloseConfig(self.clientConfig);self.clientConfig=-1;}}
     pub fn Valid()->bool{return self.serverConfig>0&&self.clientConfig>0;}
 }
-pub fn New(cert:bytes,key:bytes,ca:bytes,name:string)->SecureProvider{
-    const pipes:List<Pipe> = List.New();for i in 0..8{pipes.Push(NewPipe());}
-    const s=Net.TlsH2ServerConfig(cert,key);const c=Net.TlsH2ClientConfig(ca);
-    return new SecureProvider{pipes:pipes,serverConfig:s,clientConfig:c,name:name};
+fn EmptyProvider(name:string)->SecureProvider{
+    const pipes:List<Pipe> = List.New();return new SecureProvider{pipes:pipes,serverConfig:-1,clientConfig:-1,name:name};
+}
+pub fn NewFromFiles(certPath:string,keyPath:string,caPath:string,name:string)->SecureProvider{
+    const provider=EmptyProvider(name);
+    const caResult=tlsFiles.Public(caPath);if(!Result.IsOk(caResult)){return provider;}
+    const certResult=tlsFiles.Public(certPath);if(!Result.IsOk(certResult)){return provider;}
+    const ca=Result.UnwrapOr(caResult,b"");const cert=Result.UnwrapOr(certResult,b"");
+    const client=Net.TlsH2ClientConfig(ca);if(client<=0){return provider;}
+    // Validate configured DNS/IP SNI syntax locally, no origin connection.
+    const probe=Net.TlsOpenClient(client,name);
+    if(probe<=0){Net.TlsCloseConfig(client);return provider;}Net.TlsCloseSession(probe);
+    const keyResult=tlsFiles.Private(keyPath);
+    if(!Result.IsOk(keyResult)){Net.TlsCloseConfig(client);return provider;}
+    const key=Result.UnwrapOr(keyResult,b"");
+    const server=Net.TlsH2ServerConfig(cert,key);
+    for i in 0..key.Len(){key[i]=0;}
+    if(server<=0){Net.TlsCloseConfig(client);return provider;}
+    provider.serverConfig=server;provider.clientConfig=client;
+    for i in 0..8{provider.pipes.Push(NewPipe());}
+    return provider;
 }

@@ -166,3 +166,10 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   repetitions, guest-only Linux six ACL/foreign UID/linked CA denials and
   all affected serial/dual HTTP1/WSS actual gates. No all-memory/immutable
   snapshot/security signoff. H2/H3 reuse separately.
+
+- H2TLS/H3 now reuse same held TLS material loader too: H2 local trust
+  config/SNI syntax before private read, immediate direct key wipe after
+  server config; H3 wipe immediately after H3Listen before serving.
+  Separate actual guest ACL/foreign UID/linked CA startup negatives and
+  independent Go H2 / same-stack H3 real multiplex/trailer/reset/trust
+  passed. No independent H3 implementation or broad production claim.

@@ -68,4 +68,14 @@ For all Python fixtures run with `PYTHONDONTWRITEBYTECODE=1`; do not keep large 
   `TlsPrivateGateGuest.sh` actual six ACL/foreign UID/linked CA startup denials
   no ready/labels, independent serial/dual HTTP1 and WSS actual full affected
   gates. Guest-only keys, exact retained archive/compiler source pins; H2/H3
-  reuse pending and no immutable-content/all-memory claim.
+  reuse separately verified below; no immutable-content/all-memory claim.
+
+
+- H2TLS/H3 held credential reuse: separate actual Linux guest
+  `scripts/H23PrivateGateGuest.sh` h2/h3, synthetic ACL and foreign UID
+  mode600 key/linked CA startup denied (H2 invalid SNI syntax added).
+  Independent Go H2 TLS exact256KiB multiplex/trailers/reset and five
+  wrong trust/ALPN/plain negatives; H3 separate same-stack peer exact
+ 256KiB,20 local400 zero UDP, late prefix/reset/digest/no replay and four
+  wrong trust/ALPN zero app. No independent H3 stack, public deployment
+  or broad production claim.

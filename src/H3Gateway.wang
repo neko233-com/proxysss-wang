@@ -1,4 +1,5 @@
 // Fixed H3->H3 route; mature QUIC endpoints, Wang stream routing and policy.
+import "TlsFiles.wang" as tlsFiles;
 import "MuxRequestPolicy.wang" as requestPolicy;
 const Chunk:int32=8192;const QueueBytes:int32=98304;
 pub fn DrainNameValid(name:string)->bool{if(name.Len()<1||name.Len()>128||name=="."||name==".."){return false;}const b=name.AsBytes();for i in 0..b.Len(){const c=b[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}return true;}
@@ -108,8 +109,16 @@ class Session{
         var j:int32=self.streams.Len() as int32-1;while(j>=0){if(self.streams.Get(j).dead){self.streams.RemoveAt(j);}j-=1;}return true;
     }
 }
-pub fn Run(bind:string,origin:string,cert:bytes,key:bytes,ca:bytes,name:string,drainFile:string,drainMs:int64)->bool{
-    const down=NewEndpoint(Net.H3Listen(cert,key,bind));if(down.failed){Sys.OsStdioWrite("stderr","invalid H3 listener configuration\n");return false;}
+pub fn Run(bind:string,origin:string,certPath:string,keyPath:string,caPath:string,name:string,drainFile:string,drainMs:int64)->bool{
+    const caResult=tlsFiles.Public(caPath);const certResult=tlsFiles.Public(certPath);
+    if(!Result.IsOk(caResult)||!Result.IsOk(certResult)){Sys.OsStdioWrite("stderr","invalid bounded H3 public TLS material\n");return false;}
+    const keyResult=tlsFiles.Private(keyPath);
+    if(!Result.IsOk(keyResult)){Sys.OsStdioWrite("stderr","invalid H3 private TLS material\n");return false;}
+    const ca=Result.UnwrapOr(caResult,b"");const cert=Result.UnwrapOr(certResult,b"");const key=Result.UnwrapOr(keyResult,b"");
+    const listener=Net.H3Listen(cert,key,bind);
+    // Release transient key contents immediately, never retain through Run.
+    for i in 0..key.Len(){key[i]=0;}
+    const down=NewEndpoint(listener);if(down.failed){Sys.OsStdioWrite("stderr","invalid H3 listener configuration\n");return false;}
     const b=Bytes.New(64);const n=Net.H3LocalAddr(down.handle,b,0,64);if(n<=0){down.Close();return false;}
     const address=b.Slice(0,n).AsString();if(address==origin){down.Close();Sys.OsStdioWrite("stderr","self origin rejected\n");return false;}
     const authority="localhost:"+address.Substr(10,(address.Len()-10)as int32);

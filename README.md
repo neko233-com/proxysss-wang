@@ -227,7 +227,10 @@ path-based permission fallback; config-only metadata still not crypto
 verification. Does not guarantee immutable same-size file contents or all
 memory/TLS implementation key zeroization. Actual native guest ACL/foreign
 UID private key mode600 and linked CA denied before ready, serial/dual
-HTTP1/WSS real gates passed. H2/H3 reuse pending.
+HTTP1/WSS real gates passed. H2 TLS/H3 now reuse the same held loader; H2 validates local SNI syntax
+before key load and H3 wipes immediately after H3Listen, before serving.
+Separate actual independent Go H2 and same-stack H3 gates verified, no
+independent H3 implementation or broader secure deployment claim.
 
 Actual static Linux x64 Kiri independent Go TLS client+plaintext WS origin passed TLS1.3/HTTP1.1, wrong CA/name and plaintext fallback refused, missing/wrong/opaque Origin denied before origin, invalid upstream 101 encrypted502, early frame and masked256KiB exact, origin-first close frames/close_notify/reverse FIN twice, client-first authenticated close reverse256KiB, raw truncation no replay, silent TLS handshake isolated independent peer 101.3ms. Plain native WebSocket regression gate also passed; no WSS throughput or public deployment claim. Final dual gate reran ingress and actual TLS1.3/HTTP1.1 on both peers, including client-first reverse256KiB; silent peer 106.8ms dual. Wrong upstream CA/name or plaintext origin each rejected with exactly one TCP attempt and zero HTTP requests, no fallback, max8 dual slots enforced. mTLS, certificate rotation, production security/physical load and broader OS support remain separate.
 

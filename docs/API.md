@@ -95,4 +95,6 @@ and after; private key uses Wang `FsByteReaderValidatePrivate` and
 `FsReadPrivateByteReader` same descriptor checked euid/mode/ACL, owned
 direct read and caller wipe, always close. Errors generic full kinds, no
 raw paths/bytes. No immutable content/all-memory claim or path-stat fallback;
-H2/H3 integration separate.
+H2TLS and H3 use the same loader; H2 client trust config/local name syntax
+probe before private read, H3 key immediately wiped after H3Listen. Actual
+H2 independent Go and H3 same-stack scoped, no independent H3 stack claim.
