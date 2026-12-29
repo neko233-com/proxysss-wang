@@ -44,3 +44,5 @@ Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failur
 单个固定路由使用可信单调时钟；0/0 禁用限流，错误配置失败。429 不访问上游，整数速率输出 Retry-After: 1；请求字节统计实际读取的已放行请求体，完成计数仅包含完整发送的已放行响应及其状态，失败单独计数。拒绝、限流各独立计数，无 IP 字典和请求内容输出。
 
 Separate static Linux x64 `MainTls.wang` is the bounded serial comparison; `MainTlsEvent.wang` uses an opt-in per-slot nonblocking TLS provider through the shared gateway. Both verify TLS 1.3, explicit DER CA, DNS/IP and HTTP/1.1; no plaintext fallback or replay. Event mode optionally terminates loopback TLS with explicit DER cert/key; 1–16 slots or <=8 dual TLS, one fixed route and no origin pool. No public listener/mTLS/rotation. See README and bench receipt. / 独立可选静态 TLS 串行及非阻塞事件通道，单路由、最多 16 槽，可选回环 TLS 入站，双向 TLS 最多 8 槽，无上游连接池、公开入站和证书轮换；不宣称生产吞吐。
+
+Fixed raw loopback TCP tunnel lives in `MainTunnel.wang` / `Tunnel.wang`. Independent 64 KiB windows, bounded slots/idle/lifetime and operator marker drain; no dynamic destination, no public bind. First observed FIN currently drains existing pending windows then fully closes; no true half-close yet. / 固定回环 TCP 双向隧道独立入口，每方向 64 KiB，当前不支持 TCP 半关闭反向传输。

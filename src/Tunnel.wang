@@ -1,0 +1,140 @@
+// Fixed-route raw TCP tunnel. Two fixed reusable windows per slot.
+@Version("1")
+pub const WindowBytes:int32=65536;
+const MaximumCount:int64=9223372036854775807;
+fn Add(current:int64,amount:int64)->int64{if(amount>MaximumCount-current){return MaximumCount;}return current+amount;}
+pub class Counters {
+    accepted:int64;
+    connected:int64;
+    failed:int64;
+    timeouts:int64;
+    eof:int64;
+    sentUp:int64;
+    sentDown:int64;
+    peak:int32;
+    pub fn Emit(active:int32,capacity:int32){
+        Sys.OsStdioWrite("stderr","tunnel_metrics accepted="+ToString(self.accepted)+" connected="+ToString(self.connected)+" failures="+ToString(self.failed)+" timeouts="+ToString(self.timeouts)+" peer_eof="+ToString(self.eof)+" sent_up="+ToString(self.sentUp)+" sent_down="+ToString(self.sentDown)+" active="+ToString(active)+" peak="+ToString(self.peak)+" capacity="+ToString(capacity)+"\n");
+    }
+    pub fn CountAccepted(){self.accepted=Add(self.accepted,1);}
+    pub fn CountConnected(){self.connected=Add(self.connected,1);}
+    pub fn CountFailure(){self.failed=Add(self.failed,1);}
+    pub fn CountTimeout(){self.timeouts=Add(self.timeouts,1);}
+    pub fn CountEof(){self.eof=Add(self.eof,1);}
+    pub fn SentUp(count:int32){self.sentUp=Add(self.sentUp,count as int64);}
+    pub fn SentDown(count:int32){self.sentDown=Add(self.sentDown,count as int64);}
+    pub fn Peak(count:int32){if(count>self.peak){self.peak=count;}}
+}
+pub fn NewCounters()->Counters{return new Counters{accepted:0,connected:0,failed:0,timeouts:0,eof:0,sentUp:0,sentDown:0,peak:0};}
+pub class Window {
+    data:bytes;
+    offset:int32;
+    count:int32;
+    pub fn Empty()->bool{return self.offset==self.count;}
+    pub fn Clear(){self.offset=0;self.count=0;}
+    // Never overwrite unsent bytes; caller holds sole window ownership.
+    pub fn Read(socket:int64)->int32{
+        if(!self.Empty()){return -2;}
+        self.Clear();const n=Net.TryTcpRecvInto(socket,self.data,0,WindowBytes);
+        if(n>0){self.count=n;}return n;
+    }
+    pub fn Write(socket:int64)->int32{
+        if(self.Empty()){return 0;}
+        const n=Net.TryTcpSendWindow(socket,self.data,self.offset,self.count-self.offset);
+        if(n>0){self.offset+=n;if(self.Empty()){self.Clear();}}return n;
+    }
+}
+pub fn NewWindow()->Window{return new Window{data:Bytes.New(WindowBytes),offset:0,count:0};}
+pub class Readiness {
+    data:bytes;
+    pub fn Set(index:int32,handle:int64,interest:int32){
+        const offset=index*16;var value=handle;
+        for k in 0..8{self.data[offset+k]=(value%256) as int32;value=value/256;}
+        self.data[offset+8]=interest;self.data[offset+9]=0;self.data[offset+10]=0;self.data[offset+11]=0;
+    }
+    pub fn Ready(index:int32)->int32{return self.data[index*16+12] as int32;}
+}
+pub fn NewReadiness(records:int32)->Readiness{return new Readiness{data:Bytes.New(records*16)};}
+fn Readable(mask:int32)->bool{return mask%2==1||mask>=4;}
+fn Writable(mask:int32)->bool{return mask%4>=2||mask>=4;}
+
+// 0 idle, 1 asynchronous connect, 2 duplex, 3 flush already queued bytes
+// after a peer EOF. Until native write-half-close exists, close both after
+// flushing existing windows; do not pretend FIN propagation/reverse EOF.
+pub class Slot {
+    client:int64;
+    origin:int64;
+    phase:int32;
+    upper:Window;
+    lower:Window;
+    deadline:int64;
+    lifetime:int64;
+    idleMs:int64;
+    clientPoll:int64;
+    originPoll:int64;
+    clientInterest:int32;
+    originInterest:int32;
+    pub fn Active()->bool{return self.phase!=0;}
+    pub fn Deadline()->int64{return Math.Imin(self.deadline,self.lifetime);}
+    pub fn Begin(client:int64,upstream:string,now:int64,idleMs:int64,maxMs:int64,counters:Counters){
+        self.client=client;self.upper.Clear();self.lower.Clear();self.idleMs=idleMs;self.lifetime=now+maxMs;self.deadline=now+100;
+        Net.TcpSetNonblocking(client,true);self.origin=Net.TryTcpOpenStart(upstream,100);self.phase=1;
+        counters.CountAccepted();
+        if(self.origin<=0){self.Fail(counters);return;}
+        self.Connect(now,counters);
+    }
+    pub fn Close(){
+        if(self.client>0){Net.Close(self.client);self.client=-1;}
+        if(self.origin>0){Net.Close(self.origin);self.origin=-1;}
+        self.upper.Clear();self.lower.Clear();self.phase=0;
+    }
+    fn Fail(counters:Counters){counters.CountFailure();self.Close();}
+    fn Connect(now:int64,counters:Counters){
+        const result=Net.TryTcpOpenFinish(self.origin);
+        if(result==0){return;}
+        if(result!=1){self.Fail(counters);return;}
+        self.phase=2;self.deadline=now+self.idleMs;
+        counters.CountConnected();
+    }
+    fn Progress(now:int64){if(self.phase==2){self.deadline=now+self.idleMs;}}
+    fn PeerEof(now:int64,counters:Counters){
+        counters.CountEof();
+        self.phase=3;self.deadline=Math.Imin(self.deadline,now+1000);
+    }
+    pub fn Step(clientReady:int32,originReady:int32,now:int64,counters:Counters){
+        if(self.phase==0){return;}
+        if(now>=self.Deadline()){counters.CountTimeout();self.Close();return;}
+        if(clientReady>=16||originReady>=16){self.Fail(counters);return;}
+        if(self.phase==1){if(originReady>0){self.Connect(now,counters);}return;}
+        // Bounded fair order: send pending windows, then one receive by
+        // direction. A slow peer stops only its own source's reads.
+        if(!self.upper.Empty()&&Writable(originReady)){
+            const n=self.upper.Write(self.origin);if(n<=0&&n!=-1){self.Fail(counters);return;}
+            if(n>0){counters.SentUp(n);self.Progress(now);}
+        }
+        if(!self.lower.Empty()&&Writable(clientReady)){
+            const n=self.lower.Write(self.client);if(n<=0&&n!=-1){self.Fail(counters);return;}
+            if(n>0){counters.SentDown(n);self.Progress(now);}
+        }
+        if(self.phase==2&&self.upper.Empty()&&Readable(clientReady)){
+            const n=self.upper.Read(self.client);if(n<-1){self.Fail(counters);return;}
+            if(n==0){self.PeerEof(now,counters);}else if(n>0){self.Progress(now);}
+        }
+        if(self.phase==2&&self.lower.Empty()&&Readable(originReady)){
+            const n=self.lower.Read(self.origin);if(n<-1){self.Fail(counters);return;}
+            if(n==0){self.PeerEof(now,counters);}else if(n>0){self.Progress(now);}
+        }
+        if(self.phase==3&&self.upper.Empty()&&self.lower.Empty()){self.Close();}
+    }
+    pub fn Update(table:Readiness,index:int32){
+        var ci:int32=0;var oi:int32=0;
+        if(self.phase==1){oi=2;}
+        if(self.phase==2){if(self.upper.Empty()){ci=1;}if(self.lower.Empty()){oi=1;}}
+        if(self.phase==2||self.phase==3){if(!self.lower.Empty()){ci+=2;}if(!self.upper.Empty()){oi+=2;}}
+        // An inactive direction is not registered, avoiding repeated HUP
+        // polling while its bounded window is blocked on the other endpoint.
+        var ch:int64=0;var oh:int64=0;if(ci>0){ch=self.client;}if(oi>0){oh=self.origin;}
+        if(ci!=self.clientInterest||ch!=self.clientPoll){table.Set(index,ch,ci);self.clientInterest=ci;self.clientPoll=ch;}
+        if(oi!=self.originInterest||oh!=self.originPoll){table.Set(index+1,oh,oi);self.originInterest=oi;self.originPoll=oh;}
+    }
+}
+pub fn NewSlot()->Slot{return new Slot{client:-1,origin:-1,phase:0,upper:NewWindow(),lower:NewWindow(),deadline:0,lifetime:0,idleMs:0,clientPoll:0,originPoll:0,clientInterest:0,originInterest:0};}

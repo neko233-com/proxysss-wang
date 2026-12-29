@@ -72,3 +72,19 @@ Event-mode operator opt-in `--drain-file stop.marker --drain-ms 1500` checks a s
 On observation the gateway closes its listener, closes idle upstream pool and idle/partial/handshaking downstream slots, stops new exchanges including pipelined tails, disables persistence, and lets already-admitted transactions finish until a single absolute cap. A response already encoded may advertise keepalive before the socket closes; no further request is admitted. On deadline the remaining owned sockets/TLS sessions are closed (no replay); TLS provider configurations released. Emits stderr `draining` and `drain complete forced=N`, exits 0. Authenticated idle and completed TLS connections attempt close_notify; forced/failed/handshaking connections may close abruptly. `scripts/DrainSmoke.py` validates plain native; `scripts/RunTlsGate.sh --drain` validates actual dual TLS Kiri. OS signal-triggered drain and hot config reload are separate unimplemented contracts.
 
 中文：操作员通过工作目录独立标记文件触发停机，100ms 内检查，停止接收和新请求；当前已接纳请求在统一截止时间内完成或取消，清理连接、空闲池和 TLS 配置；不会删除操作员文件。只支持显式文件触发，不宣称 SIGTERM/SIGINT 或热重载。
+
+## Fixed raw TCP tunnel / 固定 TCP 游戏网关
+
+An independent native entrypoint `src/MainTunnel.wang` is a fixed-route raw TCP duplex gateway. Build into a distinct output directory; the HTTP and TLS entrypoints remain unchanged.
+
+```sh
+wang build-bin src/MainTunnel.wang --backend native --no-plugins -o build/tunnel
+./build/tunnel/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/TunnelSmoke.py build/tunnel/proxysss-wang
+```
+
+Only a fixed operator-configured loopback IPv4 endpoint, no runtime destination selection, CONNECT/SOCKS/open relay or public bind. 1–32 slots, two reusable 64 KiB windows per slot, asynchronous connect (100 ms), simultaneous bounded read/write readiness in both directions, backpressure by stopping only the blocked direction's reads. Idle timeout 100–60,000 ms (30 seconds default), absolute lifetime 100–600,000 ms (300 seconds default). Optional bounded aggregate counters and the same explicit cwd marker drain (active tunnels finish or are forcibly closed by cap). Current initial implementation **does not support TCP half-close**: on first observed EOF, only already queued windows flush (at most 1 s within other deadlines), then both sockets close; applications requiring reverse data after FIN are not supported until the native half-close primitive lands. No retry/replay, no TLS tunnel or UDP in this stage.
+
+Actual native socket smoke: 256 KiB binary each direction concurrently, 2 MiB bounded stalled origin response exact after release, independent peer 0.542 ms during real pressure; idle timeout and slot reuse, forced drain and unsafe configuration refusal. This is correctness/isolation only, not sustained TCP throughput or public deployment.
+
+中文：独立固定 TCP 游戏网关，回环原生、每槽双向各 64 KiB、异步连接与背压、有限并发/空闲/生命周期和显式停机。初始阶段不支持 FIN 半关闭后继续反向传输；本机双向二进制、2 MiB 背压和连接回收已验证，无公网承诺。
