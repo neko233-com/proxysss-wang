@@ -104,3 +104,7 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 中文：独立固定 WebSocket 网关，严格校验升级握手和后端 101/摘要/子协议，拒绝歧义和未协商扩展；已验证升级后透明二进制双向、控制/分片/关闭序列、FIN 与慢握手隔离。仍仅回环、固定上游，鉴权由可信后端处理，非独立 WebSocket 帧解析器或公网 WSS。
 
 **Persistent game transport performance caveat:** real static Linux x64 half-close and WS functional gates passed. The matched 32 persistent-connection raw TCP test (25 idle, 4 fixed low-rate, 2 stalled, 1 active 64-byte roundtrip) had zero errors but mean active throughput Wang 6,041 vs minimal Go 37,849 messages/s (-84%), Wang ~96–98% one-core CPU vs Go ~44–46%. This is a failed performance gate, not a winner claim; prior HTTP connection-close results do not apply. See [exact receipt](bench/README.md). Ownership-safe persistent readiness registration is the next priority.
+
+### UDP prerequisites (not a shipping relay)
+
+`src/UdpAssociations.wang` is a pure, tested policy table, **not** a UDP socket implementation: at most 32 total active+retired, exact 127.0.0.1/port peer record, fixed configured origin only, 4096-byte datagram cap, independent bounded equal payload-byte and packet credit from actual forward successes, wrong peer/handle/expiry rejection. A retired upstream socket must stay bound for the finite quarantine before owner closes/reclaims the exact handle; this mitigates port reuse within that window, not arbitrarily late datagrams. Zero-length datagrams valid. Real relay awaits Wang source-aware nonblocking recvfrom/sendto, explicit truncation and UDP readiness.

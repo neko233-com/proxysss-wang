@@ -1,0 +1,116 @@
+// Pure fixed-loopback UDP association policy. No socket APIs or shipping
+// relay until exact-source recvfrom/sendto and readiness contracts land.
+@Version("1")
+pub const MaximumPeers:int32=32;
+pub const MaximumDatagram:int32=4096;
+pub const MaximumCreditPackets:int32=64;
+pub const MaximumCreditBytes:int32=65536;
+pub const Empty:int32=0;
+pub const Active:int32=1;
+pub const Retired:int32=2;
+const MaximumTime:int64=9223372036854775807;
+
+fn Deadline(now:int64,interval:int64)->int64{if(now>MaximumTime-interval){return MaximumTime;}return now+interval;}
+pub fn PeerValid(peer:bytes)->bool{
+    // Candidate ABI: IPv4 network byte order + port BE + two zero bytes.
+    return peer.Len()==8&&peer[0]==127&&peer[1]==0&&peer[2]==0&&peer[3]==1&&(peer[4]!=0||peer[5]!=0)&&peer[6]==0&&peer[7]==0;
+}
+fn Equal(a:bytes,b:bytes)->bool{
+    if(a.Len()!=8||b.Len()!=8){return false;}
+    for i in 0..8{if(a[i]!=b[i]){return false;}}return true;
+}
+pub class Association {
+    state:int32;
+    peer:bytes;
+    handle:int64;
+    expiry:int64;
+    quietUntil:int64;
+    creditPackets:int32;
+    creditBytes:int32;
+    fn Start(peer:bytes,handle:int64,expiry:int64){
+        for i in 0..8{self.peer[i]=peer[i];}self.handle=handle;self.state=Active;self.expiry=expiry;self.quietUntil=0;self.creditPackets=0;self.creditBytes=0;
+    }
+    fn Retire(quietUntil:int64){
+        self.state=Retired;self.expiry=0;self.quietUntil=quietUntil;self.creditBytes=0;self.creditPackets=0;
+        for i in 0..8{self.peer[i]=0;}
+    }
+    fn Clear(){self.state=Empty;self.handle=-1;self.expiry=0;self.quietUntil=0;self.creditBytes=0;self.creditPackets=0;}
+    fn Grant(count:int32,expiry:int64){
+        self.creditPackets=Math.Imin(MaximumCreditPackets,self.creditPackets+1) as int32;
+        self.creditBytes=Math.Imin(MaximumCreditBytes,self.creditBytes+count) as int32;
+        self.expiry=expiry;
+    }
+    fn Spend(count:int32,expiry:int64)->bool{
+        if(self.creditPackets<=0||count>self.creditBytes){return false;}
+        self.creditPackets-=1;self.creditBytes-=count;self.expiry=expiry;return true;
+    }
+}
+fn NewAssociation()->Association{return new Association{state:Empty,peer:Bytes.New(8),handle:-1,expiry:0,quietUntil:0,creditPackets:0,creditBytes:0};}
+pub class Table {
+    entries:List<Association>;
+    origin:bytes;
+    valid:bool;
+    idleMs:int64;
+    quarantineMs:int64;
+    lastMs:int64;
+    pub fn Valid()->bool{return self.valid;}
+    pub fn Capacity()->int32{return self.entries.Len() as int32;}
+    // Active expiry moves to a bounded quarantine, reserving this actual
+    // upstream socket/port. Owner must not poll/forward retired sockets and
+    // must close the exact handle before confirming reclamation.
+    pub fn Advance(now:int64)->bool{
+        if(!self.valid||now<0||now<self.lastMs){return false;}self.lastMs=now;
+        for i in 0..self.entries.Len(){const e=self.entries.Get(i);if(e.state==Active&&now>=e.expiry){e.Retire(Deadline(now,self.quarantineMs));}}
+        return true;
+    }
+    pub fn Find(peer:bytes)->int32{
+        if(!self.valid||!PeerValid(peer)){return -1;}
+        for i in 0..self.entries.Len(){const e=self.entries.Get(i);if(e.state==Active&&Equal(e.peer,peer)){return i;}}
+        return -1;
+    }
+    pub fn Open(peer:bytes,handle:int64,now:int64)->int32{
+        if(!self.Advance(now)||!PeerValid(peer)||Equal(peer,self.origin)||handle<=0||self.Find(peer)>=0){return -1;}
+        var free:int32=-1;
+        for i in 0..self.entries.Len(){const e=self.entries.Get(i);if(e.handle==handle){return -1;}if(e.state==Empty&&free<0){free=i;}}
+        if(free<0){return -1;}
+        self.entries.Get(free).Start(peer,handle,Deadline(now,self.idleMs));return free;
+    }
+    // Grant only on an actual successful upstream datagram send. Equal
+    // cumulative payload bytes and packet counts cap replies; zero-byte
+    // datagrams grant one packet and zero bytes. No credit on failed sends.
+    pub fn RecordForward(index:int32,handle:int64,count:int32,now:int64)->bool{
+        if(!self.Advance(now)||index<0||index>=self.entries.Len()||count<0||count>MaximumDatagram){return false;}
+        const e=self.entries.Get(index);if(e.state!=Active||e.handle!=handle){return false;}
+        e.Grant(count,Deadline(now,self.idleMs));return true;
+    }
+    // Exact source address AND source handle, not a client-supplied route.
+    // Spend before attempting a downstream send; a failed send does not
+    // refund credit or authorize replay.
+    pub fn AuthorizeReply(index:int32,handle:int64,actualPeer:bytes,count:int32,now:int64)->bool{
+        if(!self.Advance(now)||index<0||index>=self.entries.Len()||count<0||count>MaximumDatagram||!Equal(actualPeer,self.origin)){return false;}
+        const e=self.entries.Get(index);if(e.state!=Active||e.handle!=handle){return false;}
+        return e.Spend(count,Deadline(now,self.idleMs));
+    }
+    pub fn Retire(index:int32,handle:int64,now:int64)->bool{
+        if(!self.Advance(now)||index<0||index>=self.entries.Len()){return false;}
+        const e=self.entries.Get(index);if(e.state!=Active||e.handle!=handle){return false;}
+        e.Retire(Deadline(now,self.quarantineMs));return true;
+    }
+    pub fn Reclaimable(index:int32,now:int64)->int64{
+        if(!self.Advance(now)||index<0||index>=self.entries.Len()){return -1;}
+        const e=self.entries.Get(index);if(e.state!=Retired||now<e.quietUntil){return -1;}return e.handle;
+    }
+    // Caller confirms exact retired upstream socket closed; never release a
+    // slot early or on an incorrect handle. No unbounded late-packet proof:
+    // quarantine protects the finite interval while port remains reserved.
+    pub fn Reclaim(index:int32,closedHandle:int64,now:int64)->bool{
+        if(closedHandle<=0||self.Reclaimable(index,now)!=closedHandle){return false;}
+        self.entries.Get(index).Clear();return true;
+    }
+}
+pub fn New(capacity:int32,idleMs:int64,quarantineMs:int64,origin:bytes,start:int64)->Table{
+    const valid=capacity>=1&&capacity<=MaximumPeers&&idleMs>=100&&idleMs<=60000&&quarantineMs>=100&&quarantineMs<=60000&&PeerValid(origin)&&start>=0;
+    const entries:List<Association> = List.New();const peer=Bytes.New(8);
+    if(valid){for i in 0..capacity{entries.Push(NewAssociation());}for i in 0..8{peer[i]=origin[i];}}
+    return new Table{entries:entries,origin:peer,valid:valid,idleMs:idleMs,quarantineMs:quarantineMs,lastMs:start};
+}
