@@ -134,3 +134,11 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   35.06% vs58.81%, active mean26,859 vs23,559 but noisy, Go45,491.
   Keep portable default, no production or throughput parity claim. Read
   `bench/README.md` exact receipts before repeating or optimizing.
+
+- The optional own-child GNU libc diagnostic `bench/TcpReadyLibcCounters.c`
+  + `GameTunnelGate ready-trace` uses only exact disposable synthetic
+  child preload/counter page; never attach to user processes, use system
+  preload or record payloads. Actual established phase: portable 62 poll
+  records/wait, epoll zero ctl mutations; both exactly 2 recv+2 send and
+  ~2 readiness waits/message, 0 retry/error. Go direct syscalls not counted;
+  timings under interposition are not throughput evidence. See exact receipt.

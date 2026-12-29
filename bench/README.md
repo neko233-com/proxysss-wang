@@ -831,3 +831,67 @@ docker --context kiri run --rm --pull=never --platform linux/amd64 --network non
 ```
 
 中文：实测 CPU 两轮均明显降低（平均约40.4%），吞吐两轮差异较大且同机仍低于 Go 41.0%，保留可选入口不切换默认。全部8轮数据、背压、低频、FD和内存限制通过，不能替代生产压力验收。
+
+## Own-child GNU libc counters — scoped diagnostic, not a benchmark
+
+After Linux epoll opt-in shipped at `cf0a12e49c007f80ed702e6c25ed419664ebcc84`,
+used the same frozen Wang compiler9c37a0ce… and built current GNU dynamic x64
+portable ELF `0ba58ecb6375776228055a69a3233574b21a69353512308d8436429e8d18b005`,
+epoll ELF `37669d9b8ca2d28671bb3f8a4c5f01290018bbdf625b58e9b729b2e585006137`.
+Tiny own-child-only libc interposer `bench/TcpReadyLibcCounters.c` SHA256
+`0f7e721d3fbb0a3153e09edf6c8cd136b66445ad519f568ac482b8d9c167d216`,
+GNU shared ELF `7ea1de9a6bd2b11002b76c54ea3bc0cb8118cf47daf7329edd15fd393ce63fc9`;
+harness `1856ad934e2dc196924d84ea5ec036cc5e10e04086637c7e195db42f3cb19e02`,
+ELF `0ea76ee09f10a2d26268a951179994dd3dd865eb39f0b441bc4e8bd512fe76c6`.
+The fixture attaches no tracer to existing processes: it sets LD_PRELOAD
+only in the exact owned Wang GNU child, private exclusive4096B mapped
+counter page, counts only call totals, bytes, errors and readiness records,
+never payload/addresses. Snapshot boundaries approximate; no privileges,
+host/system preload or kernel syscall trace. Go uses direct runtime syscalls
+and is **not interposed or counted**.
+
+Kiri x64 network-none 2CPU/384MiB pids128, max45s, same exact 32-peer
+mixture and warmup/8s phase each; three actual diagnostic phases, all
+320 low-rate messages each, both stalled32MiB producers still blocked
+throughout and exact resumed bytes, error0, no OOM, origin/FD baseline.
+Timings are influenced by interposition, GNU instead of previous musl, host
+variation and order: these are not comparative throughput or CPU benchmarks.
+
+| Counter in measured phase | Portable | Epoll |
+|---|---:|---:|
+| Active + low-rate exact messages | 232,618 + 320 | 246,224 + 320 |
+| poll calls / record inspections / returned ready | 465,375 / 28,853,250 / 465,876 | 0 / 0 / 0 |
+| epoll waits / returned events | 0 / 0 | 492,688 / 493,088 |
+| epoll ADD/MOD/DEL calls | 0/0/0 | 0/0/0 |
+| recv calls / bytes / EOF / AGAIN / error | 465,876 / 29,816,064 / 0 / 0 / 0 | 493,088 / 31,557,632 / 0 / 0 / 0 |
+| send calls / bytes / AGAIN / error | 465,876 / 29,816,064 / 0 / 0 | 493,088 / 31,557,632 / 0 / 0 |
+| libc clock_gettime calls | 1,861,500 | 2,463,440 |
+| Child FD before/sessions/peak/after | 10/74/74/10 | 12/76/76/12 |
+
+Go uninstrumented logical workload 261,943 active +320 low-rate exact,
+no Go libc syscall count. Portable passes 62 kernel poll descriptors per
+wait in this established phase, epoll no registration changes. Both Wang
+paths use exactly two positive receive calls and two positive send calls
+per logical message, no retries/EOF/error, ~two readiness waits per message.
+The epoll path performs ~10 intercepted clock calls per message vs ~8
+portable, but these counts do not attribute CPU cost; clock_gettime may
+be vDSO. No observed unnecessary socket syscall retry/registration churn
+justifies speculative send batching or unsafe deadline micro-tuning. This
+supports preserving the current bounded event architecture. Further on-CPU
+or app profile and platform backends remain separate.
+
+Reproduce only in a disposable owned fixture, cached Zig and explicit GNU
+native artifacts, no system-wide preload:
+```sh
+zig cc -target x86_64-linux-gnu -shared -O2 -Wall -Wextra -Werror bench/TcpReadyLibcCounters.c -o "$scratch/trace.so" -ldl
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/game-trace" bench/GameTunnelGate.go
+# Build current two entrypoints --target x86_64-unknown-linux-gnu into
+# distinct tunnel-ready-gnu and tunnel-portable-gnu paths with same compiler.
+docker --context kiri run --rm --pull never --platform linux/amd64 --network none \
+ --cpus 2 --memory 384m --pids-limit 128 --mount type=bind,src="$scratch",dst=/bench,readonly \
+ ubuntu:24.04 timeout -k 3s 45s /bench/game-trace ready-trace /bench/tunnel-ready-gnu/proxysss-wang /bench/tunnel-portable-gnu/proxysss-wang /bench/trace.so
+```
+
+中文：当前真实活跃连接每个64B往返恰好2次成功recv、2次成功send，两种模式均零重试；
+epoll 已消除每轮62条描述符扫描，稳定阶段无需修改注册。时钟调用计数不能代表 CPU
+归因，不因小计数盲目重构。此处为自有进程插桩诊断，并非吞吐跑分。

@@ -198,9 +198,15 @@ func launch(path string, args ...string) (*child, error) {
 	return launchIn(path, "", args...)
 }
 func launchIn(path, dir string, args ...string) (*child, error) {
+	return launchWithEnv(path, dir, nil, args...)
+}
+func launchWithEnv(path, dir string, env []string, args ...string) (*child, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = env
+	}
 	cmd.Stderr = os.Stderr
 	out, e := cmd.StdoutPipe()
 	if e != nil {
@@ -440,13 +446,40 @@ type measurement struct {
 	Events         string  `json:"memory_events"`
 }
 
+type ownTrace struct{ library, file string }
+
+var traceNames = []string{"poll_calls", "poll_records", "poll_ready", "epoll_waits", "epoll_events", "epoll_add", "epoll_mod", "epoll_del", "recv_calls", "recv_bytes", "recv_eof", "recv_again", "recv_error", "send_calls", "send_bytes", "send_again", "send_error", "clock_calls"}
+
+func traceSnapshot(path string) ([]uint64, error) {
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return nil, e
+	}
+	if len(b) != 4096 || binary.LittleEndian.Uint64(b[:8]) != 0x50524f5859434e54 {
+		return nil, errors.New("invalid own trace counter page")
+	}
+	values := make([]uint64, len(traceNames))
+	for i := range values {
+		values[i] = binary.LittleEndian.Uint64(b[8+i*8 : 16+i*8])
+	}
+	return values, nil
+}
+
 func measure(binary, mode string, round int, o *origin, hz float64) error {
+	return measureWithTrace(binary, mode, round, o, hz, nil)
+}
+func measureWithTrace(binary, mode string, round int, o *origin, hz float64, trace *ownTrace) error {
 	base := o.accepted.Load()
 	slowBase := o.slowDone.Load()
 	var c *child
 	var e error
 	if mode == "go" {
 		c, e = launch(os.Args[0], "reference", o.listener.Addr().String())
+	} else if trace != nil {
+		// Explicit only for this exact child. The fixture and Go reference
+		// never inherit the preload and no other process is instrumented.
+		env := append(os.Environ(), "LD_PRELOAD="+trace.library, "PROXY_OWN_TRACE_FILE="+trace.file)
+		c, e = launchWithEnv(binary, "", env, "--upstream", o.listener.Addr().String(), "--slots", "32", "--idle-ms", "30000", "--lifetime-ms", "300000")
 	} else {
 		c, e = launch(binary, "--upstream", o.listener.Addr().String(), "--slots", "32", "--idle-ms", "30000", "--lifetime-ms", "300000")
 	}
@@ -496,6 +529,13 @@ func measure(binary, mode string, round int, o *origin, hz float64) error {
 	result.RSSSessions = rss(pid)
 	result.FDPeak = result.FDSessions
 	result.RSSPeak = result.RSSSessions
+	var initial, final []uint64
+	if trace != nil {
+		initial, e = traceSnapshot(trace.file)
+		if e != nil {
+			return e
+		}
+	}
 	beforeTicks := ticks(pid)
 	done := make(chan struct{})
 	var sampler sync.WaitGroup
@@ -525,6 +565,12 @@ func measure(binary, mode string, round int, o *origin, hz float64) error {
 	close(done)
 	sampler.Wait()
 	afterTicks := ticks(pid)
+	if trace != nil {
+		final, e = traceSnapshot(trace.file)
+		if e != nil {
+			return e
+		}
+	}
 	result.Seconds = measured.elapsed
 	result.ActiveMessages = len(measured.active)
 	result.LowMessages = len(measured.low)
@@ -587,6 +633,27 @@ func measure(binary, mode string, round int, o *origin, hz float64) error {
 	}
 	b, _ := json.Marshal(result)
 	fmt.Println(string(b))
+	if trace != nil {
+		counters := map[string]uint64{}
+		for i, name := range traceNames {
+			if final[i] < initial[i] {
+				return errors.New("counter regressed")
+			}
+			counters[name] = final[i] - initial[i]
+		}
+		if counters["recv_calls"] == 0 || counters["send_calls"] == 0 || counters["recv_bytes"] == 0 || counters["send_bytes"] == 0 {
+			return errors.New("interposer missed socket calls")
+		}
+		if mode == "trace-epoll" && (counters["epoll_waits"] == 0 || counters["poll_calls"] != 0) {
+			return errors.New("wrong readiness path")
+		}
+		if mode == "trace-portable" && (counters["poll_calls"] == 0 || counters["epoll_waits"] != 0) {
+			return errors.New("wrong readiness path")
+		}
+		report := map[string]any{"kind": "own_libc_counter_diagnostic", "mode": mode, "active_messages": result.ActiveMessages, "low_rate_messages": result.LowMessages, "counts": counters}
+		encoded, _ := json.Marshal(report)
+		fmt.Println(string(encoded))
+	}
 	return nil
 }
 
@@ -930,6 +997,37 @@ func readyGate(candidate, portable, ws string) error {
 	return wsGate(ws)
 }
 
+// Diagnostic only: libc interposition affects timings, and Go's direct
+// runtime syscalls bypass libc. Print exact counts for the two owned GNU
+// children; Go workload accounting only. Counter path belongs to the fixture.
+func readyTrace(epoll, portable, library string) error {
+	root, e := os.MkdirTemp("", "proxy-own-trace-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(root)
+	o, e := startOrigin()
+	if e != nil {
+		return e
+	}
+	defer o.listener.Close()
+	b, e := exec.Command("getconf", "CLK_TCK").Output()
+	if e != nil {
+		return e
+	}
+	hz, e := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+	if e != nil || hz <= 0 {
+		return errors.New("CLK_TCK unavailable")
+	}
+	if e = measure(epoll, "go", 1, o, hz); e != nil {
+		return e
+	}
+	if e = measureWithTrace(portable, "trace-portable", 1, o, hz, &ownTrace{library, filepath.Join(root, "portable.counter")}); e != nil {
+		return e
+	}
+	return measureWithTrace(epoll, "trace-epoll", 1, o, hz, &ownTrace{library, filepath.Join(root, "epoll.counter")})
+}
+
 func readyAB(candidate, portable, original string) error {
 	o, e := startOrigin()
 	if e != nil {
@@ -1124,7 +1222,9 @@ func profileMac(binary, output string) error {
 }
 func main() {
 	var e error
-	if len(os.Args) == 5 && os.Args[1] == "ready-gate" {
+	if len(os.Args) == 5 && os.Args[1] == "ready-trace" {
+		e = readyTrace(os.Args[2], os.Args[3], os.Args[4])
+	} else if len(os.Args) == 5 && os.Args[1] == "ready-gate" {
 		e = readyGate(os.Args[2], os.Args[3], os.Args[4])
 	} else if len(os.Args) == 5 && os.Args[1] == "ready-ab" {
 		e = readyAB(os.Args[2], os.Args[3], os.Args[4])
