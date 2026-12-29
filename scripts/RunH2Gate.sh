@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Exact frozen compiler and already built opt-in archive; no Actions or network.
 set -euo pipefail
+# Historical external-provider diagnostic only; not normal stock verification.
+[[ "${WANG_EXTERNAL_PROVIDER_DIAGNOSTIC:-0}" == 1 ]] || { echo "Historical hosted diagnostic disabled. Use RunStockSecureLinuxAcceptance.sh; no fallback from stock0." >&2; exit 3; }
 cd "$(dirname "$0")/.."
 : "${WANG_BIN:?set exact Wang compiler path}"
 : "${WANG_H2_STATIC_ARCHIVE:?set exact trusted Linux x64 musl H2 archive}"

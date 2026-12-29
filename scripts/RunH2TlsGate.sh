@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Explicit trusted combined archive, disposable keys and bounded loopback.
 set -euo pipefail
+# Historical external-provider diagnostic only; not normal stock verification.
+[[ "${WANG_EXTERNAL_PROVIDER_DIAGNOSTIC:-0}" == 1 ]] || { echo "Historical hosted diagnostic disabled. Use RunStockSecureLinuxAcceptance.sh; no fallback from stock0." >&2; exit 3; }
 umask 077
 cd "$(dirname "$0")/.."
 case "${1:---secure}" in --secure|--drain|--pressure|--lazy) mode="${1:---secure}";; *) echo "usage: RunH2TlsGate.sh --secure|--drain|--pressure|--lazy" >&2;exit 2;; esac

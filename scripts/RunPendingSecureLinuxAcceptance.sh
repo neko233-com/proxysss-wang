@@ -2,6 +2,8 @@
 # Deliberately separate from clean published functional group and perf A/B.
 # Runs exactly one coordinated bounded secure group against local draft source.
 set -euo pipefail
+# Historical external-provider diagnostic only; not normal stock verification.
+[[ "${WANG_EXTERNAL_PROVIDER_DIAGNOSTIC:-0}" == 1 ]] || { echo "Historical hosted diagnostic disabled. Use RunStockSecureLinuxAcceptance.sh; no fallback from stock0." >&2; exit 3; }
 umask 077
 cd "$(dirname "$0")/.."
 mode="${1:?usage: RunPendingSecureLinuxAcceptance.sh tls-route|tls-regression|tls-http1-regression-only|h2-policy|h3-policy}"

@@ -2,7 +2,7 @@
 
 An experimental Wang-native reverse proxy for web and game API workloads. It is not yet a replacement for the full Rust proxysss feature set.
 
-**Toolchain policy:** ordinary validation explicitly uses `CWANG=0`, never silently falls back to `CWANG=1`. Bounded stock providers do not yet establish that every gateway mode builds. Existing operator archive TLS/H2/H3/QUIC gates use explicit `CWANG=1` only as separate temporary compatibility diagnostics; official secure transports must ultimately support stock `CWANG=0`. Historical hosted verification is not a stock proof.
+**Toolchain policy:** ordinary validation explicitly uses `CWANG=0`, never silently falls back to `CWANG=1`. [Wang core 72c7ea10](https://github.com/neko233-com/wang-mig/commit/72c7ea1010e7d8e70b3bb8e8e444e29f86716b66) ships initial experimental official Linux x64 musl TLS/H2/H3/QUIC provider. Direct H1/H2/H3 stock artifacts have actual bounded Kiri verification; other platforms/modes and production PIE/throughput remain separate. See [stock secure receipt and runner](docs/STOCK-SECURE.md). Existing archive-based compatibility drivers are historical diagnostics only, explicitly disabled by default.
 
 ```sh
 CWANG=0 wang build-bin src/Main.wang --backend native --no-plugins -o build
@@ -22,10 +22,10 @@ Source-built Wang 1.0.10 [`db54b244`](https://github.com/neko233-com/wang-mig/co
 
 ## Opt-in fixed H2C / 固定 HTTP/2 明文协议
 
-Native Linux x64 musl only, separate `src/MainH2.wang` entrypoint. Explicit mature opt-in archive from Wang core `f24c427060baaaf1a2e7e99f08770c394766cd9a` ([native H2 docs](https://github.com/neko233-com/wang-mig/blob/f24c427060baaaf1a2e7e99f08770c394766cd9a/docs/native-h2.md)). Build with `WANG_H2_STATIC_ARCHIVE` and `WANG_H2_UNWIND_ARCHIVE` set to trusted local static archives, then:
+Native Linux x64 musl only, separate `src/MainH2.wang` entrypoint. Use the compiler-owned official stock0 provider from [Wang core 72c7ea10](https://github.com/neko233-com/wang-mig/commit/72c7ea1010e7d8e70b3bb8e8e444e29f86716b66) or a compatible later release; no operator H2/unwind archive path.
 
 ```sh
-wang build-bin src/MainH2.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2
+CWANG=0 wang build-bin src/MainH2.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2
 build/h2/proxysss-wang 127.0.0.1:8080 127.0.0.1:9000
 ```
 
@@ -39,10 +39,10 @@ Actual H2C and secure H2 lazy admission: idle TCP/TLS handshake plus 20 invalid 
 
 ## Opt-in dual TLS H2 / 双 TLS HTTP/2
 
-Separate explicit native Linux x64 musl `src/MainH2Tls.wang` entrypoint using [combined Wang TLS/H2 archive](https://github.com/neko233-com/wang-mig/blob/f24c427060baaaf1a2e7e99f08770c394766cd9a/docs/native-h2-tls.md) (updated semantic header-end API required). Set `WANG_H2_TLS_STATIC_ARCHIVE` and `WANG_H2_TLS_UNWIND_ARCHIVE` (trusted local static archives):
+Separate explicit native Linux x64 musl `src/MainH2Tls.wang` entrypoint using the same bundled official stock0 provider. No operator TLS/H2/unwind archive variables.
 
 ```sh
-wang build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2tls
+CWANG=0 wang build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2tls
 build/h2tls/proxysss-wang 127.0.0.1:8443 127.0.0.1:9443 server.der server-key.der upstream-ca.der localhost
 ```
 
@@ -60,7 +60,7 @@ Independent Linux x64 Kiri actual 8/8 across clear and secure: admitted active +
 
 ## H2 header-end correctness and bounded pressure / 流控与容量
 
-Current H2 requires Wang core `f24c4270` or compatible updated archives; use `Net.H2NextEventWithEnd` semantic code bit0 on initial headers. Forward end=true on terminal initial HEADERS and do not duplicate a later empty DATA FIN; old language API remains compatible. Independent immediate origin response GET/HEAD/204 40/40 each clear/secure (one origin TCP), no early reset.
+H2 semantic header-end API originated in Wang core `f24c4270` and is included in current stock0 provider; use `Net.H2NextEventWithEnd` semantic code bit0 on initial headers. Forward end=true on terminal initial HEADERS and do not duplicate a later empty DATA FIN; old language API remains compatible. Independent immediate origin response GET/HEAD/204 40/40 each clear/secure (one origin TCP), no early reset.
 
 Bounded pressure proof (Kiri emulated x64, 2CPU/384MiB) three clients ×8 held streams, fourth active8/8 small replies, cooperative client's ninth stream and fifth TCP backlog no application admission, all24 cancel and origin observes cancellation. Generated 4MiB maximum per producer, actual maximum preload only65,536 bytes; no allocated huge body. After explicitly closing four fixture-owned raw client sockets, exact baseline FD cleanup and recovered new connection. Clear FD10/18/10, RSS5576/8364/8320KiB, max active latency51.08ms; TLS FD11/19/11, RSS7516/12756/12564KiB, max60.26ms. This bounded isolation sample is not sustained throughput or a comparison; lazy upstream connect after valid request remains open (a canceled backlog peer may still create an origin TCP with zero app bytes). `scripts/RunH2TlsGate.sh --pressure` reproduces header-only and pressure tests.
 
@@ -68,9 +68,9 @@ Bounded pressure proof (Kiri emulated x64, 2CPU/384MiB) three clients ×8 held s
 
 ## Opt-in fixed HTTPS H3 / HTTP/3 QUIC 固定网关
 
-Separate explicit Linux x64 musl native `src/MainH3.wang` with mature [Wang H3 runtime](https://github.com/neko233-com/wang-mig/blob/bf9b53b595eee752fa599275b2e35e16be7b3b4b/docs/native-h3.md). No combined H2/TLS archive or default dependency. Set `WANG_H3_STATIC_ARCHIVE` and `WANG_H3_UNWIND_ARCHIVE` to trusted standalone archives:
+Separate explicit Linux x64 musl native `src/MainH3.wang` with the bundled mature H3/QUIC stock0 provider. No user archive, system C compiler, or external Rust installation.
 ```sh
-wang build-bin src/MainH3.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h3
+CWANG=0 wang build-bin src/MainH3.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h3
 build/h3/proxysss-wang 127.0.0.1:8443 127.0.0.1:9443 server.der server-key.der upstream-ca.der localhost
 ```
 
@@ -129,7 +129,7 @@ The synthetic loopback smoke also checks binary bodies, HEAD, 204, repeated Set-
 
 ## Opt-in verified TLS origin / 可选上游 TLS
 
-This separate static Linux x64 comparison entrypoint requires the native Wang TLS APIs introduced at [ab80d74](https://github.com/neko233-com/wang-mig/blob/ab80d74c1d5a927de72b31fea4d2f4af1062f222/docs/native-tls.md), pinned Rustls archive and libunwind. The normal `src/Main.wang` remains archive-free and unchanged in protocol mode. Use `scripts/RunTlsGate.sh` for the bounded offline Kiri socket gate; it creates ephemeral test certificates and cleans only its own scratch. For an operator-provided DER root in the working directory, build `src/MainTls.wang` with the explicit `WANG_TLS_STATIC_ARCHIVE` and `WANG_TLS_UNWIND_ARCHIVE` and `--target x86_64-unknown-linux-musl`, then:
+This separate static Linux x64 comparison entrypoint uses the compiler-owned official TLS stock0 provider from Wang `72c7ea10`. The ordinary `src/Main.wang` remains independent of the secure provider. Use `RunStockSecureLinuxAcceptance.sh h1` for the current bounded independent Go socket proof (ephemeral synthetic keys only inside guest).
 
 ```sh
 ./proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:8443 --tls-name localhost --tls-ca ca.der
@@ -141,7 +141,7 @@ One explicit loopback origin, plaintext loopback downstream, verified TLS 1.3 an
 
 ### Opt-in event TLS origin / 非阻塞事件 TLS 上游
 
-Compile `src/MainTlsEvent.wang` with the same pinned TLS archives, then pass `--slots 4 --tls-name localhost --tls-ca ca.der --upstream 127.0.0.1:8443`. Run `scripts/RunTlsGate.sh --event` for the actual Kiri socket gate. This opt-in binary **requires** explicit TLS options; no plaintext fallback. It shares the ordinary HTTP gateway state machine and supports the tested buffered/streamed Content-Length, chunked extensions and declared digest trailers, downstream FIFO/keepalive, existing route/admission/metrics behavior, without requiring a TLS archive for the default plaintext binary. TLS supports individually trusted fixed loopback upstream routes (default plus up to three explicit extra routes), 1–16 slots (max eight when both downstream and origin TLS are enabled), no origin pooling, weighted/plain route mixing, reload, active HEAD probes or serial flag. The default of this upstream-only invocation uses plaintext loopback downstream. Each admitted connection owns fixed cipher/plaintext windows; ciphertext output must be sent before plaintext acknowledgment, partial TLS records retained, handshake/read/write readiness participates in the existing poll loop. Best-effort close_notify; no guaranteed reciprocal shutdown.
+Compile `src/MainTlsEvent.wang` using explicit `CWANG=0` and the same bundled secure provider, then pass `--slots 4 --tls-name localhost --tls-ca ca.der --upstream 127.0.0.1:8443`. The historical hosted `RunTlsGate.sh --event` receipt is not a stock0 gate; new stock0 event-specific requalification remains separate. This opt-in binary **requires** explicit TLS options; no plaintext fallback. It shares the ordinary HTTP gateway state machine and supports the tested buffered/streamed Content-Length, chunked extensions and declared digest trailers, downstream FIFO/keepalive, existing route/admission/metrics behavior, without requiring a TLS archive for the default plaintext binary. TLS supports individually trusted fixed loopback upstream routes (default plus up to three explicit extra routes), 1–16 slots (max eight when both downstream and origin TLS are enabled), no origin pooling, weighted/plain route mixing, reload, active HEAD probes or serial flag. The default of this upstream-only invocation uses plaintext loopback downstream. Each admitted connection owns fixed cipher/plaintext windows; ciphertext output must be sent before plaintext acknowledgment, partial TLS records retained, handshake/read/write readiness participates in the existing poll loop. Best-effort close_notify; no guaranteed reciprocal shutdown.
 
 Actual Go peer Kiri Linux x64: 300 KiB each direction fixed-length streaming, 32 KiB chunked digest trailers, 2 FIFO responses, 24 additional sequential TLS requests, held TLS handshake did not delay an independent peer (0.673 ms in the focused test), recovered held connection. FD 11 startup → 12 warm → 12 final, extra descriptor was the same listener inode during poll; RSS 8,808 → 9,296 KiB, no cgroup memory events. This is a small emulated loopback acceptance, not a throughput benchmark, public TLS listener, long-load or production sign-off.
 
@@ -166,7 +166,7 @@ On observation the gateway closes its listener, closes idle upstream pool and id
 An independent native entrypoint `src/MainTunnel.wang` is a fixed-route raw TCP duplex gateway. Build into a distinct output directory; the HTTP and TLS entrypoints remain unchanged.
 
 ```sh
-wang build-bin src/MainTunnel.wang --backend native --no-plugins -o build/tunnel
+CWANG=0 wang build-bin src/MainTunnel.wang --backend native --no-plugins -o build/tunnel
 ./build/tunnel/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/TunnelSmoke.py build/tunnel/proxysss-wang
 ```
@@ -180,7 +180,7 @@ Actual native socket smoke: 256 KiB binary each direction concurrently, 2 MiB bo
 ## Fixed WebSocket upgrade gateway / WebSocket 游戏网关
 
 ```sh
-wang build-bin src/MainWebSocket.wang --backend native --no-plugins -o build/websocket
+CWANG=0 wang build-bin src/MainWebSocket.wang --backend native --no-plugins -o build/websocket
 ./build/websocket/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --host localhost --path /game --slots 4
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/WebSocketSmoke.py build/websocket/proxysss-wang
 ```
@@ -198,10 +198,10 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 **Optional Linux x64 / Apple arm64 persistent readiness:** build `src/MainTunnelReady.wang` with Wang `a9bc9476` or later compatible source for Apple arm64 kqueue or Linux x64 epoll (initial Linux owner `65e6d65f`). Same fixed endpoint, caps, CLI, windows, half-close and operator drain semantics as portable `MainTunnel.wang`; `--check-config` adds `readiness_backend: epoll` or `kqueue` and `readiness_verified:false` (structural preflight, no bind/connect). Native Mac arm64 and Linux musl core/gateway actual; earlier Linux GNU core actual. Intel Mac/Windows/VM/WBC unsupported, no silent fallback. Portable default unchanged. Actual matched 8-round test: epoll child CPU35.06% vs current portable58.81% (40.4% lower), mean active26,859 vs23,559 (+14%, variable rounds, not reliable throughput win) and Go45,491 (-41%); 0 errors, exact stalled payloads and low-rate streams. See [exact new receipt](bench/README.md#persistent-linux-epoll-opt-in-gateway--current-matched-gate).
 
 ```sh
-wang build-bin src/MainTunnelReady.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/tunnel-ready
+CWANG=0 wang build-bin src/MainTunnelReady.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/tunnel-ready
 # Run the resulting binary in Linux x64, with the same explicit loopback options.
 # Apple arm64 native host:
-wang build-bin src/MainTunnelReady.wang --backend native --no-plugins -o build/tunnel-ready
+CWANG=0 wang build-bin src/MainTunnelReady.wang --backend native --no-plugins -o build/tunnel-ready
 ```
 
 中文：Linux x64 原生 epoll / Apple arm64 原生 kqueue 可选持久集合网关，保持跨平台默认 TcpPoll；Mac 实际双向 TCP、FIN、慢读隔离和配置验收已通过，未测吞吐。
@@ -214,8 +214,8 @@ wang build-bin src/MainTunnelReady.wang --backend native --no-plugins -o build/t
 A separate opt-in native static Linux x64 entrypoint, `src/MainWss.wang`, terminates TLS 1.3 with ALPN HTTP/1.1 then validates the WebSocket upgrade to a fixed loopback WS origin, plaintext by default or explicitly verified TLS upstream. It does not replace the existing plain HTTP/WS or TLS HTTP entrypoints. Reuse the explicit opt-in TLS archive build in `scripts/RunTlsGate.sh --wss` / `--wss-dual` (offline, bounded Kiri, disposable key materials removed). With a built TLS archive, explicitly configure private DER certificate/key files:
 
 ```sh
-# WANG_TLS_STATIC_ARCHIVE and WANG_TLS_UNWIND_ARCHIVE must be set as documented in the TLS section.
-wang build-bin src/MainWss.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/wss
+# Use an exact Wang compiler with official stock0 Linux secure provider (72c7ea10 or compatible).
+CWANG=0 wang build-bin src/MainWss.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/wss
 ./build/wss/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --tls-cert server.der --tls-key server-key.der --host localhost --path /game --allow-origin https://example.invalid --slots 4
 ```
 
@@ -243,7 +243,7 @@ Actual static Linux x64 Kiri independent Go TLS client+plaintext WS origin passe
 ## Fixed UDP datagram gateway / UDP 游戏网关
 
 ```sh
-wang build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
+CWANG=0 wang build-bin src/MainUdp.wang --backend native --no-plugins -o build/udp
 ./build/udp/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4 --idle-ms 30000 --quarantine-ms 3000 --metrics-ms 1000
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/UdpSmoke.py build/udp/proxysss-wang
 ```

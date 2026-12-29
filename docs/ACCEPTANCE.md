@@ -2,6 +2,8 @@
 
 This is the feature-closed release checklist, not a declaration that production is ready. Consult [PLAN](../PLAN.md) and [exact receipts](../bench/README.md). Prior passing evidence refers to its recorded revision/compiler; rerun the combined gate after the final feature freeze. During development, run only affected tests. Use the user's source-built compiler, exact commit/hash, local or isolated Kiri Linux x64 (no GitHub Actions, public network, credentials, or paid services), bounded jobs, sequential Kiri lanes and owned scratch cleanup.
 
+**Current toolchain:** [official Linux x64 stock0 secure receipt and runner](STOCK-SECURE.md) is the current direct H1/H2/H3 acceptance. Older archive/hosted rows below are historical scoped evidence, not stock0; those drivers explicitly refuse default use. Other modes require focused stock0 requalification.
+
 ## Current functional gates (prior receipts)
 
 | Scope | Final commands/fixture | Prior verified scope |

@@ -2,6 +2,8 @@
 # Linux x64 local-only independent Go TLS route gate. No public traffic,
 # no external keys: the Go fixture creates disposable private keys in memory.
 set -euo pipefail
+# Historical external-provider diagnostic only; not normal stock verification.
+[[ "${WANG_EXTERNAL_PROVIDER_DIAGNOSTIC:-0}" == 1 ]] || { echo "Historical hosted diagnostic disabled. Use RunStockSecureLinuxAcceptance.sh; no fallback from stock0." >&2; exit 3; }
 umask 077
 cd "$(dirname "$0")/.."
 mode="${1:---route-only}"

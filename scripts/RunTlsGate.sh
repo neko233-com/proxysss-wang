@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Mac + Kiri cached Linux x64 gate; no external network, no persistent keys.
 set -euo pipefail
+# Historical external-provider diagnostic only; not normal stock verification.
+[[ "${WANG_EXTERNAL_PROVIDER_DIAGNOSTIC:-0}" == 1 ]] || { echo "Historical hosted diagnostic disabled. Use RunStockSecureLinuxAcceptance.sh; no fallback from stock0." >&2; exit 3; }
 umask 077
 cd "$(dirname "$0")/.."
 wangroot="$(cd "${WANG_ROOT:-../wang}" && pwd)"

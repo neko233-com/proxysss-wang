@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build pinned H3 runtime offline and run local gateway proof. No key mounts.
 set -euo pipefail
+# Historical external-provider diagnostic only; not normal stock verification.
+[[ "${WANG_EXTERNAL_PROVIDER_DIAGNOSTIC:-0}" == 1 ]] || { echo "Historical hosted diagnostic disabled. Use RunStockSecureLinuxAcceptance.sh; no fallback from stock0." >&2; exit 3; }
 cd "$(dirname "$0")/.."
 root="$PWD"
 mode="${1:-policy}"
