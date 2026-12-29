@@ -534,3 +534,29 @@ Exact current proxy UDP implementation from `0c24d0a7a361b66a9d470ca201969fbe8eb
 | Go R2 | 13 / 45 / 45 | 10,092 / 12,264 / 12,264 |
 
 All post-idle source probes exact; zero errors/OOM or other cgroup memory events, no safety stop. Live FDs retained by design until process exit; all child processes/container/scratch cleaned. Wang mean24,733 active msgs/s vs Go39,664 (-37.6%), CPU80.7% vs43.3%, active/low P99 no worse this sample, lower RSS. UDP active throughput gate remains FAILED; no extrapolation to TCP/HTTP/TLS/physical hosts or public massive concurrency. Next eliminate repeated readiness record serialization and unchanged-clock table scans, retaining monotonic expiry and exact source/credit.
+
+## Fixed UDP cached readiness and same-timestamp expiry, matched A/B
+
+Baseline proxy `1539794ff3f94bcae796abdc07ff6be9b6377c80`, candidate caches per-slot registered handle, serializes readiness only on change, updates Open/Retire immediately, sweeps expiry/reclaim at most once per elapsed millisecond, skips no-ready slot objects. Policy `Advance` returns without re-scan only after the same timestamp has been processed; positive idle/quarantine bounds prohibit creating an already-expired entry. New same-timestamp credit/expiry/reclaim test, strict VM/native4/4. Independent actual Mac and static Linux x64 UDP gate both unchanged counts7 forwarded/7 replied/2 oversized/4 denied/2 capacity/0 send drops, source/packet/zero/expiry/quarantine/late drop/marker rebind exact.
+
+Same frozen current compiler `6a3957627dcaf65178162684a50709b2ba6069e72b6841bc3506f72cfb24b905` unchanged before/after, baseline ELF `77f0873dbeead846b844212c1d06490a32b2015a511a8707643c453a8ce63bd6`, candidate ELF `218556432a0dd588ff148d89478064d8419296412c4fb289d9df50ae5ab5a66f`. Optional baseline argument mirrors Go→baseline→candidate→candidate→baseline→Go; same measured source-aware 27 idle+4 low+1 active exact 64-byte packet workload, 32 associations, 0.5s warmup/8s phases. Harness source/ELF `e21f5618737cd02e204041ba33611067b6ff6dab7906e06e723c47164aee6cd9` / `a409f90e6ccac4ac1a7ab823972af5c0d16377ed030b77595bbf060f3c65da64`, same independent correctness Go ELF `02058ec40f7c93de8c649b99c847ada4ff7ff35916dc435a63394dd7b6376286`. Kiri x64 2CPU/384MiB network-none, combined hard timeout115s and 300MiB safety stop. Reference matches measured exact peer/credit semantics, not expiry/quarantine outside <30s workload.
+
+| Mode/round | Active exact msgs | Active msgs/s | Active P99 ms | Low exact msgs | Low P99 ms | Errors | CPU s (% one core) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 248,045 | 31,001 | .179 | 320 | .907 | 0 | 3.20 (40.0%) |
+| Baseline R1 | 62,146 | 7,767 | 1.129 | 320 | 2.822 | 0 | 3.89 (48.6%) |
+| Candidate R1 | 116,889 | 14,607 | .794 | 320 | 2.149 | 0 | 3.42 (42.7%) |
+| Candidate R2 | 115,505 | 14,437 | .718 | 320 | 3.047 | 0 | 3.54 (44.2%) |
+| Baseline R2 | 93,259 | 11,657 | .761 | 320 | 9.196 | 0 | 4.68 (58.5%) |
+| Go R2 | 118,147 | 14,759 | .902 | 320 | 1.318 | 0 | 2.35 (29.4%) |
+
+| Mode/round | FD before / peak / after measurement (live) | RSS KiB before / peak / after measurement |
+|---|---|---|
+| Go R1 | 15 / 47 / 47 | 12,156 / 12,272 / 12,272 |
+| Baseline R1 | 12 / 44 / 44 | 5,336 / 5,348 / 5,348 |
+| Candidate R1 | 12 / 44 / 44 | 5,324 / 5,344 / 5,344 |
+| Candidate R2 | 12 / 44 / 44 | 5,300 / 5,348 / 5,348 |
+| Baseline R2 | 12 / 44 / 44 | 5,328 / 5,344 / 5,344 |
+| Go R2 | 15 / 47 / 47 | 10,104 / 10,224 / 10,224 |
+
+Candidate mean14,522 vs baseline9,712 msgs/s (+49.5%), CPU53.6→43.5% (-18.8% relative), active/low P99 improved both rounds, post-idle exact source probes passed all rounds, zero errors/OOM, children/container/scratch cleaned. Live FDs remain until child exit; combined shell adds descriptors equally. Go reference varies substantially between rounds (31,001→14,759); host/load was materially different from earlier separate run, **only this mirrored same-run comparison**, no claimed cross-run improvement. Candidate remains 36.5% below same-run Go mean22,880; UDP performance gate FAILED, no public or sustained-production extrapolation. Retain correctness and reduced redundant work.

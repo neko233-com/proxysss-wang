@@ -428,7 +428,7 @@ func measure(binary, mode string, round int, hz float64) error {
 	fmt.Println(string(b))
 	return nil
 }
-func run(binary string) error {
+func run(binary, baseline string) error {
 	b, e := exec.Command("getconf", "CLK_TCK").Output()
 	if e != nil {
 		return e
@@ -442,8 +442,18 @@ func run(binary string) error {
 		if r == 2 {
 			order = []string{"wang", "go"}
 		}
+		if baseline != "" {
+			order = []string{"go", "baseline", "candidate"}
+			if r == 2 {
+				order = []string{"candidate", "baseline", "go"}
+			}
+		}
 		for _, mode := range order {
-			if e = measure(binary, mode, r, hz); e != nil {
+			path := binary
+			if mode == "baseline" {
+				path = baseline
+			}
+			if e = measure(path, mode, r, hz); e != nil {
 				return e
 			}
 		}
@@ -455,9 +465,11 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "reference" {
 		e = reference(os.Args[2])
 	} else if len(os.Args) == 2 {
-		e = run(os.Args[1])
+		e = run(os.Args[1], "")
+	} else if len(os.Args) == 3 {
+		e = run(os.Args[1], os.Args[2])
 	} else {
-		e = errors.New("usage: UdpPerf relay")
+		e = errors.New("usage: UdpPerf relay [baseline-relay]")
 	}
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)

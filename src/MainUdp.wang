@@ -36,9 +36,15 @@ fn CloseAll(listener:int64,policy:udp.Table){
     for i in 0..policy.Capacity(){const handle=policy.entries.Get(i).handle;if(handle>0){Net.Close(handle);}}
     Net.Close(listener);
 }
+fn PollHandle(readiness:tunnel.Readiness,handles:List<int64>,index:int32,handle:int64){
+    if(handles.Get(index)!=handle){var interest:int32=0;if(handle>0){interest=1;}readiness.Set(index+1,handle,interest);handles.Set(index,handle);}
+}
+fn Retire(policy:udp.Table,readiness:tunnel.Readiness,handles:List<int64>,index:int32,handle:int64,now:int64){policy.Retire(index,handle,now);PollHandle(readiness,handles,index,0);}
 fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,quietMs:int64,metricsMs:int64,marker:string){
     const localPort=Port(bound,false);const origin=Peer(originPort);const policy=udp.New(capacity,idleMs,quietMs,origin,Time.NowUs()/1000);
     const readiness=tunnel.NewReadiness(capacity+1);readiness.Set(0,listener,1);
+    const handles:List<int64> = List.New();for i in 0..capacity{handles.Push(0);}
+    var sweptAt:int64=-1;var deadlineBound:int64=0;
     const payload=Bytes.New(udp.MaximumDatagram);const peer=Bytes.New(8);const counters=new Counters{forwarded:0,replied:0,oversized:0,denied:0,capacityDrops:0,sendDrops:0};
     var cursor:int32=0;var nextMarker:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
@@ -53,38 +59,45 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
             }nextMarker=now+100;
         }
         if(!policy.Advance(now)){CloseAll(listener,policy);Fail("monotonic clock failure");return;}
-        var nearest=now+100;
-        for i in 0..capacity{
-            const e=policy.entries.Get(i);
-            if(e.state==udp.Retired&&now>=e.quietUntil){
-                const handle=policy.Reclaimable(i,now);
-                if(handle>0){Net.Close(handle);if(!policy.Reclaim(i,handle,now)){CloseAll(listener,policy);Fail("retired reclaim failed");return;}}
+        // Association expiry/reclaim can change only when the clock ticks.
+        // Open/retire below update readiness immediately; cache unchanged
+        // records and avoid scanning/re-serializing every UDP wake.
+        if(now!=sweptAt){
+            sweptAt=now;deadlineBound=now+100;
+            for i in 0..capacity{
+                const e=policy.entries.Get(i);
+                if(e.state==udp.Retired&&now>=e.quietUntil){
+                    const handle=policy.Reclaimable(i,now);
+                    if(handle>0){Net.Close(handle);if(!policy.Reclaim(i,handle,now)){CloseAll(listener,policy);Fail("retired reclaim failed");return;}}
+                }
+                if(e.state==udp.Active){PollHandle(readiness,handles,i,e.handle);deadlineBound=Math.Imin(deadlineBound,e.expiry);}
+                else{PollHandle(readiness,handles,i,0);if(e.state==udp.Retired){deadlineBound=Math.Imin(deadlineBound,e.quietUntil);}}
             }
-            if(e.state==udp.Active){readiness.Set(i+1,e.handle,1);nearest=Math.Imin(nearest,e.expiry);}
-            else{readiness.Set(i+1,0,0);if(e.state==udp.Retired){nearest=Math.Imin(nearest,e.quietUntil);}}
         }
+        var nearest=deadlineBound;
         if(metricsMs>0){if(now>=nextMetrics){counters.Emit(policy);nextMetrics=now+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         if(marker!=""){nearest=Math.Imin(nearest,nextMarker);}
         const result=Net.UdpPoll(readiness.data,0,capacity+1,Math.Imax(0,Math.Imin(100,nearest-Time.NowUs()/1000)) as int32);
         if(result<0){CloseAll(listener,policy);Fail("UDP readiness failed");return;}
+        if(result==0){continue;}
         const tick=Time.NowUs()/1000;if(!policy.Advance(tick)){CloseAll(listener,policy);Fail("monotonic clock failure");return;}
         // Existing upstream replies first. Each ready slot has a bounded
         // burst, rotating start; no slot can occupy an unbounded tick.
         for j in 0..capacity{
-            const i=(cursor+j)%capacity;const e=policy.entries.Get(i);const mask=readiness.Ready(i+1);
-            if(e.state==udp.Active&&mask>0){
-                if(mask>=4){policy.Retire(i,e.handle,tick);}
+            const i=(cursor+j)%capacity;const mask=readiness.Ready(i+1);
+            if(mask>0){const e=policy.entries.Get(i);if(e.state!=udp.Active){continue;}
+                if(mask>=4){Retire(policy,readiness,handles,i,e.handle,tick);}
                 else if(mask%2==1){
                     for k in 0..4{
                         const n=Net.TryUdpRecvFrom(e.handle,payload,0,udp.MaximumDatagram,peer);
-                        if(n==-1){break;}if(n==-2){policy.Retire(i,e.handle,tick);break;}
+                        if(n==-1){break;}if(n==-2){Retire(policy,readiness,handles,i,e.handle,tick);break;}
                         if(n==-3){counters.oversized+=1;}
                         else if(n>=0){
                             if(policy.AuthorizeReply(i,e.handle,peer,n,tick)){
                                 const written=Net.TryUdpSendTo(listener,payload,0,n,e.peer);
                                 if(written==n){counters.replied+=1;}else{counters.sendDrops+=1;}
                             }else{counters.denied+=1;}
-                        }else{policy.Retire(i,e.handle,tick);break;}
+                        }else{Retire(policy,readiness,handles,i,e.handle,tick);break;}
                     }
                 }
             }
@@ -106,12 +119,13 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
                     const handle=Net.UdpBind("127.0.0.1:0");Net.UdpSetNonblocking(handle,true);
                     index=policy.Open(peer,handle,tick);
                     if(index<0){Net.Close(handle);counters.denied+=1;continue;}
+                    PollHandle(readiness,handles,index,handle);
                 }
                 const e=policy.entries.Get(index);const sent=Net.TryUdpSendTo(e.handle,payload,0,n,origin);
                 // No retry or retained payload. Credit granted only after
                 // an exact whole datagram send, including zero-length.
                 if(sent==n){if(!policy.RecordForward(index,e.handle,n,tick)){CloseAll(listener,policy);Fail("UDP credit invariant");return;}counters.forwarded+=1;}
-                else{counters.sendDrops+=1;if(sent!=-1){policy.Retire(index,e.handle,tick);}}
+                else{counters.sendDrops+=1;if(sent!=-1){Retire(policy,readiness,handles,index,e.handle,tick);}}
             }
         }
     }

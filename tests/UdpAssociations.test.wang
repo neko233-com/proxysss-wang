@@ -40,3 +40,16 @@ fn ExpiryQuarantineAndLateWrongHandle(){
     Assert(!t.RecordForward(0,11,100,300));AssertEq(t.entries.Get(0).creditPackets,0);Assert(t.Retire(0,11,302));
     AssertEq(t.Reclaimable(0,501),-1);AssertEq(t.Reclaimable(0,502),11);
 }
+
+
+@Test
+fn SameTimestampCreditAndExpiryRemainExact(){
+    const origin=Peer(9000);const client=Peer(10001);const t=udp.New(1,100,100,origin,10);
+    AssertEq(t.Open(client,11,10),0);Assert(t.RecordForward(0,11,1,10));Assert(t.AuthorizeReply(0,11,origin,1,10));
+    Assert(t.RecordForward(0,11,0,10));Assert(t.AuthorizeReply(0,11,origin,0,10));Assert(!t.AuthorizeReply(0,11,origin,0,10));
+    Assert(t.Advance(109));AssertEq(t.Find(client),0);Assert(t.Advance(109));AssertEq(t.Find(client),0);
+    Assert(t.Advance(110));Assert(t.Advance(110));AssertEq(t.Find(client),-1);AssertEq(t.Reclaimable(0,110),-1);
+    Assert(!t.RecordForward(0,11,1,110));AssertEq(t.Reclaimable(0,209),-1);AssertEq(t.Reclaimable(0,210),11);
+    Assert(t.Reclaim(0,11,210));AssertEq(t.Open(client,12,210),0);Assert(t.RecordForward(0,12,1,210));
+    Assert(!t.AuthorizeReply(0,11,origin,1,210));Assert(t.AuthorizeReply(0,12,origin,1,210));
+}

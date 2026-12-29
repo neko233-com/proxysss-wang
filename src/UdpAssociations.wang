@@ -59,7 +59,12 @@ pub class Table {
     // upstream socket/port. Owner must not poll/forward retired sockets and
     // must close the exact handle before confirming reclamation.
     pub fn Advance(now:int64)->bool{
-        if(!self.valid||now<0||now<self.lastMs){return false;}self.lastMs=now;
+        if(!self.valid||now<0||now<self.lastMs){return false;}
+        // No transition can create an already-expired active association:
+        // configured idle/quarantine intervals are strictly positive.
+        // Once this timestamp has been swept, retransient same-ms calls
+        // only update future deadlines and credits, not due expiry.
+        if(now==self.lastMs){return true;}self.lastMs=now;
         for i in 0..self.entries.Len(){const e=self.entries.Get(i);if(e.state==Active&&now>=e.expiry){e.Retire(Deadline(now,self.quarantineMs));}}
         return true;
     }
