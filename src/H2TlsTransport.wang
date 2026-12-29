@@ -1,0 +1,63 @@
+// Native exact TLS1.3 ALPN H2 pipe, bounded windows. No plaintext fallback.
+import "H2Gateway.wang" as h2;
+const Window:int32=16384;
+class Pipe{
+    socket:int64;session:int64;cipherIn:bytes;cipherOut:bytes;plain:bytes;
+    iStart:int32;iEnd:int32;oStart:int32;oEnd:int32;rawEof:bool;failed:bool;
+    fn Begin(socket:int64,server:bool,config:int64,name:string)->bool{
+        self.socket=socket;self.iStart=0;self.iEnd=0;self.oStart=0;self.oEnd=0;self.rawEof=false;self.failed=false;
+        if(server){self.session=Net.TlsOpenServer(config);}else{self.session=Net.TlsOpenClient(config,name);}return self.session>0;
+    }
+    fn Flush()->int32{
+        if(self.oStart==self.oEnd){const n=Net.TlsDrain(self.session,self.cipherOut,0,Window);if(n==-1){return 0;}if(n<=0){self.failed=true;return -2;}self.oStart=0;self.oEnd=n;}
+        const n=Net.TryTcpSendWindow(self.socket,self.cipherOut,self.oStart,self.oEnd-self.oStart);
+        if(n==-1){return 0;}if(n<=0){self.failed=true;return -2;}self.oStart+=n;return 1;
+    }
+    fn Pump()->int32{
+        const state=Net.TlsStatus(self.session);if(state<0||state%32>=16){self.failed=true;return -2;}
+        const flushed=self.Flush();if(flushed<0){return -2;}var progress=flushed;
+        if(self.iStart==self.iEnd&&!self.rawEof){
+            const n=Net.TryTcpRecvInto(self.socket,self.cipherIn,0,Window);
+            if(n>0){self.iStart=0;self.iEnd=n;progress=1;}
+            else if(n==0){self.rawEof=true;if(Net.TlsTransportEof(self.session)!=1){self.failed=true;return -2;}progress=1;}
+            else if(n!=-1){self.failed=true;return -2;}
+        }
+        if(self.iStart<self.iEnd){const n=Net.TlsFeed(self.session,self.cipherIn,self.iStart as int64,(self.iEnd-self.iStart) as int64);if(n>0){self.iStart+=n;progress=1;}else if(n!=-1){self.failed=true;return -2;}}
+        const end=Net.TlsStatus(self.session);if(end<0||end%32>=16){self.failed=true;return -2;}return progress;
+    }
+    fn Ready()->bool{const state=Net.TlsStatus(self.session);return !self.failed&&state>=0&&state%4>=2&&state%32<16;}
+    fn Drop(notify:bool){
+        if(self.session<=0){return;}
+        if(notify&&self.Ready()&&Net.TlsCloseNotify(self.session)==1){
+            // Bounded nonblocking best effort; never silently wait forever.
+            for i in 0..8{if(self.Flush()<=0){break;}}
+        }
+        Net.TlsCloseSession(self.session);self.session=-1;self.socket=-1;
+    }
+}
+fn NewPipe()->Pipe{return new Pipe{socket:-1,session:-1,cipherIn:Bytes.New(Window),cipherOut:Bytes.New(Window),plain:Bytes.New(Window),iStart:0,iEnd:0,oStart:0,oEnd:0,rawEof:false,failed:false};}
+pub class SecureProvider implements h2.Provider{
+    pipes:List<Pipe>;serverConfig:int64;clientConfig:int64;name:string;
+    fn Begin(index:int32,socket:int64,server:bool)->int64{
+        const p=self.pipes.Get(index);var config=self.clientConfig;if(server){config=self.serverConfig;}
+        if(!p.Begin(socket,server,config,self.name)){return -2;}
+        const h=Net.H2OpenForHttps(server);if(h<=0){p.Drop(false);}return h;
+    }
+    fn Pump(index:int32)->int32{return self.pipes.Get(index).Pump();}
+    fn Ready(index:int32)->bool{return self.pipes.Get(index).Ready();}
+    fn Read(index:int32,target:h2.Link)->int32{
+        const p=self.pipes.Get(index);if(!p.Ready()){return -2;}
+        const n=Net.TlsRead(p.session,p.plain,0,Window);if(n>0&&!target.AcceptInput(p.plain,n)){return -2;}return n;
+    }
+    fn Write(index:int32,data:bytes,offset:int32,length:int32)->int32{
+        const p=self.pipes.Get(index);if(!p.Ready()){return -2;}return Net.TlsWrite(p.session,data,offset as int64,length as int64);
+    }
+    fn Drop(index:int32,notify:bool){self.pipes.Get(index).Drop(notify);}
+    pub fn Shutdown(){for i in 0..self.pipes.Len(){self.pipes.Get(i).Drop(false);}if(self.serverConfig>0){Net.TlsCloseConfig(self.serverConfig);self.serverConfig=-1;}if(self.clientConfig>0){Net.TlsCloseConfig(self.clientConfig);self.clientConfig=-1;}}
+    pub fn Valid()->bool{return self.serverConfig>0&&self.clientConfig>0;}
+}
+pub fn New(cert:bytes,key:bytes,ca:bytes,name:string)->SecureProvider{
+    const pipes:List<Pipe> = List.New();for i in 0..8{pipes.Push(NewPipe());}
+    const s=Net.TlsH2ServerConfig(cert,key);const c=Net.TlsH2ClientConfig(ca);
+    return new SecureProvider{pipes:pipes,serverConfig:s,clientConfig:c,name:name};
+}

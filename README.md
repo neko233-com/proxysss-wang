@@ -33,6 +33,19 @@ Independent Linux x64 Kiri actual gate: one client and one origin TCP, held uplo
 
 中文：独立可选 H2C Linux x64 musl 原生入口，固定回环上下游、最多4双会话、每会话8并发流；独立 Go 客户端及源站实际验证双流流控、256KiB双向数据、双向尾部、非法请求隔离、重置和不重放。尚不支持 TLS ALPN、H3、公网生产、全量策略或持续吞吐验收。
 
+## Opt-in dual TLS H2 / 双 TLS HTTP/2
+
+Separate explicit native Linux x64 musl `src/MainH2Tls.wang` entrypoint using [combined Wang TLS/H2 archive](https://github.com/neko233-com/wang-mig/blob/31984c20c04fe48f46f439c0bc2e06eec90727bc/docs/native-h2-tls.md). Set `WANG_H2_TLS_STATIC_ARCHIVE` and `WANG_H2_TLS_UNWIND_ARCHIVE` (trusted local static archives):
+
+```sh
+wang build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2tls
+build/h2tls/proxysss-wang 127.0.0.1:8443 127.0.0.1:9443 server.der server-key.der upstream-ca.der localhost
+```
+
+Fixed numeric loopback origin; explicit DER server certificate/key and upstream CA/name, TLS1.3 exact ALPN h2 on both legs, HTTPS pseudo-scheme, no plaintext/HTTP1 fallback. Same bounded stream map and authority/method/forwarding policy as clear H2C; 4 dual connections, 8 streams per connection, no replay. Independent Go Linux x64 Kiri actually verified 256KiB duplex held/fast, request/response trailers, local policy rejection, reset isolation. Wrong upstream CA, name, HTTP1-only ALPN, absent ALPN and plaintext each one origin TCP attempt, zero application bytes. Clear H2C lane remains standalone. Bounded best-effort TLS close_notify; broad graceful drain, maximum pressure, public trust/production audit remain open. See `scripts/RunH2TlsGate.sh` and receipts.
+
+中文：双边 TLS1.3 严格 ALPN h2 独立可选入口，固定回环，显式 CA/主机名验证、双向 256KiB 实测、流隔离及五种上游错误拒绝（一次 TCP、零应用负载、无回退重放）。尚未签核公网生产、长期压力、H3 或完整优雅关闭。
+
 ## Weighted fixed origins / 固定权重上游
 
 Plain event mode only; up to four fixed loopback IPv4 endpoints per route and 16 total origins across up to eight immutable routes. A normal single `--upstream 127.0.0.1:9000` remains weight1. To explicitly group same-service replicas:

@@ -1,0 +1,13 @@
+// Explicit dual TLS ALPN H2 loopback gateway; no plaintext fallback.
+import os;
+import "H2Gateway.wang" as h2;
+import "H2TlsTransport.wang" as tls;
+fn main(){
+    const args=os.args();
+    if(args.Len()!=6||!h2.ValidAddress(args.Get(0),true)||!h2.ValidAddress(args.Get(1),false)||args.Get(5).Len()<1||args.Get(5).Len()>253){
+        Sys.OsStdioWrite("stderr","usage: proxysss-wang-h2tls 127.0.0.1:<listen> 127.0.0.1:<origin> cert.der key.der ca.der upstream-name\n");os.exit(2);
+    }
+    const provider=tls.New(Sys.FsReadByteBuf(args.Get(2)),Sys.FsReadByteBuf(args.Get(3)),Sys.FsReadByteBuf(args.Get(4)),args.Get(5));
+    if(!provider.Valid()){provider.Shutdown();Sys.OsStdioWrite("stderr","invalid TLS configuration\n");os.exit(2);}
+    h2.RunWith(args.Get(0),args.Get(1),provider,true);provider.Shutdown();
+}

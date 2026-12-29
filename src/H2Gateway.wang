@@ -1,4 +1,4 @@
-// Fixed-route H2C protocol termination; no arbitrary target or replay.
+// Fixed-route H2 protocol termination; transport provider is explicit; no arbitrary target or replay.
 const Chunk:int32=16384;
 const QueueBytes:int32=98304;
 pub fn ValidAddress(address:string,listen:bool)->bool{
@@ -39,19 +39,41 @@ fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{
         else{for j in 0..b{out[q+j]=event[p+j];}}q+=valueLen;p+=b;
     }return out;
 }
-class Link{
-    socket:int64;handle:int64;input:bytes;output:bytes;event:bytes;
+pub interface Provider{
+    fn Begin(index:int32,socket:int64,server:bool)->int64;
+    fn Pump(index:int32)->int32;
+    fn Ready(index:int32)->bool;
+    fn Read(index:int32,target:Link)->int32;
+    fn Write(index:int32,data:bytes,offset:int32,length:int32)->int32;
+    fn Drop(index:int32,notify:bool);
+}
+pub class ClearProvider implements Provider{
+    fn Begin(index:int32,socket:int64,server:bool)->int64{return Net.H2Open(server);}
+    fn Pump(index:int32)->int32{return -2;}
+    fn Ready(index:int32)->bool{return false;}
+    fn Read(index:int32,target:Link)->int32{return -2;}
+    fn Write(index:int32,data:bytes,offset:int32,length:int32)->int32{return -2;}
+    fn Drop(index:int32,notify:bool){}
+}
+pub class Link{
+    socket:int64;handle:int64;index:int32;secure:bool;input:bytes;output:bytes;event:bytes;
     iStart:int32;iEnd:int32;oStart:int32;oEnd:int32;failed:bool;closed:bool;kind:int32;stream:int32;length:int32;code:int32;
-    fn Pump()->bool{
-        var progress=false;const state=Net.H2Drive(self.handle);if(state<0||state%32>=16){self.failed=true;return false;}
+    pub fn AcceptInput(source:bytes,count:int32)->bool{
+        if(count<=0||count>Chunk||source.Len()<count||self.iStart!=self.iEnd){return false;}
+        for i in 0..count{self.input[i]=source[i];}return true;
+    }
+    fn Pump(provider:Provider)->bool{
+        var progress=false;
+        if(self.secure){const transport=provider.Pump(self.index);if(transport<0){self.failed=true;return false;}progress=transport>0;if(!provider.Ready(self.index)){return progress;}}
+        const state=Net.H2Drive(self.handle);if(state<0||state%32>=16){self.failed=true;return false;}
         if(self.oStart==self.oEnd){
             const n=Net.H2Drain(self.handle,self.output,0,Chunk);
             if(n>0){self.oStart=0;self.oEnd=n;}else if(n!=-1){self.failed=true;return false;}
         }
-        if(self.oStart<self.oEnd){const n=Net.TryTcpSendWindow(self.socket,self.output,self.oStart,self.oEnd-self.oStart);
+        if(self.oStart<self.oEnd){var n:int32=-2;if(self.secure){n=provider.Write(self.index,self.output,self.oStart,self.oEnd-self.oStart);}else{n=Net.TryTcpSendWindow(self.socket,self.output,self.oStart,self.oEnd-self.oStart);}
             if(n>0){self.oStart+=n;progress=true;}else if(n!=-1){self.failed=true;return false;}}
         if(self.iStart==self.iEnd&&state%64<32&&!self.closed){
-            const n=Net.TryTcpRecvInto(self.socket,self.input,0,Chunk);
+            var n:int32=-2;if(self.secure){n=provider.Read(self.index,self);}else{n=Net.TryTcpRecvInto(self.socket,self.input,0,Chunk);}
             if(n>0){self.iStart=0;self.iEnd=n;progress=true;}
             else if(n==0){self.closed=true;Net.H2TransportEof(self.handle);progress=true;}else if(n!=-1){self.failed=true;return false;}
         }
@@ -68,11 +90,11 @@ class Link{
         if(n<16){self.failed=true;return false;}self.kind=self.event[0];self.stream=U32(self.event,4);self.length=U32(self.event,12);self.code=U32(self.event,8);
         if(self.length<0||self.length>Chunk||self.length+16!=n){self.failed=true;return false;}return true;
     }
-    fn Close(){if(self.handle>0){Net.H2Close(self.handle);self.handle=-1;}if(self.socket>0){Net.Close(self.socket);self.socket=-1;}}
+    fn Close(provider:Provider){if(self.handle>0){Net.H2Close(self.handle);self.handle=-1;}if(self.secure){provider.Drop(self.index,!self.failed);}if(self.socket>0){Net.Close(self.socket);self.socket=-1;}}
 }
-fn NewLink(socket:int64,server:bool)->Link{
-    const h=Net.H2Open(server);if(server){Net.TcpSetNonblocking(socket,true);}
-    return new Link{socket:socket,handle:h,input:Bytes.New(Chunk),output:Bytes.New(Chunk),event:Bytes.New(Chunk+16),iStart:0,iEnd:0,oStart:0,oEnd:0,failed:h<=0,closed:false,kind:0,stream:0,length:0,code:0};
+fn NewLink(socket:int64,server:bool,index:int32,secure:bool,provider:Provider)->Link{
+    if(server){Net.TcpSetNonblocking(socket,true);}const h=provider.Begin(index,socket,server);
+    return new Link{socket:socket,handle:h,index:index,secure:secure,input:Bytes.New(Chunk),output:Bytes.New(Chunk),event:Bytes.New(Chunk+16),iStart:0,iEnd:0,oStart:0,oEnd:0,failed:h<=0,closed:false,kind:0,stream:0,length:0,code:0};
 }
 class Frame{kind:int32;data:bytes;offset:int32;}
 class Direction{
@@ -98,8 +120,8 @@ class Direction{
 fn NewDirection()->Direction{const items:List<Frame> = List.New();return new Direction{items:items,queued:0,ended:false};}
 class Exchange{downId:int32;upId:int32;headers:bytes;up:Direction;down:Direction;dead:bool;}
 class Connection{
-    down:Link;up:Link;streams:List<Exchange>;authority:string;origin:string;deadline:int64;lifetime:int64;connecting:bool;admit:bool;failed:bool;
-    fn Close(){self.down.Close();self.up.Close();self.streams.Clear();}
+    down:Link;up:Link;slot:int32;streams:List<Exchange>;authority:string;origin:string;deadline:int64;lifetime:int64;connecting:bool;admit:bool;failed:bool;
+    fn Close(provider:Provider){self.down.Close(provider);self.up.Close(provider);self.streams.Clear();}
     fn Lookup(down:bool,id:int32)->int32{
         for i in 0..self.streams.Len(){const s=self.streams.Get(i);if((down&&s.downId==id)||(!down&&s.upId==id)){return i;}}return -1;
     }
@@ -125,10 +147,10 @@ class Connection{
             }else{self.Reject(index,1);}
         }return progress;
     }
-    fn Step(now:int64)->bool{
+    fn Step(now:int64,provider:Provider)->bool{
         if(now>=self.deadline||now>=self.lifetime||self.failed){return false;}
         if(self.connecting){const r=Net.TryTcpOpenFinish(self.up.socket);if(r==0){return true;}if(r!=1){return false;}self.connecting=false;}
-        var progress=self.down.Pump();if(self.up.Pump()){progress=true;}
+        var progress=self.down.Pump(provider);if(self.up.Pump(provider)){progress=true;}
         if(self.down.failed||self.up.failed||self.down.closed||self.up.closed){return false;}
         if(self.ReadEvents(self.down,true)){progress=true;}if(self.ReadEvents(self.up,false)){progress=true;}
         if(self.down.failed||self.up.failed||self.failed){return false;}
@@ -147,7 +169,8 @@ class Connection{
         if(progress){self.deadline=now+15000;}return true;
     }
 }
-pub fn Run(bind:string,origin:string){
+pub fn Run(bind:string,origin:string){RunWith(bind,origin,new ClearProvider{},false);}
+pub fn RunWith(bind:string,origin:string,provider:Provider,secure:bool){
     const listener=Net.TcpListen(bind);if(listener<=0){return;}Net.TcpSetNonblocking(listener,true);const authority=Net.LocalAddr(listener);if(authority==origin){Net.Close(listener);Sys.OsStdioWrite("stderr","self origin rejected\n");return;}
     const connections:List<Connection> =List.New();Sys.OsStdioWrite("stdout","ready "+authority+"\n");
     while(true){
@@ -155,11 +178,12 @@ pub fn Run(bind:string,origin:string){
         if(connections.Len()<4){
             const client=Net.TcpAccept(listener);
             if(client>0){const upstream=Net.TryTcpOpenStart(origin,1000);if(upstream<=0){Net.Close(client);}else{
-                const down=NewLink(client,true);const up=NewLink(upstream,false);
-                if(down.failed||up.failed){down.Close();up.Close();}else{const streams:List<Exchange> = List.New();connections.Push(new Connection{down:down,up:up,streams:streams,authority:authority,origin:origin,deadline:now+15000,lifetime:now+120000,connecting:true,admit:true,failed:false});}
+                var slot:int32=-1;for candidate in 0..4{var taken=false;for j in 0..connections.Len(){if(connections.Get(j).slot==candidate){taken=true;}}if(!taken){slot=candidate;break;}}
+                const down=NewLink(client,true,slot*2,secure,provider);const up=NewLink(upstream,false,slot*2+1,secure,provider);
+                if(down.failed||up.failed){down.Close(provider);up.Close(provider);}else{const streams:List<Exchange> = List.New();connections.Push(new Connection{down:down,up:up,slot:slot,streams:streams,authority:authority,origin:origin,deadline:now+15000,lifetime:now+120000,connecting:true,admit:true,failed:false});}
             }}
         }
-        var i:int32=connections.Len() as int32-1;while(i>=0){const c=connections.Get(i);if(!c.Step(now)){c.Close();connections.RemoveAt(i);}i-=1;}
+        var i:int32=connections.Len() as int32-1;while(i>=0){const c=connections.Get(i);if(!c.Step(now,provider)){c.Close(provider);connections.RemoveAt(i);}i-=1;}
         Time.SleepMs(1);
     }
 }

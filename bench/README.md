@@ -594,3 +594,16 @@ Wang core pin `ff66de5f9b1f7dcd7bd6b830ed8d424c097bccb7`, explicit archive only 
 - Gateway source `68913977069d10283d5610a5de30f1285a8995447fb6e2a5484a2317cc667505`, Main `19c591b261577ba34c83663b4fb72fbf49b97b4146a940823b07dd2b724a2d06`, Go source `64ca042d3b93fca29c7f25565d9b81bc5107103a5cba44a40bfdc9b3176915b6`.
 
 Reproduce: `WANG_BIN=... WANG_H2_STATIC_ARCHIVE=... WANG_H2_UNWIND_ARCHIVE=... bash scripts/RunH2Gate.sh`. Exact trusted archive build upstream. Only local disposable scratch, no external traffic or GitHub Actions.
+
+## Native Linux x64 dual TLS1.3 ALPN H2 fixed gateway
+
+Wang core `31984c20c04fe48f46f439c0bc2e06eec90727bc`, exact frozen compiler built with disjoint in-progress aligned-value source, single opt-in combined archive. Strict ownership+native builds, same bounded Kiri Linux x64 independent Go client and origin, one CPU/256MiB/pids64/network none 45s cap. Both legs TLS1.3 exact h2 ALPN, upstream CA/name validation. Same one TCP connection per leg through held upload and independent fast stream, exact 256KiB duplex, both trailers, invalid authority/method/spoofed forwarded fields 400 before origin, cancellation/reset and surviving same connection stream, exactly four origin requests. Five independent wrong upstream CA/name/HTTP1 ALPN/no ALPN/plaintext cases: each one TCP attempt, no actual application bytes and no fallback/replay. Refactored clear H2C independently built using standalone H2 archive with invalid combined env and its full affected Go gate passed unchanged. Gateway TLS close_notify bounded best effort; no sustained/maximum pressure, public security or broad graceful shutdown acceptance.
+
+SHA256:
+- compiler `b99b08467f5a218ff687887d5ecd2bfb376b0afa0a06cdc77b0a411d9b6a3602`
+- combined archive `edce8dee2c5b1af953b8dff7007121524adce5d3c1c25dbf765e8e4d3bd0d81c`
+- secure gateway ELF `edd99bd03835ec14cbc16c4b447fbe7dba00cc64a0e87d76f8cdac45dfac003a`, Go gate `cec51cf557d452a19781b9c35ca0c24ed2a03fbe7b607b3373e37ae26ed79752`
+- clear affected ELF `753673553ac1838ba1181feaa675aeb544318ae473d9d99b97695fd7a1ff65fc`, Go gate `697975cba3b8226b3a63c1ad14f43c3cf7696dcd7f8a63bb99e2d0c72e28fb30`
+- stream map `fce65c7e29ad60aa23373089a770d206bd0ae5e0f11e6660855e05ea9c223b87`, TLS pipe `065ddf9a5e16b618c9633a7a9ff08ab7432d654c4ea8e541dd65ac5de3be45c2`, main `dd689b0d7934cc52c2fb5447099eaebb444c62fd12a2338d7e3a35d4123ad3c2`, Go fixture `d3fa8c6bcc6b671fa16466955a7153af0d14142f5b1bbdcd8050bdcaa7f013e8`.
+
+Reproduce `WANG_BIN=... WANG_H2_TLS_STATIC_ARCHIVE=... WANG_H2_TLS_UNWIND_ARCHIVE=... bash scripts/RunH2TlsGate.sh`. Clear regression `scripts/RunH2Gate.sh` uses separate H2 archive. No Actions or external traffic; disposable keys/scratch only.
