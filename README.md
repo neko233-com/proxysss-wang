@@ -19,6 +19,8 @@ Source-built Wang 1.0.9 with `const`, PascalCase annotations, recoverable TCP wi
 
 ## Verification
 
+Latest same-run plain HTTP fixed 1 KiB connection-close benchmark (Kiri emulated x64, two 2s rounds and one 15s C32 sample): two short round means Wang/Go C1 6,006/5,966, C8 12,794/10,781, C32 14,481/10,424 QPS. C32 sustained 15 s 14,726/10,634 QPS, P95 3.491/5.957 ms, peak RSS 18,260/58,916 KiB, zero errors or OOM. See exact receipt; no production or TLS throughput claim.
+
 Kiri isolated Linux x64 (emulated; fixed 1 KiB origin response, connection close, short loopback sample) found the 32-slot readiness candidate at 6,917 / 15,443 / 16,540 requests/s at C=1/8/32, versus 6,279 / 13,361 / 13,684 for the same-run minimal Go reference, with zero errors. RSS stayed about 15 MiB over 5,000 successful sequential requests; prior serial RSS was 5.54 MiB. The serial reference was slightly faster at C1 in its separate run. See the [exact benchmark receipt](bench/README.md); this is not a sustained workload, nginx comparison, physical x64 or full Rust proxysss feature parity.
 
 Kiri 隔离 Linux x64 模拟环境、小响应、短连接实测：32 槽就绪模式 C1/8/32 为 6,917 / 15,443 / 16,540 QPS，同轮 Go 参考为 6,279 / 13,361 / 13,684，零错误。5,000 顺序请求期间 RSS 约 15 MiB；串行基准约 5.54 MiB。低并发且重视内存时可选串行模式。该测试不代表生产长期负载、物理 x64 或完整 Rust/nginx 对比。

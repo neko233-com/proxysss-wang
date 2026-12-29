@@ -29,7 +29,8 @@
 - [x] HTTP 429 Retry-After: 1 for integer CLI rates, plus current/peak downstream connections and capacity in bounded aggregate metrics; focused native loopback smoke and Kiri static x64 exact 429/metrics.
 - [x] Aggregate completion latency buckets (admission through fully sent response) and actual admitted deadline expiry separate from failure counts; targeted VM/native, native socket smoke and Kiri static x64 actual admitted timeout and completion counts.
 - [ ] Observability: structured logs excluding credentials and bodies; request ID handling, additional error/overload reasons, memory and FD counts; local health and readiness. Avoid unbounded labels or per-request retained state.
-- [ ] Sustained Linux x64 load and mixed keepalive/streaming acceptance with exact artifacts, matched Go and real Rust proxysss/native nginx where feasible, fixed source/settings, RSS/CPU/FD and tail latency. No production parity inferred from current short emulated loopback test. Windows/macOS/mobile policy separately.
+- [x] Matched static Linux x64 plain HTTP close benchmark, two 2s rounds C1/8/32 + 15s C32 sample each Go/Wang, exact compiler/fixture artifacts, zero errors/OOM. C1 near parity, mean C8 +18.7%, C32 +38.9%; 15s C32 14,726/10,634 QPS, P95 3.491/5.957 ms, peak RSS 18,260/58,916 KiB.
+- [ ] Longer real/physical Linux x64 soak and mixed keepalive/streaming/TLS load, real Rust proxysss/native nginx where feasible, fixed source/settings, RSS/CPU/FD/tail latency. No production parity inferred from current emulated loopback sample. Windows/macOS/mobile policy separately.
 
 ## P1: protocol and operation
 

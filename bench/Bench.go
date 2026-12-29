@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -66,6 +67,7 @@ type result struct {
 	P95         float64 `json:"p95_ms"`
 	P99         float64 `json:"p99_ms"`
 	PeakRSSKiB  int64   `json:"sampled_peak_rss_kib"`
+	SafetyStop  bool    `json:"safety_stop"`
 }
 
 func phase(base, mode string, n int, pid int, duration time.Duration, report bool) int {
@@ -77,6 +79,7 @@ func phase(base, mode string, n int, pid int, duration time.Duration, report boo
 	start := time.Now()
 	stop := start.Add(duration)
 	var peak int64
+	var safety atomic.Bool
 	var sampler sync.WaitGroup
 	done := make(chan struct{})
 	if pid > 0 {
@@ -89,6 +92,9 @@ func phase(base, mode string, n int, pid int, duration time.Duration, report boo
 				x := rss(pid)
 				if x > peak {
 					peak = x
+				}
+				if x > 250*1024 || memoryCurrent() > 300*1024*1024 {
+					safety.Store(true)
 				}
 				select {
 				case <-done:
@@ -104,7 +110,7 @@ func phase(base, mode string, n int, pid int, duration time.Duration, report boo
 			defer wg.Done()
 			local := make([]time.Duration, 0, 512)
 			bad := 0
-			for time.Now().Before(stop) {
+			for time.Now().Before(stop) && !safety.Load() {
 				t := time.Now()
 				if once(c, base) {
 					local = append(local, time.Since(t))
@@ -124,6 +130,9 @@ func phase(base, mode string, n int, pid int, duration time.Duration, report boo
 	close(done)
 	sampler.Wait()
 	if !report {
+		if safety.Load() {
+			return errors + 1
+		}
 		return errors
 	}
 	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
@@ -134,9 +143,12 @@ func phase(base, mode string, n int, pid int, duration time.Duration, report boo
 		idx := (len(samples)*percent+99)/100 - 1
 		return float64(samples[idx]) / float64(time.Millisecond)
 	}
-	r := result{mode, n, elapsed, len(samples), errors, float64(len(samples)) / elapsed, p(50), p(95), p(99), peak}
+	r := result{mode, n, elapsed, len(samples), errors, float64(len(samples)) / elapsed, p(50), p(95), p(99), peak, safety.Load()}
 	b, _ := json.Marshal(r)
 	fmt.Println(string(b))
+	if safety.Load() {
+		return errors + 1
+	}
 	return errors
 }
 func memoryCurrent() int64 {
@@ -243,11 +255,13 @@ func main() {
 		panic(s.Serve(ln))
 	}
 	if len(os.Args) < 2 {
-		panic("usage: bench gateway-binary [--rss-diagnose] [--gateway-mode event|serial] [--slots 1..32] [--slow-smoke]")
+		panic("usage: bench gateway-binary [--rss-diagnose] [--gateway-mode event|serial] [--slots 1..32] [--slow-smoke] [--repeat 1..2] [--sustained-ms 15000..30000]")
 	}
 	diagnostic, slow := false, false
 	gatewayMode := ""
 	slots := 0
+	repeat := 1
+	sustained := time.Duration(0)
 	for i := 2; i < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--rss-diagnose":
@@ -260,6 +274,25 @@ func main() {
 				panic("invalid gateway mode")
 			}
 			gatewayMode = os.Args[i]
+		case "--repeat":
+			i++
+			if i >= len(os.Args) {
+				panic("missing repeat")
+			}
+			repeat, _ = strconv.Atoi(os.Args[i])
+			if repeat < 1 || repeat > 2 {
+				panic("invalid repeat")
+			}
+		case "--sustained-ms":
+			i++
+			if i >= len(os.Args) {
+				panic("missing duration")
+			}
+			ms, _ := strconv.Atoi(os.Args[i])
+			if ms < 15000 || ms > 30000 {
+				panic("invalid sustained duration")
+			}
+			sustained = time.Duration(ms) * time.Millisecond
 		case "--slots":
 			i++
 			if i >= len(os.Args) {
@@ -272,6 +305,9 @@ func main() {
 		default:
 			panic("unknown benchmark option")
 		}
+	}
+	if diagnostic && (repeat != 1 || sustained > 0) {
+		panic("diagnostic cannot combine throughput repeats")
 	}
 	if slow && (!diagnostic || gatewayMode != "event") {
 		panic("--slow-smoke requires --rss-diagnose --gateway-mode event")
@@ -313,7 +349,7 @@ func main() {
 		modes = []string{"wang"}
 	}
 	for _, mode := range modes {
-		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second+time.Duration(repeat-1)*8*time.Second+sustained)
 		command := exec.CommandContext(ctx, os.Args[0], "reference", upstream)
 		if mode == "wang" {
 			args := []string{"--listen", "127.0.0.1:0", "--upstream", upstream, "--host", "localhost", "--path", "/"}
@@ -379,19 +415,41 @@ func main() {
 				}
 				return
 			}
-			for _, n := range []int{1, 8, 32} {
-				if phase("http://"+addr, mode, n, command.Process.Pid, 500*time.Millisecond, false) > 0 {
-					failed = true
+			for round := 1; round <= repeat; round++ {
+				label := mode
+				if repeat > 1 {
+					label = fmt.Sprintf("%s-r%d", mode, round)
 				}
-				if phase("http://"+addr, mode, n, command.Process.Pid, 2*time.Second, true) > 0 {
-					failed = true
-				}
-				if rss(command.Process.Pid) == 0 {
-					fmt.Fprintln(os.Stderr, mode+" process missing or no RSS; remaining concurrency skipped")
-					failed = true
-					break
+				for _, n := range []int{1, 8, 32} {
+					if phase("http://"+addr, label, n, command.Process.Pid, 500*time.Millisecond, false) > 0 {
+						failed = true
+						return
+					}
+					if phase("http://"+addr, label, n, command.Process.Pid, 2*time.Second, true) > 0 {
+						failed = true
+						return
+					}
+					if rss(command.Process.Pid) == 0 {
+						fmt.Fprintln(os.Stderr, mode+" process missing or no RSS; remaining concurrency skipped")
+						failed = true
+						return
+					}
 				}
 			}
+			if sustained > 0 {
+				before := rss(command.Process.Pid)
+				if phase("http://"+addr, mode+"-sustained", 32, command.Process.Pid, 500*time.Millisecond, false) > 0 {
+					failed = true
+					return
+				}
+				if phase("http://"+addr, mode+"-sustained", 32, command.Process.Pid, sustained, true) > 0 {
+					failed = true
+					return
+				}
+				time.Sleep(500 * time.Millisecond)
+				fmt.Printf("sustained_receipt mode=%s before_rss_kib=%d idle_rss_kib=%d container_memory_bytes=%d events=%q\n", mode, before, rss(command.Process.Pid), memoryCurrent(), memoryEvents())
+			}
+
 		}()
 	}
 	if failed {

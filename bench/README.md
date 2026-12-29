@@ -340,3 +340,35 @@ Exact source `a591c733c49ef31bf837ac02f7c594a38e5291f0`. Dual static Linux x64 E
 - No public network control endpoint, no signal-based trigger, no hot config reload. The explicit regular cwd marker is checked on 100 ms cadence only when configured; invalid/inaccessible marker triggers fail-closed drain.
 
 中文：真实双向 TLS + macOS 原生明文均验证有界停机；停止监听与新请求、活跃请求完成或强制取消、TLS 关闭通知（空闲/完整回复）及空闲池释放、退出码 0。不是 SIGTERM 或热重载验收。
+
+## Combined-feature plain gateway: two short rounds + 15 s C32 sample
+
+Gateway source `bf5448a5c974a9e734a9fc463987fe6cd1350d6c`, frozen cloned Wang compiler SHA256 `6dcdad453475ddb970214418250bce266f06e0b82530bfff87d66254c6eead70` unchanged before/after, static Linux x64 gateway ELF `62b2ccd4b473aff60c02f232a35263a731071f658c0b7fc28a2c3c24b109314f`. Exact Go harness source SHA256 `de5aaf561ed12150171d95f9a72ac417155f4284c4b5e09c0d5a2637a0bb576c` and Linux fixture ELF SHA256 `db5cfe93de978220e985f79599cdf9da7213f8c342831223090337a0fb9b0a76`. Same existing cached Ubuntu24 amd64 Kiri 2 CPU/384 MiB/128 PID/network-none container; no other Kiri containers at start. Fixed 1 KiB Content-Length GET, both reference and gateway force connection close; no TLS, pool, rate, drain or other options during measurement. Plain gateway explicit event mode and 32 slots. Direct control runs once then Go and Wang sequentially, each two 0.5 s warmups/2 s measurements at C1/8/32 (warmup per phase), plus 0.5 s warmup + 15 s C32 sample. Builds and test artifacts cleaned. Current harness permits repeat 1..2, sustained 15–30 s, and stops early if child RSS >250 MiB or container memory.current >300 MiB. Outer timeout 100s (+5 s kill grace).
+
+Use the command at the top with `timeout -k 5s 100s` and append `--gateway-mode event --slots 32 --repeat 2 --sustained-ms 15000`.
+
+| Lane | C | Verified count | Successful QPS | Errors | P50 ms | P95 ms | P99 ms | Peak RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 1 | 32,271 | 16,135 | 0 | .048 | .130 | .351 | n/a |
+| Direct | 8 | 66,581 | 33,279 | 0 | .193 | .546 | .918 | n/a |
+| Direct | 32 | 73,060 | 36,512 | 0 | .782 | 1.676 | 2.432 | n/a |
+| Go R1 | 1 | 11,796 | 5,897 | 0 | .148 | .282 | .554 | 56,128 |
+| Go R1 | 8 | 23,151 | 11,570 | 0 | .566 | 1.426 | 2.995 | 55,948 |
+| Go R1 | 32 | 22,470 | 11,230 | 0 | 2.561 | 4.824 | 7.266 | 57,560 |
+| Go R2 | 1 | 12,072 | 6,036 | 0 | .147 | .260 | .514 | 56,672 |
+| Go R2 | 8 | 19,988 | 9,993 | 0 | .639 | 1.724 | 3.483 | 57,024 |
+| Go R2 | 32 | 19,261 | 9,618 | 0 | 3.004 | 6.518 | 8.797 | 57,460 |
+| Go 15 s | 32 | 159,550 | 10,634 | 0 | 2.684 | 5.957 | 8.678 | 58,916 |
+| Wang R1 | 1 | 12,557 | 6,278 | 0 | .152 | .197 | .330 | 18,256 |
+| Wang R1 | 8 | 28,110 | 14,053 | 0 | .500 | .960 | 1.549 | 18,260 |
+| Wang R1 | 32 | 31,198 | 15,588 | 0 | 1.905 | 3.104 | 4.863 | 18,260 |
+| Wang R2 | 1 | 11,470 | 5,735 | 0 | .153 | .281 | .547 | 18,260 |
+| Wang R2 | 8 | 23,140 | 11,535 | 0 | .585 | 1.201 | 1.933 | 18,260 |
+| Wang R2 | 32 | 26,764 | 13,373 | 0 | 2.188 | 4.065 | 5.620 | 18,260 |
+| Wang 15 s | 32 | 220,927 | 14,726 | 0 | 2.011 | 3.491 | 5.059 | 18,260 |
+
+Arithmetic mean of two short rounds Wang vs Go: C1 6,006/5,966 (+0.7%, individual rounds +6.5%/-5%; **roughly parity, not consistent C1 advantage**), C8 12,794/10,781 (+18.7%), C32 14,481/10,424 (+38.9%). At C32 15 s, Wang +38.5% throughput and P95 -41.4% vs this same-run minimal Go reference, sampled peak RSS 69.0% lower. All samples zero response errors, no safety stop or cgroup memory events. Wang RSS before C32 sustained and after 0.5 s idle remained 18,260 KiB; Go 57,052→57,228 KiB with 58,916 peak. Container memory.current 101,339,136 after Wang and 132,141,056 after Go; both child cleanups intentional and reaped.
+
+Observed variation in sequential rounds and lower direct throughput than earlier session reflect nonidentical host conditions. This is limited short emulated-x64 loopback performance, **not** throughput or memory guarantees for production, physical x64, TLS, larger bodies, mixed keepalive or Rust/nginx. Earlier separate-run 15 MiB RSS is not the current 18 MiB measurement; no cause attributed by this sample.
+
+中文：同轮同环境小样本，C1 基本相当，C8 平均 +18.7%，C32 两轮平均 +38.9%；15 秒 C32 14,726 vs 10,634 QPS（+38.5%），P95 3.491 vs 5.957ms，进程采样峰值 RSS 18,260 vs 58,916 KiB。全部零错误、零 OOM；仅为平面短连接合成测试，不宣称公网长期吞吐、TLS、真实 Rust/nginx 或物理 x64 性能。
