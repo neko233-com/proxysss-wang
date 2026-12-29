@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scoped fixed-file asset range acceptance, isolated local fixture files."""
 from pathlib import Path
-import http.client, os, socket, subprocess, sys, tempfile, time
+import gzip, http.client, os, socket, subprocess, sys, tempfile, time
 
 def request(port, method="GET", target="/asset", headers=(), host=None):
     c=socket.create_connection(("127.0.0.1",port),timeout=2)
@@ -13,8 +13,8 @@ def request(port, method="GET", target="/asset", headers=(), host=None):
         r.begin(); body=r.read(1048577)
         return r.status,dict(r.getheaders()),body
 
-def launch(binary,path):
-    p=subprocess.Popen([str(binary),"127.0.0.1:0",path.name],cwd=path.parent,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+def launch(binary,path,*extra):
+    p=subprocess.Popen([str(binary),"127.0.0.1:0",path.name,*extra],cwd=path.parent,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:
         line=p.stdout.readline().strip()
         assert line.startswith("ready 127.0.0.1:"),(line,p.poll(),p.stderr.read() if p.poll() is not None else "")
@@ -46,7 +46,8 @@ def main():
                 assert request(port,headers=[("Range",spec)])[0]==400,spec
             assert request(port,headers=[("Range","bytes=0-0"),("Range","bytes=1-1")])[0]==400
             assert request(port,headers=[("If-Range",'"x"'),("Range","bytes=1-2")])[0]==400
-            assert request(port,headers=[("Accept-Encoding","gzip")])[0]==406
+            assert request(port,headers=[("Accept-Encoding","gzip")])[2]==content
+            assert request(port,headers=[("Accept-Encoding","gzip, identity;q=0")])[0]==406
             assert request(port,target="/asset/else")[0]==404
             assert request(port,target="/asset?x=1")[0]==404
             assert request(port,host="wrong.invalid")[0]==404
@@ -59,6 +60,26 @@ def main():
             # A changed/missing operator file is refused, never mapped elsewhere.
             small.unlink();assert request(port)[0]==503
         finally:close(p)
+        # Explicit operator-provided immutable variant; independently decode
+        # byte-for-byte with Python gzip (not the gateway's codec).
+        small.write_bytes(content);variant=root/"small.gz";compressed=gzip.compress(content,mtime=0);variant.write_bytes(compressed)
+        p,port=launch(binary,small,"--gzip",variant.name)
+        try:
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip, br")])
+            assert status==200 and b==compressed and gzip.decompress(b)==content and h["Content-Encoding"]=="gzip" and h["Vary"]=="Accept-Encoding" and h["Accept-Ranges"]=="none" and int(h["Content-Length"])==len(compressed)
+            status,h,b=request(port,"HEAD",headers=[("Accept-Encoding","gzip")]);assert status==200 and b==b"" and int(h["Content-Length"])==len(compressed) and h["Content-Encoding"]=="gzip"
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip;q=0.1, identity;q=1")]);assert status==200 and b==content and "Content-Encoding" not in h
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip"),("Range","bytes=1-2")]);assert status==206 and b==content[1:3] and "Content-Encoding" not in h
+            assert request(port,headers=[("Accept-Encoding","gzip, identity;q=0"),("Range","bytes=1-2")])[0]==406
+            assert request(port,headers=[("Accept-Encoding","*;q=0")])[0]==406
+            assert request(port,headers=[("Accept-Encoding","gzip;q=1.001")])[0]==400
+            assert request(port,headers=[("Accept-Encoding","gzip"),("Accept-Encoding","identity")])[0]==400
+            assert request(port,headers=[("Accept-Encoding","gzip, gzip;q=0")])[0]==400
+            variant.unlink();assert request(port,headers=[("Accept-Encoding","gzip")])[0]==503
+            assert request(port)[2]==content
+        finally:close(p)
+        variant.write_bytes(b"not-gzip");bad=subprocess.run([str(binary),"127.0.0.1:0",small.name,"--gzip",variant.name],cwd=root,capture_output=True,timeout=2);assert bad.returncode==2
+        print("static precompressed exact gzip independent decompression, HEAD/Vary/quality/identity range/406/invalid/variant missing PASS")
         # Sparse logical offset beyond 32-bit; enforce actual physical cap
         # before running. Never write a large body.
         big=root/"sparse.bin"

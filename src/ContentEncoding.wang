@@ -1,0 +1,33 @@
+// Strict, bounded Accept-Encoding negotiation for immutable identity/gzip variants.
+pub class Choice{status:int32;gzip:bool;}
+fn Pick(status:int32,gzip:bool)->Choice{return new Choice{status:status,gzip:gzip};}
+fn Space(c:int32)->bool{return c==32||c==9;}
+fn Token(c:int32)->bool{return (c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==33||c==35||c==36||c==37||c==38||c==39||c==42||c==43||c==45||c==46||c==94||c==95||c==96||c==124||c==126;}
+fn Lower(b:bytes,p:int32,end:int32)->string{const out=Bytes.New(end-p);for i in p..end{var c=b[i];if(c>=65&&c<=90){c+=32;}out[i-p]=c;}return out.AsString();}
+fn Quality(b:bytes,start:int32,end:int32)->int32{var p=start;
+    if(p>=end||(b[p]!=48&&b[p]!=49)){return -1;}const whole=b[p]-48;p+=1;if(p==end){return whole*1000;}
+    if(b[p]!=46||end-p>4){return -1;}p+=1;var fraction:int32=0;var scale:int32=100;
+    while(p<end){const digit=b[p]-48;if(digit<0||digit>9||(whole==1&&digit!=0)){return -1;}fraction+=digit*scale;scale/=10;p+=1;}
+    return whole*1000+fraction;
+}
+pub fn Select(value:string,available:bool,range:bool)->Choice{
+    if(value==""){return Pick(200,false);}
+    const b=value.AsBytes();if(b.Len()>512){return Pick(400,false);}var identity:int32=-1;var gzip:int32=-1;var wildcard:int32=-1;
+    const seen:List<string> =List.New();var p:int32=0;
+    while(p<b.Len()){
+        var stop=p;while(stop<b.Len()&&b[stop]!=44){stop+=1;}var end=stop;while(p<end&&Space(b[p])){p+=1;}while(end>p&&Space(b[end-1])){end-=1;}
+        if(p==end||seen.Len()>=16){return Pick(400,false);}
+        const start=p;while(p<end&&Token(b[p])){p+=1;}if(p==start){return Pick(400,false);}const name=Lower(b,start,p);
+        if(seen.Contains(name)){return Pick(400,false);}seen.Push(name);while(p<end&&Space(b[p])){p+=1;}
+        var q:int32=1000;
+        if(p<end){if(b[p]!=59){return Pick(400,false);}p+=1;while(p<end&&Space(b[p])){p+=1;}
+            if(p+2>end||(b[p]!=113&&b[p]!=81)||b[p+1]!=61){return Pick(400,false);}p+=2;q=Quality(b,p,end);if(q<0){return Pick(400,false);}
+        }
+        if(name=="identity"){identity=q;}else if(name=="gzip"){gzip=q;}else if(name=="*"){wildcard=q;}
+        if(stop==b.Len()){break;}p=stop+1;if(p==b.Len()){return Pick(400,false);}
+    }
+    if(identity<0){identity=1000;if(wildcard==0){identity=0;}}
+    if(gzip<0){gzip=Math.Imax(0,wildcard)as int32;}if(!available||range){gzip=0;}
+    if(identity==0&&gzip==0){return Pick(406,false);}
+    return Pick(200,gzip>0&&gzip>=identity);
+}

@@ -1,0 +1,18 @@
+import "../src/ContentEncoding.wang" as encoding;
+fn Match(value:string,available:bool,range:bool,status:int32,gzip:bool){const r=encoding.Select(value,available,range);AssertEq(r.status,status);AssertEq(r.gzip,gzip);}
+@Test
+fn QualityAndUnknown(){
+    Match("",true,false,200,false);Match("gzip, br, deflate",true,false,200,true);Match("GZIP;q=0.8, identity;q=0.5",true,false,200,true);Match("gzip;q=0.8",true,false,200,false);Match("gzip",false,false,200,false);Match("br",true,false,200,false);
+}
+@Test
+fn WildcardAndExclusion(){
+    Match("*;q=0",true,false,406,false);Match("*;q=0, gzip;q=1",true,false,200,true);Match("*;q=1, gzip;q=0",true,false,200,false);Match("gzip;q=0, identity;q=0",true,false,406,false);Match("gzip;q=1, identity;q=0",false,false,406,false);
+}
+@Test
+fn RangeUsesIdentity(){
+    Match("gzip",true,true,200,false);Match("gzip, identity;q=0",true,true,406,false);Match("gzip;q=0.8, identity;q=0.1",true,true,200,false);
+}
+@Test
+fn MalformedOrDuplicate(){
+    Match("gzip;q=1.001",true,false,400,false);Match("gzip;q=.8",true,false,400,false);Match("gzip;q=0.1234",true,false,400,false);Match("gzip;level=1",true,false,400,false);Match("gzip, GZIP;q=0",true,false,400,false);Match("gzip,",true,false,400,false);Match("gzip,,br",true,false,400,false);Match("gzip;q=0.2;x=1",true,false,400,false);
+}
