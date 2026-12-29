@@ -20,7 +20,7 @@ Source-built Wang 1.0.9 with `const`, PascalCase annotations, recoverable TCP wi
 
 ## Opt-in fixed H2C / 固定 HTTP/2 明文协议
 
-Native Linux x64 musl only, separate `src/MainH2.wang` entrypoint. Explicit mature opt-in archive from Wang core `ff66de5f9b1f7dcd7bd6b830ed8d424c097bccb7` ([native H2 docs](https://github.com/neko233-com/wang-mig/blob/ff66de5f9b1f7dcd7bd6b830ed8d424c097bccb7/docs/native-h2.md)). Build with `WANG_H2_STATIC_ARCHIVE` and `WANG_H2_UNWIND_ARCHIVE` set to trusted local static archives, then:
+Native Linux x64 musl only, separate `src/MainH2.wang` entrypoint. Explicit mature opt-in archive from Wang core `f24c427060baaaf1a2e7e99f08770c394766cd9a` ([native H2 docs](https://github.com/neko233-com/wang-mig/blob/f24c427060baaaf1a2e7e99f08770c394766cd9a/docs/native-h2.md)). Build with `WANG_H2_STATIC_ARCHIVE` and `WANG_H2_UNWIND_ARCHIVE` set to trusted local static archives, then:
 
 ```sh
 wang build-bin src/MainH2.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2
@@ -35,7 +35,7 @@ Independent Linux x64 Kiri actual gate: one client and one origin TCP, held uplo
 
 ## Opt-in dual TLS H2 / 双 TLS HTTP/2
 
-Separate explicit native Linux x64 musl `src/MainH2Tls.wang` entrypoint using [combined Wang TLS/H2 archive](https://github.com/neko233-com/wang-mig/blob/31984c20c04fe48f46f439c0bc2e06eec90727bc/docs/native-h2-tls.md). Set `WANG_H2_TLS_STATIC_ARCHIVE` and `WANG_H2_TLS_UNWIND_ARCHIVE` (trusted local static archives):
+Separate explicit native Linux x64 musl `src/MainH2Tls.wang` entrypoint using [combined Wang TLS/H2 archive](https://github.com/neko233-com/wang-mig/blob/f24c427060baaaf1a2e7e99f08770c394766cd9a/docs/native-h2-tls.md) (updated semantic header-end API required). Set `WANG_H2_TLS_STATIC_ARCHIVE` and `WANG_H2_TLS_UNWIND_ARCHIVE` (trusted local static archives):
 
 ```sh
 wang build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o build/h2tls
@@ -53,6 +53,14 @@ Append `--drain-file FILE --drain-ms MS` to either fixed H2 entrypoint. Filename
 Independent Linux x64 Kiri actual 8/8 across clear and secure: admitted active + idle, no new listener/stream, exact 32KiB and trailer completed, forced300ms cancels stuck origin, stale file and dangling symlink stop before admission and remain. Affected clear/secure 256KiB multiplex, trailer/reset and five TLS negative origins still pass. No production soak or throughput sign-off.
 
 中文：H2C 与双 TLS H2 可选操作员文件标记停止，立即停止接收新连接/新流并 GOAWAY，已有流按期限完成，TLS 本地 close_notify 有界发送，超时强制关闭，保留标记（含悬空符号链接拒绝）。Linux x64 两入口各4项独立 Go 实测，共8/8。信号处理、双边完整关闭及长期压测仍未签核。
+
+## H2 header-end correctness and bounded pressure / 流控与容量
+
+Current H2 requires Wang core `f24c4270` or compatible updated archives; use `Net.H2NextEventWithEnd` semantic code bit0 on initial headers. Forward end=true on terminal initial HEADERS and do not duplicate a later empty DATA FIN; old language API remains compatible. Independent immediate origin response GET/HEAD/204 40/40 each clear/secure (one origin TCP), no early reset.
+
+Bounded pressure proof (Kiri emulated x64, 2CPU/384MiB) three clients ×8 held streams, fourth active8/8 small replies, cooperative client's ninth stream and fifth TCP backlog no application admission, all24 cancel and origin observes cancellation. Generated 4MiB maximum per producer, actual maximum preload only65,536 bytes; no allocated huge body. After explicitly closing four fixture-owned raw client sockets, exact baseline FD cleanup and recovered new connection. Clear FD10/18/10, RSS5576/8364/8320KiB, max active latency51.08ms; TLS FD11/19/11, RSS7516/12756/12564KiB, max60.26ms. This bounded isolation sample is not sustained throughput or a comparison; lazy upstream connect after valid request remains open (a canceled backlog peer may still create an origin TCP with zero app bytes). `scripts/RunH2TlsGate.sh --pressure` reproduces header-only and pressure tests.
+
+中文：原生初始首部结束流语义防止迟发空 DATA FIN 触发早响应重置；独立 Go 两入口各40/40。三连接各8慢流、第四连接隔离快速请求、超并发无应用入源，24流取消，关闭测试持有原始连接后 FD 恢复。实际最大单生产者64KiB，非长期吞吐签核。
 
 ## Weighted fixed origins / 固定权重上游
 

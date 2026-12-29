@@ -103,7 +103,7 @@ pub class Link{
     }
     fn Notify(provider:Provider)->int32{if(!self.secure){return 1;}return provider.Notify(self.index);}
     fn Event()->bool{
-        const n=Net.H2NextEvent(self.handle,self.event,0,Chunk+16);if(n==-1){return false;}
+        const n=Net.H2NextEventWithEnd(self.handle,self.event,0,Chunk+16);if(n==-1){return false;}
         if(n<16){self.failed=true;return false;}self.kind=self.event[0];self.stream=U32(self.event,4);self.length=U32(self.event,12);self.code=U32(self.event,8);
         if(self.length<0||self.length>Chunk||self.length+16!=n){self.failed=true;return false;}return true;
     }
@@ -113,18 +113,18 @@ fn NewLink(socket:int64,server:bool,index:int32,secure:bool,provider:Provider)->
     if(server){Net.TcpSetNonblocking(socket,true);}const h=provider.Begin(index,socket,server);
     return new Link{socket:socket,handle:h,index:index,secure:secure,input:Bytes.New(Chunk),output:Bytes.New(Chunk),event:Bytes.New(Chunk+16),iStart:0,iEnd:0,oStart:0,oEnd:0,failed:h<=0,closed:false,kind:0,stream:0,length:0,code:0};
 }
-class Frame{kind:int32;data:bytes;offset:int32;}
+class Frame{kind:int32;data:bytes;offset:int32;headerEnd:bool;}
 class Direction{
     items:List<Frame>;queued:int32;ended:bool;
-    fn Add(kind:int32,payload:bytes)->bool{
+    fn Add(kind:int32,payload:bytes,headerEnd:bool)->bool{
         if(self.ended||self.items.Len()>=24||self.queued+payload.Len()>QueueBytes){return false;}
-        if(kind==4||kind==5){self.ended=true;}
-        const owned=Bytes.New(payload.Len());for i in 0..payload.Len(){owned[i]=payload[i];}self.items.Push(new Frame{kind:kind,data:owned,offset:0});self.queued+=payload.Len();return true;
+        if(kind==4||kind==5||(kind==2&&headerEnd)){self.ended=true;}
+        const owned=Bytes.New(payload.Len());for i in 0..payload.Len(){owned[i]=payload[i];}self.items.Push(new Frame{kind:kind,data:owned,offset:0,headerEnd:headerEnd});self.queued+=payload.Len();return true;
     }
     fn Flush(from:Link,to:Link,fromId:int32,toId:int32)->int32{
         if(self.items.Len()==0){return 0;}
         const f=self.items.Get(0);var result:int32=-2;
-        if(f.kind==2){result=Net.H2Response(to.handle,toId,f.data,0,f.data.Len(),false);}
+        if(f.kind==2){result=Net.H2Response(to.handle,toId,f.data,0,f.data.Len(),f.headerEnd);}
         else if(f.kind==3){
             result=Net.H2Data(to.handle,toId,f.data,f.offset as int64,(f.data.Len()-f.offset) as int64,false);
             if(result>0){if(Net.H2Consume(from.handle,fromId,result)!=1){return -2;}f.offset+=result;self.queued-=result;if(f.offset==f.data.Len()){self.items.RemoveAt(0);}return 1;}
@@ -135,7 +135,7 @@ class Direction{
     }
 }
 fn NewDirection()->Direction{const items:List<Frame> = List.New();return new Direction{items:items,queued:0,ended:false};}
-class Exchange{downId:int32;upId:int32;headers:bytes;up:Direction;down:Direction;dead:bool;}
+class Exchange{downId:int32;upId:int32;headers:bytes;requestEnd:bool;up:Direction;down:Direction;dead:bool;}
 class Connection{
     down:Link;up:Link;slot:int32;streams:List<Exchange>;authority:string;origin:string;deadline:int64;lifetime:int64;connecting:bool;admit:bool;failed:bool;draining:bool;terminal:bool;
     fn Close(provider:Provider){self.down.Close(provider);self.up.Close(provider);self.streams.Clear();}
@@ -158,9 +158,11 @@ class Connection{
             if(kind==7){self.admit=false;Net.H2GoAway(self.down.handle);continue;}if(kind==8){if(!self.draining||self.streams.Len()>0){self.failed=true;}break;}
             if(down&&kind==1){
                 if(!self.admit||self.streams.Len()>=8){Net.H2Reset(link.handle,link.stream,7);continue;}
+                if(link.code<0||link.code>1){Net.H2Reset(link.handle,link.stream,1);continue;}
                 const h=Metadata(link.event,link.length,self.authority,self.origin);
                 if(h.Len()==0){BadRequest(link.handle,link.stream);continue;}
-                self.streams.Push(new Exchange{downId:link.stream,upId:-1,headers:h,up:NewDirection(),down:NewDirection(),dead:false});continue;
+                const outgoing=NewDirection();const requestEnd=link.code==1;if(requestEnd){outgoing.ended=true;}
+                self.streams.Push(new Exchange{downId:link.stream,upId:-1,headers:h,requestEnd:requestEnd,up:outgoing,down:NewDirection(),dead:false});continue;
             }
             const index=self.Lookup(down,link.stream);if(index<0){if(kind!=5&&kind!=6){Net.H2Reset(link.handle,link.stream,8);}continue;}
             const s=self.streams.Get(index);if(s.dead){continue;}
@@ -169,7 +171,8 @@ class Connection{
             if(kind==5&&dir.ended){continue;}
             if(kind==3&&link.length==0){continue;}
             if((kind==2&&!down)||kind==3||kind==4||kind==5){
-                if(!dir.Add(kind,link.event.Slice(16,16+link.length))){self.Reject(index,11);}
+                if(kind==2&&(link.code<0||link.code>1)){self.Reject(index,1);continue;}
+                if(!dir.Add(kind,link.event.Slice(16,16+link.length),kind==2&&link.code==1)){self.Reject(index,11);}
             }else{self.Reject(index,1);}
         }return progress;
     }
@@ -190,7 +193,7 @@ class Connection{
             const s=self.streams.Get(i);if(s.dead){continue;}
             if(s.upId<0){
                 if(Net.H2Status(self.up.handle)%4<2){continue;}
-                const id=Net.H2Request(self.up.handle,s.headers,0,s.headers.Len(),false);
+                const id=Net.H2Request(self.up.handle,s.headers,0,s.headers.Len(),s.requestEnd);
                 if(id>0){s.upId=id;progress=true;}else if(id!=-1){self.Reject(i,7);}continue;
             }
             const a=s.up.Flush(self.down,self.up,s.downId,s.upId);const b=s.down.Flush(self.up,self.down,s.upId,s.downId);

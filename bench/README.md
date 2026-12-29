@@ -618,3 +618,22 @@ SHA256:
 - Gateway `53757435da8ae510a5b8f4d3bddec5d36465289ee1c0737cc8b7e00e4d3063f4`; TLS pipe `c2b837cae9cbae04e0ac3277f071c3af5dd9d0e8320aa7b6e84ef662d6ae295f`; clear Main `8f74d94ef5e557938addea80c639e281e9f1a2bc476808c0827bbaf6afc68828`; secure Main `bfd5ffaa7131beeefc9aa8a106eb27b5c7a98d0511790620c212b0668e42bb76`; Go source `2a4872d44b898135e0c2c42eb0d32b282fd404a4f5a8101bd13afb2d7285107d`.
 
 Reproduce `scripts/RunH2TlsGate.sh --drain` with exact compiler and both explicit archives/unwind. No Actions, public traffic, credential reuse or throughput/production signoff.
+
+## Semantic header-end regression and bounded H2 capacity/pressure
+
+Core `f24c427060baaaf1a2e7e99f08770c394766cd9a` new opt-in semantic REQUEST/RESPONSE header code bit0; legacy event code remains0. First 24-held candidate returned early NO_ERROR reset on clear active stream #3 because forwarded initial header-only request had a late empty DATA FIN. Fix terminal initial forwarding directly end=true, duplicate END suppressed; Rust exact unit and native Wang flag semantics passed. Targeted independent Go 40/40 immediate GET/HEAD/204 responses each clear/secure, one origin TCP. Same first unchanged pressure test then passed active/cap/cancel but FD baseline gate failed 15 vs12: Go CloseIdleConnections did not guarantee the fixture-owned raw peers closed. Diagnostic exact same workload with explicit closing of owned sockets only after cancellation, counted FD types, kept same exact baseline threshold; observed before explicit peer close 9 gateway socket descriptors vs baseline1, after closing four fixture raw sockets no residual gateway socket/FD. This is verified fixture lifecycle, not sweeping a gateway leak under the rug.
+
+Linux x64 emulated Kiri 2CPU/384MiB/pids96 network-none <=35s, 3 connection x8 held POST producers: generated 4MiB max/stream, actual max each 65,536 bytes, no huge body allocations; 4th connection active8/8 small replies, ninth cooperative client stream waits/rejects, fifth connection no application dispatch while occupied, all24 cancel and recovery. Total origin TCP connections final6 (closed backlog connection may later be accepted but causes zero app; lazy upstream open remains open). Max observed latency not percentile or throughput.
+
+| Lane | FD baseline / peak / after | RSS KiB baseline / peak / after | Max active latency |
+|---|---|---|---|
+| H2C | 10 / 18 / 10 | 5576 / 8364 / 8320 | 51.077917ms |
+| Dual TLS H2 | 11 / 19 / 11 | 7516 / 12756 / 12564 | 60.257583ms |
+
+Actual affected clear/secure multiplex256KiB, request/response trailers/reset, five TLS origin negatives and operator marker8/8 regressions also passed. No physical performance, sustained benchmark, public deployment or production signoff. Reproduce `scripts/RunH2TlsGate.sh --pressure` with exact updated standalone + combined archives. Scope is bounded resource and isolation evidence.
+
+SHA256:
+- compiler `92faf8a68973c2c1338402b30b0ddc1ccd9add0aa677f4eb79cd293243945b74` (concurrent disjoint nested source in compiler snapshot)
+- clear archive `d9a2a3e9a8e3fe8d392370c5a27748c38bc99940cedb91de7e975269712562bd`; combined `97ab6995d623d961d49fe413bc311bafcd17dc52c605c487aa92078c1aed3d17`
+- clear ELF `d8252e0b2685987d9c66352ea3325ad0a377f8a99ad887b38bab3f759d5c8bb6`, secure ELF `96b0d78a0f1250eddb2d38eb846bb732b926726c709da30c9fdb4d813fc6b6f8`, header gate `2431ca5ed65117f77f81e88e38c7b58fecbb68b7e2680930911b1a6eee24e005`, pressure gate `6fb24682061d1b6fb1cfecbe476667f1f55426239be5c9313594bbb56d9c35d7`
+- Gateway `82765343b590338612bc9a6bb30eee59114c4e9ee8af5a97b1960ac2b9fd915b`, header source `136ae4f6926ffbe18d305a84bed25d6b8d8e57204bda59dfb94d7443bc293903`, pressure source `fd880e4f31f95a1402bc956ac5fe37ae03ca8083a90a031836a932beae5d27ae`.
