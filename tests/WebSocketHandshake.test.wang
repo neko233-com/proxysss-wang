@@ -1,0 +1,37 @@
+import "../src/WebSocketHandshake.wang" as ws;
+
+fn Request(head:string)->ws.Result{
+    const raw=(head+"\r\n\r\n").AsBytes();return ws.Request(raw,raw.Len() as int32-4,"localhost","/game","127.0.0.1:9000");
+}
+fn Response(head:string,offer:string)->ws.Result{
+    const raw=(head+"\r\n\r\n").AsBytes();return ws.Response(raw,raw.Len() as int32-4,"dGhlIHNhbXBsZSBub25jZQ==",offer);
+}
+@Test
+fn RfcKeyAndAccept(){
+    Assert(ws.KeyValid("dGhlIHNhbXBsZSBub25jZQ=="));
+    AssertEq(ws.Accept("dGhlIHNhbXBsZSBub25jZQ=="),"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    Assert(!ws.KeyValid("dGhlIHNhbXBsZSBub25jZR=="));Assert(!ws.KeyValid("bad"));
+}
+@Test
+fn VerifiedRequestAndIdentityStripping(){
+    const head="GET /game/a?token=x HTTP/1.1\r\nHost: LOCALHOST\r\nConnection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+    const r=Request(head+"\r\nSec-WebSocket-Protocol: game, chat\r\nSec-WebSocket-Extensions: permessage-deflate\r\nCookie: x=y\r\nOrigin: https://example.invalid\r\nX-Forwarded-For: spoof");
+    AssertEq(r.status,101);AssertEq(r.protocols,"game, chat");const wire=r.wire.AsString();
+    Assert(wire.Contains("Host: 127.0.0.1:9000\r\n"));Assert(wire.Contains("X-Forwarded-Host: LOCALHOST\r\n"));Assert(wire.Contains("Cookie: x=y\r\n"));Assert(wire.Contains("Origin: https://example.invalid\r\n"));
+    Assert(!wire.Contains("spoof"));Assert(!wire.Contains("Extensions"));
+    AssertEq(Request(head+"\r\nContent-Length: 0").status,400);AssertEq(Request(head+"\r\nAuthorization: x\nInjected: y").status,400);
+    AssertEq(Request(head+"\r\nConnection: Upgrade").status,400);AssertEq(Request(head+"\r\nSec-WebSocket-Protocol: game, game").status,400);
+    AssertEq(Request(head.Replace("/game/a","/game2")).status,404);AssertEq(Request(head.Replace("LOCALHOST","wrong")).status,404);
+    AssertEq(Request(head.Replace("keep-alive, Upgrade","foo, Upgrade")).status,400);
+}
+@Test
+fn OriginAcceptProtocolAndFraming(){
+    const head="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+    const r=Response(head+"\r\nSec-WebSocket-Protocol: game\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2","game, chat");AssertEq(r.status,101);
+    const wire=r.wire.AsString();Assert(wire.Contains("Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n"));Assert(wire.Contains("Sec-WebSocket-Protocol: game"));
+    AssertEq(Response(head+"\r\nSec-WebSocket-Protocol: injected","game").status,502);
+    AssertEq(Response(head+"\r\nSec-WebSocket-Protocol: game","").status,502);
+    AssertEq(Response(head+"\r\nSec-WebSocket-Extensions: permessage-deflate","").status,502);
+    AssertEq(Response(head+"\r\nTransfer-Encoding: chunked","").status,502);
+    AssertEq(Response(head.Replace("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=","wrong"),"").status,502);
+}

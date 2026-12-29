@@ -271,6 +271,7 @@ fn SafePath(data:bytes,start:int32,end:int32)->int32{
     return query;
 }
 pub fn ValidPath(path:bytes)->bool{return SafePath(path,0,path.Len() as int32)==path.Len();}
+pub fn TargetPathEnd(target:bytes)->int32{return SafePath(target,0,target.Len() as int32);}
 fn SameSpan(data:bytes,a:int32,b:int32,c:int32,d:int32)->bool{if(b-a!=d-c){return false;}for i in 0..b-a{if(Lower(data[a+i])!=Lower(data[c+i])){return false;}}return true;}
 
 

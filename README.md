@@ -88,3 +88,17 @@ Only a fixed operator-configured loopback IPv4 endpoint, no runtime destination 
 Actual native socket smoke: 256 KiB binary each direction concurrently, 2 MiB bounded stalled origin response exact after release, independent peer 0.542 ms during real pressure; idle timeout and slot reuse, true client-first and origin-first FIN with reverse completion, forced drain and unsafe configuration refusal. This is correctness/isolation only, not sustained TCP throughput or public deployment.
 
 中文：独立固定 TCP 游戏网关，回环原生、每槽双向各 64 KiB、异步连接与背压、有限并发/空闲/生命周期和显式停机。支持原生 TCP 半关闭及 FIN 后继续反向传输；本机双向二进制、2 MiB 背压和连接回收已验证，无公网承诺。
+
+## Fixed WebSocket upgrade gateway / WebSocket 游戏网关
+
+```sh
+wang build-bin src/MainWebSocket.wang --backend native --no-plugins -o build/websocket
+./build/websocket/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --host localhost --path /game --slots 4
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/WebSocketSmoke.py build/websocket/proxysss-wang
+```
+
+Separate opt-in loopback HTTP/1.1 WebSocket upgrade lane, fixed configured upstream and exact case-insensitive host + canonical path segment prefix. Bounded 16 KiB request/response handshakes, 100 ms async connect and 2.5 s handshake deadline, canonical version 13/key and RFC accept checksum, offered subprotocol verification. Connection/Upgrade values strictly checked, duplicates/framing/other connection nominations rejected; forwarded identity rebuilt, untrusted proxy headers removed; Origin/Cookie/Authorization remain for the trusted fixed origin to validate. Client extensions stripped and origin extension negotiation rejected (no compression); coalesced optimistic client frames rejected and origin coalesced first frames preserved. Invalid origin 101 or non-101 yields local 502 before upgrade. No arbitrary destination, proxy auth relay, public bind, TLS/WebSocket ingress, or gateway-level origin/auth enforcement. After verified handshake, data frames are transparent opaque bytes using the same bounded duplex/half-close tunnel; no frame-level validation at this gateway, no retransmit/replay. Existing idle/lifetime limits, finite slots, pressure behavior and local marker drain apply.
+
+Actual native client/origin socket fixture passed RFC handshake, early origin frame, masked fragmented text, ping/pong, 128 KiB binary roundtrip, WebSocket close frames and TCP FIN; disallowed client headers/target/key rejected before origin, incorrect origin accept/subprotocol/extensions 502 before 101, independent peer during held origin handshake 0.373 ms. No throughput claim.
+
+中文：独立固定 WebSocket 网关，严格校验升级握手和后端 101/摘要/子协议，拒绝歧义和未协商扩展；已验证升级后透明二进制双向、控制/分片/关闭序列、FIN 与慢握手隔离。仍仅回环、固定上游，鉴权由可信后端处理，非独立 WebSocket 帧解析器或公网 WSS。

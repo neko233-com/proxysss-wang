@@ -1,0 +1,124 @@
+// Strict bounded HTTP/1.1 WebSocket handshake only; data frames remain opaque.
+import "Frames.wang" as frames;
+@Version("1")
+const Alphabet:string="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const Magic:string="258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+fn Trim(value:string)->string{
+    const raw=value.AsBytes();var a:int32=0;var b=raw.Len() as int32;
+    while(a<b&&(raw[a]==32||raw[a]==9)){a+=1;}while(b>a&&(raw[b-1]==32||raw[b-1]==9)){b-=1;}return value.Substr(a,b-a);
+}
+fn Token(value:string)->bool{
+    const raw=value.AsBytes();if(raw.Len()<1||raw.Len()>128){return false;}
+    for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==33||c==35||c==36||c==37||c==38||c==39||c==42||c==43||c==45||c==46||c==94||c==95||c==96||c==124||c==126)){return false;}}
+    return true;
+}
+fn B64(ch:int32)->int32{
+    if(ch>=65&&ch<=90){return ch-65;}if(ch>=97&&ch<=122){return ch-71;}if(ch>=48&&ch<=57){return ch+4;}if(ch==43){return 62;}if(ch==47){return 63;}return -1;
+}
+pub fn KeyValid(key:string)->bool{
+    const raw=key.AsBytes();if(raw.Len()!=24||raw[22]!=61||raw[23]!=61){return false;}
+    for i in 0..22{if(B64(raw[i])<0){return false;}}
+    return B64(raw[21])%16==0;
+}
+pub fn Accept(key:string)->string{
+    if(!KeyValid(key)){return "";}
+    // RFC 6455 SHA-1 handshake checksum, not a signature or authentication.
+    const digest=Crypto.HexDecodeBytes(Crypto.Sha1(key+Magic));if(digest.Len()!=20){return "";}
+    var result="";var p:int32=0;
+    while(p<digest.Len()){
+        const a=digest[p];var b:int32=0;var c:int32=0;
+        if(p+1<digest.Len()){b=digest[p+1];}if(p+2<digest.Len()){c=digest[p+2];}
+        result+=Alphabet.Substr(a/4,1)+Alphabet.Substr((a%4)*16+b/16,1);
+        if(p+1<digest.Len()){result+=Alphabet.Substr((b%16)*4+c/64,1);}else{result+="=";}
+        if(p+2<digest.Len()){result+=Alphabet.Substr(c%64,1);}else{result+="=";}p+=3;
+    }
+    return result;
+}
+fn ConnectionValid(value:string)->bool{
+    const parts=value.Split(",");if(parts.Len()<1||parts.Len()>2){return false;}
+    var upgrade=false;var keep=false;
+    for i in 0..parts.Len(){const t=Trim(parts.Get(i)).ToLower();
+        if(t=="upgrade"&&!upgrade){upgrade=true;}else if(t=="keep-alive"&&!keep){keep=true;}else{return false;}}
+    return upgrade;
+}
+fn ProtocolsValid(value:string)->bool{
+    const parts=value.Split(",");if(parts.Len()<1||parts.Len()>16){return false;}
+    for i in 0..parts.Len(){const t=Trim(parts.Get(i));if(!Token(t)){return false;}for j in 0..i{if(t==Trim(parts.Get(j))){return false;}}}
+    return true;
+}
+fn ProtocolOffered(offer:string,selected:string)->bool{
+    if(!Token(selected)||offer==""){return false;}const parts=offer.Split(",");for i in 0..parts.Len(){if(Trim(parts.Get(i))==selected){return true;}}return false;
+}
+fn IsSpoofable(name:string)->bool{
+    return name=="forwarded"||name.StartsWith("x-forwarded-")||name=="x-real-ip"||name=="true-client-ip"||name=="cf-connecting-ip"||name=="proxy"||name=="via"||name=="x-original-url"||name=="x-rewrite-url"||name=="x-http-method-override"||name=="x-method-override"||name=="x-http-method";
+}
+fn Hop(name:string)->bool{return name=="keep-alive"||name=="proxy-connection"||name=="proxy-authorization"||name=="proxy-authenticate"||name=="te";}
+fn ValueValid(value:string)->bool{
+    const raw=value.AsBytes();for i in 0..raw.Len(){const c=raw[i];if((c<32&&c!=9)||c>126){return false;}}return true;
+}
+fn HeaderText(raw:bytes,end:int32)->string{
+    if(end<1||end>frames.MaximumHeader||end>raw.Len()-4||raw[end]!=13||raw[end+1]!=10||raw[end+2]!=13||raw[end+3]!=10){return "";}
+    for i in 0..end{const c=raw[i];if((c<32&&c!=9&&c!=10&&c!=13)||c>126){return "";}}
+    return raw.Slice(0,end).AsString();
+}
+pub class Result {
+    status:int32;
+    key:string;
+    protocols:string;
+    wire:bytes;
+}
+pub fn Empty(status:int32)->Result{return new Result{status:status,key:"",protocols:"",wire:Bytes.New(0)};}
+
+// A request must have exactly these three start-line words. Validate all
+// fields before opening the configured fixed origin; never forward identity
+// spoofing, framing fields, arbitrary connection nominations or extensions.
+pub fn Request(raw:bytes,end:int32,host:string,prefix:string,upstream:string)->Result{
+    const text=HeaderText(raw,end);if(text==""){return Empty(400);}
+    const lines=text.Split("\r\n");if(lines.Len()<2||lines.Len()>101){return Empty(400);}
+    const words=lines.Get(0).Split(" ");if(words.Len()!=3||words.Get(0)!="GET"||words.Get(2)!="HTTP/1.1"){return Empty(400);}
+    const target=words.Get(1);const pathEnd=frames.TargetPathEnd(target.AsBytes());if(pathEnd<0){return Empty(400);}
+    const path=target.Substr(0,pathEnd);
+    var requestHost="";var key="";var offer="";var headers="";
+    var connection=false;var upgrade=false;var version=false;var extension=false;
+    for i in 1..lines.Len(){
+        const line=lines.Get(i);const pairs=line.Split(":");if(pairs.Len()<2){return Empty(400);}
+        const rawName=pairs.Get(0);if(!Token(rawName)){return Empty(400);}
+        const name=rawName.ToLower();const value=Trim(line.Substr((rawName.Len()+1) as int32,(line.Len()-rawName.Len()-1) as int32));if(!ValueValid(value)){return Empty(400);}
+        if(name=="host"){if(requestHost!=""||value==""){return Empty(400);}requestHost=value;}
+        else if(name=="connection"){if(connection||!ConnectionValid(value)){return Empty(400);}connection=true;}
+        else if(name=="upgrade"){if(upgrade||value.ToLower()!="websocket"){return Empty(400);}upgrade=true;}
+        else if(name=="sec-websocket-key"){if(key!=""||!KeyValid(value)){return Empty(400);}key=value;}
+        else if(name=="sec-websocket-version"){if(version||value!="13"){return Empty(400);}version=true;}
+        else if(name=="sec-websocket-protocol"){if(offer!=""||!ProtocolsValid(value)){return Empty(400);}offer=value;}
+        else if(name=="sec-websocket-extensions"){if(extension||value==""){return Empty(400);}extension=true;}
+        else if(name=="content-length"||name=="transfer-encoding"||name=="trailer"||name=="expect"||name.StartsWith("sec-websocket-")){return Empty(400);}
+        else if(!Hop(name)&&!IsSpoofable(name)){headers+=line+"\r\n";}
+    }
+    if(requestHost==""||key==""||!connection||!upgrade||!version){return Empty(400);}
+    if(requestHost.ToLower()!=host||!(prefix=="/"||path==prefix||path.StartsWith(prefix+"/"))){return Empty(404);}
+    var wire="GET "+target+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+requestHost+"\r\nX-Forwarded-Proto: http\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+key+"\r\n";
+    if(offer!=""){wire+="Sec-WebSocket-Protocol: "+offer+"\r\n";}
+    wire+=headers+"\r\n";if(wire.Len()>frames.MaximumHeader+512){return Empty(400);}
+    return new Result{status:101,key:key,protocols:offer,wire:wire.AsBytes()};
+}
+pub fn Response(raw:bytes,end:int32,key:string,offer:string)->Result{
+    const text=HeaderText(raw,end);if(text==""){return Empty(502);}
+    const lines=text.Split("\r\n");if(lines.Len()<2||lines.Len()>101||!lines.Get(0).StartsWith("HTTP/1.1 101 ")||!ValueValid(lines.Get(0))){return Empty(502);}
+    var accept="";var selected="";var headers="";var connection=false;var upgrade=false;
+    for i in 1..lines.Len(){
+        const line=lines.Get(i);const pairs=line.Split(":");if(pairs.Len()<2){return Empty(502);}
+        const rawName=pairs.Get(0);if(!Token(rawName)){return Empty(502);}
+        const name=rawName.ToLower();const value=Trim(line.Substr((rawName.Len()+1) as int32,(line.Len()-rawName.Len()-1) as int32));if(!ValueValid(value)){return Empty(502);}
+        if(name=="connection"){if(connection||!ConnectionValid(value)){return Empty(502);}connection=true;}
+        else if(name=="upgrade"){if(upgrade||value.ToLower()!="websocket"){return Empty(502);}upgrade=true;}
+        else if(name=="sec-websocket-accept"){if(accept!=""||value!=Accept(key)){return Empty(502);}accept=value;}
+        else if(name=="sec-websocket-protocol"){if(selected!=""||!ProtocolOffered(offer,value)){return Empty(502);}selected=value;}
+        else if(name=="sec-websocket-extensions"||name=="content-length"||name=="transfer-encoding"||name=="trailer"||name=="expect"||name=="sec-websocket-key"||name=="sec-websocket-version"||name=="host"||name.StartsWith("sec-websocket-")){return Empty(502);}
+        else if(!Hop(name)&&!IsSpoofable(name)){headers+=line+"\r\n";}
+    }
+    if(accept==""||!connection||!upgrade){return Empty(502);}
+    var wire="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+accept+"\r\n";
+    if(selected!=""){wire+="Sec-WebSocket-Protocol: "+selected+"\r\n";}
+    wire+=headers+"\r\n";if(wire.Len()>frames.MaximumHeader+512){return Empty(502);}
+    return new Result{status:101,key:key,protocols:selected,wire:wire.AsBytes()};
+}
