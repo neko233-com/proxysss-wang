@@ -1,11 +1,12 @@
 @Version("1")
 
-// Strict HTTP/1.1 chunk framing. Only bare hexadecimal sizes, data CRLF and
-// the empty final trailer section are accepted. No extension/trailer ambiguity.
+// Strict HTTP/1.1 chunk framing with bounded ASCII chunk extensions.
+// Preserve the validated wire bytes; nonempty trailers remain unsupported.
 pub const Window:int32=65536;
 pub const ReadAhead:int32=16388;
 pub const MaximumDecoded:int64=67108864;
 pub const MaximumChunks:int32=65536;
+pub const MaximumSizeLine:int32=1024;
 const SizePhase:int32=0;
 const DataPhase:int32=1;
 const DelimiterPhase:int32=2;
@@ -61,27 +62,30 @@ pub class Relay {
             if(available<2){return 0;}if(self.data[self.start+1]!=10){return -2;}
             return self.Stage(2,SizePhase,0);
         }
-        var value:int64=0;var digits:int32=0;var cursor=self.start;
-        while(cursor<self.end){
-            const ch=self.data[cursor];
-            if(ch==13){
-                if(digits==0){return -2;}if(cursor+1>=self.end){return 0;}if(self.data[cursor+1]!=10){return -2;}
-                if(value==0){
-                    // Validate the empty trailer section before sending a zero
-                    // terminal; a real trailer field is explicitly unsupported.
-                    if(cursor+2>=self.end){return 0;}if(self.data[cursor+2]!=13){return -2;}
-                    if(cursor+3>=self.end){return 0;}if(self.data[cursor+3]!=10){return -2;}
-                    const terminal=cursor+4;
-                    if(self.end-terminal>ReadAhead||(!self.allowSurplus&&self.end!=terminal)){return -2;}
-                    return self.Stage(terminal-self.start,DonePhase,0);
-                }
-                if(self.chunkCount>=MaximumChunks||value>MaximumDecoded-self.decodedTotal){return -2;}
-                self.chunkCount+=1;self.decodedTotal+=value;return self.Stage(cursor+2-self.start,DataPhase,value as int32);
-            }
-            const digit=Hex(ch);if(digit<0||digits>=16||value>MaximumDecoded/16){return -2;}
-            value=value*16+digit;if(value>MaximumDecoded){return -2;}digits+=1;cursor+=1;
+        // Locate a complete bounded size line before staging any bytes.
+        var cursor=self.start;
+        while(cursor<self.end&&self.data[cursor]!=13){
+            if(cursor-self.start>=MaximumSizeLine||self.data[cursor]==10){return -2;}cursor+=1;
         }
-        return 0;
+        if(cursor==self.end){return 0;}
+        if(cursor+1>=self.end){return 0;}if(self.data[cursor+1]!=10){return -2;}
+        var value:int64=0;var digits:int32=0;var position=self.start;
+        while(position<cursor){
+            const digit=Hex(self.data[position]);if(digit<0){break;}
+            if(digits>=16||value>MaximumDecoded/16){return -2;}
+            value=value*16+digit;if(value>MaximumDecoded){return -2;}digits+=1;position+=1;
+        }
+        if(digits==0||!Extensions(self.data,position,cursor)){return -2;}
+        if(value==0){
+            // Validate the empty trailer section before sending the terminal.
+            if(cursor+2>=self.end){return 0;}if(self.data[cursor+2]!=13){return -2;}
+            if(cursor+3>=self.end){return 0;}if(self.data[cursor+3]!=10){return -2;}
+            const terminal=cursor+4;
+            if(self.end-terminal>ReadAhead||(!self.allowSurplus&&self.end!=terminal)){return -2;}
+            return self.Stage(terminal-self.start,DonePhase,0);
+        }
+        if(self.chunkCount>=MaximumChunks||value>MaximumDecoded-self.decodedTotal){return -2;}
+        self.chunkCount+=1;self.decodedTotal+=value;return self.Stage(cursor+2-self.start,DataPhase,value as int32);
     }
     pub fn Advance(count:int32)->int32{
         if(count<=0||self.pending<=0||count>self.pending-self.sent){return -2;}
@@ -104,6 +108,43 @@ pub class Relay {
         if(n==-1){return -1;}if(n<=0){return -2;}return self.Advance(n);
     }
     pub fn Surplus()->int32{if(self.phase!=DonePhase||self.pending>0){return -1;}return self.end-self.start;}
+}
+// RFC 9112 chunk-ext grammar, deliberately ASCII-only (no obs-text):
+// *( BWS ";" BWS token [ BWS "=" BWS ( token / quoted-string ) ] ).
+// Trailing BWS without a following delimiter is never accepted.
+fn Space(ch:int32)->bool{return ch==32||ch==9;}
+fn Token(ch:int32)->bool{
+    return (ch>=48&&ch<=57)||(ch>=65&&ch<=90)||(ch>=97&&ch<=122)||ch==33||ch==35||ch==36||ch==37||ch==38||ch==39||ch==42||ch==43||ch==45||ch==46||ch==94||ch==95||ch==96||ch==124||ch==126;
+}
+fn Extensions(data:bytes,start:int32,end:int32)->bool{
+    var p=start;
+    while(p<end){
+        while(p<end&&Space(data[p])){p+=1;}
+        if(p==end||data[p]!=59){return false;}p+=1;
+        while(p<end&&Space(data[p])){p+=1;}
+        const name=p;while(p<end&&Token(data[p])){p+=1;}
+        if(p==name){return false;}
+        const afterName=p;
+        while(p<end&&Space(data[p])){p+=1;}
+        if(p==end){return p==afterName;}
+        if(data[p]!=61){p=afterName;continue;}
+        p+=1;while(p<end&&Space(data[p])){p+=1;}if(p==end){return false;}
+        if(data[p]==34){
+            p+=1;var closed=false;
+            while(p<end){
+                const ch=data[p];p+=1;
+                if(ch==34){closed=true;break;}
+                if(ch==92){
+                    if(p==end){return false;}const escaped=data[p];p+=1;
+                    if(escaped!=9&&(escaped<32||escaped>126)){return false;}
+                }else if(ch!=9&&(ch<32||ch>126)){return false;}
+            }
+            if(!closed){return false;}
+        }else{
+            const begin=p;while(p<end&&Token(data[p])){p+=1;}if(p==begin){return false;}
+        }
+    }
+    return true;
 }
 fn Hex(ch:int32)->int32{
     if(ch>=48&&ch<=57){return ch-48;}if(ch>=65&&ch<=70){return ch-55;}if(ch>=97&&ch<=102){return ch-87;}return -1;

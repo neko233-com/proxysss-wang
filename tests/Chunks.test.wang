@@ -14,7 +14,7 @@ fn SplitChunkAndExactSurplus(){
 @Test
 fn RejectAmbiguousSizeAndTrailer(){
     const r=chunks.New();
-    Assert(r.Begin(b"1;x=y\r\n",0,7,true));AssertEq(r.Prepare(),-2);
+    Assert(r.Begin(b"1;=y\r\n",0,6,true));AssertEq(r.Prepare(),-2);
     Assert(r.Begin(b"z\r\n",0,3,true));AssertEq(r.Prepare(),-2);
     Assert(r.Begin(b"4000001\r\n",0,9,true));AssertEq(r.Prepare(),-2);
     Assert(r.Begin(b"00000000000000000\r\n",0,19,true));AssertEq(r.Prepare(),-2);
@@ -27,4 +27,18 @@ fn AggregateAndChunkCountBounds(){
     const r=chunks.New();Assert(r.Begin(b"2\r\n",0,3,true));r.decodedTotal=chunks.MaximumDecoded-1;AssertEq(r.Prepare(),-2);
     Assert(r.Begin(b"1\r\n",0,3,true));r.chunkCount=chunks.MaximumChunks;AssertEq(r.Prepare(),-2);
     Assert(r.Begin(b"0\r\n\r\n",0,5,false));AssertEq(r.Prepare(),1);AssertEq(r.Advance(5),2);AssertEq(r.Surplus(),0);
+}
+
+@Test
+fn ExtensionGrammarAndBoundedLine(){
+    const r=chunks.New();
+    const valid=b"1 ; flag; tag = \"a; b\\\"c\";other=token\r\nx\r\n0;done\r\n\r\n";
+    Assert(r.Begin(valid,0,valid.Len() as int32,false));
+    AssertEq(r.Prepare(),1);AssertEq(Pending(r),"1 ; flag; tag = \"a; b\\\"c\";other=token\r\n");
+    AssertEq(r.Advance(r.pending),1);AssertEq(r.Prepare(),1);AssertEq(r.Advance(1),1);
+    AssertEq(r.Prepare(),1);AssertEq(r.Advance(2),1);AssertEq(r.Prepare(),1);
+    AssertEq(Pending(r),"0;done\r\n\r\n");AssertEq(r.Advance(r.pending),2);
+    const bad:List<bytes> = List.New();bad.Push(b"1;\r\n");bad.Push(b"1;name=\r\n");bad.Push(b"1;name=\"open\r\n");bad.Push(b"1;name=x y\r\n");bad.Push(b"1;name \r\n");const control=b"1;name=x!\r\n";control[8]=0;bad.Push(control);
+    for i in 0..bad.Len(){const b=bad.Get(i);Assert(r.Begin(b,0,b.Len() as int32,true));AssertEq(r.Prepare(),-2);}
+    const long=Bytes.New(chunks.MaximumSizeLine+1);long[0]=49;long[1]=59;for i in 2..long.Len(){long[i]=97;}Assert(r.Begin(long,0,long.Len() as int32,true));AssertEq(r.Prepare(),-2);
 }

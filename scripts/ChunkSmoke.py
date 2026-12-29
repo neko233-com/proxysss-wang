@@ -19,9 +19,10 @@ def read_head(reader):
         if line==b'\r\n':return status,fields
         key,value=line.split(b':',1);fields.setdefault(key.lower(),[]).append(value.strip())
 
-def read_chunk(reader):
+def read_chunk(reader, expected_extension=False):
     line=reader.readline();assert line.endswith(b'\r\n') and line[:-2],line
-    length=int(line[:-2],16)
+    if expected_extension:assert line.endswith(b';note="exact"\r\n'),line
+    length=int(line[:-2].split(b";",1)[0],16)
     if length==0:
         assert reader.read(2)==b'\r\n';return None
     data=reader.read(length);assert len(data)==length and reader.read(2)==b'\r\n';return data
@@ -33,7 +34,7 @@ def read_chunks(reader):
         if chunk is None:return b''.join(parts)
         parts.append(chunk)
 
-def wire_chunk(data):return f'{len(data):x}\r\n'.encode()+data+b'\r\n'
+def wire_chunk(data):return f'{len(data):x};note="exact"\r\n'.encode()+data+b'\r\n'
 class Origin(http.server.BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
     def setup(self):
@@ -45,7 +46,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
         try:
             if self.headers.get('Transfer-Encoding','').lower()=='chunked':
                 if self.path=='/upload':
-                    first=read_chunk(self.rfile);assert first==chunks_a;upload_first.set();body=first+read_chunks(self.rfile)
+                    first=read_chunk(self.rfile,True);assert first==chunks_a;upload_first.set();body=first+read_chunks(self.rfile)
                 else:body=read_chunks(self.rfile)
             else:body=self.rfile.read(int(self.headers.get('Content-Length','0')))
         except (AssertionError,ValueError,ConnectionError,TimeoutError):self.close_connection=True;return
@@ -117,7 +118,7 @@ def main():
             with conn.makefile('rb') as reader:
                 conn.sendall(b'GET /download HTTP/1.1\r\nHost: localhost\r\n\r\n')
                 status,fields=read_head(reader);assert status==200 and fields[b'transfer-encoding']==[b'chunked']
-                assert read_chunk(reader)==chunks_a and sent_prefix.is_set();release.set()
+                assert read_chunk(reader,True)==chunks_a and sent_prefix.is_set();release.set()
                 assert read_chunks(reader)==chunks_b
                 conn.sendall(close_get);assert read_head(reader)[0]==200 and reader.read(2)==b'ok' and reader.read(1)==b''
         assert received[0][1]==received[1][1]==received[2][1]==received[3][1],received
@@ -135,7 +136,7 @@ def main():
             request=b'POST /bad HTTP/1.1\r\nHost: localhost\r\n'+fields+b'\r\n\r\n0\r\n\r\n'
             assert raw(port,request).startswith(b'HTTP/1.1 400 '),fields
         assert len(received)==before
-        for body in (b'Q\r\n',b'1;x=y\r\nx\r\n0\r\n\r\n',b'4000001\r\n',b'1\r\nx!\r\n',b'0\r\nX: y\r\n\r\n'):
+        for body in (b'Q\r\n',b'1;=y\r\nx\r\n0\r\n\r\n',b'4000001\r\n',b'1\r\nx!\r\n',b'0\r\nX: y\r\n\r\n'):
             request=b'POST /bad HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n'+body
             assert raw(port,request).startswith(b'HTTP/1.1 400 '),body
         assert len(received)==before
@@ -146,7 +147,7 @@ def main():
         assert raw(port,close_get).startswith(b'HTTP/1.1 200 ')
         serial,serial_port=start(args.binary,origin,('--mode','serial'))
         assert raw(serial_port,b'POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n').startswith(b'HTTP/1.1 400 ')
-        print('chunk relay passed: split size/data/terminal, binary upload and early response prefix, persistent FIFO tails and pooled origin, decoded metrics, ambiguous framing/hex/extensions/trailers reject, late invalid closes')
+        print('chunk relay passed: split size/data/terminal, binary upload and early response prefix, persistent FIFO tails and pooled origin, decoded metrics, ambiguous framing/hex/malformed extensions/trailers reject, valid extension exact prefix, late invalid closes')
     finally:
         release.set();stop(serial);stop(child)
         if metric_reader is not None:metric_reader.join(1)
