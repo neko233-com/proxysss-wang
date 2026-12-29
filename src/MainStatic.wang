@@ -1,0 +1,84 @@
+import os;
+import "Frames.wang" as frames;
+import "StaticRange.wang" as ranges;
+fn Lower(b:bytes,start:int32,end:int32)->string{const out=Bytes.New(end-start);for i in start..end{var c=b[i];if(c>=65&&c<=90){c+=32;}out[i-start]=c;}return out.AsString();}
+class Request{status:int32;head:bool;rangeValue:string;}
+fn Policy(f:frames.Frame,host:bytes)->Request{
+    const out=new Request{status:400,head:f.head,rangeValue:""};
+    if(f.bodyLength!=0||f.chunked||f.used!=f.bodyOffset){return out;}
+    if(!f.Matches(host,b"/asset")||f.pathEnd-f.pathStart!=6||f.data[f.pathEnd]!=32){out.status=404;return out;}
+    if(!(f.data[0]==71&&f.data[1]==69&&f.data[2]==84&&f.data[3]==32)&&!f.head){out.status=405;return out;}
+    var p=f.firstEnd+2;var rangeSeen=false;var encodingSeen=false;
+    while(p<f.bodyOffset-2){
+        var end=p;while(end<f.bodyOffset-2&&f.data[end]!=13){end+=1;}var colon=p;while(colon<end&&f.data[colon]!=58){colon+=1;}
+        const key=Lower(f.data,p,colon);var a=colon+1;var b=end;while(a<b&&(f.data[a]==32||f.data[a]==9)){a+=1;}while(b>a&&(f.data[b-1]==32||f.data[b-1]==9)){b-=1;}
+        const value=f.data.Slice(a,b).AsString();
+        if(key=="range"){if(rangeSeen||value==""){return out;}rangeSeen=true;out.rangeValue=value;}
+        if(key.StartsWith("if-")||key=="authorization"||key=="proxy-authorization"){return out;}
+        if(key=="connection"&&value.ToLower()!="close"&&value.ToLower()!="keep-alive"){return out;}
+        // Explicit conservative identity-only endpoint, no compression variant
+        // selection or conditional request semantics yet.
+        if(key=="accept-encoding"){if(encodingSeen){return out;}encodingSeen=true;if(value!=""&&value.ToLower()!="identity"){out.status=406;return out;}}
+        p=end+2;
+    }
+    // RFC Range is for GET, HEAD only returns full representation metadata.
+    if(f.head){out.rangeValue="";}
+    out.status=200;return out;
+}
+fn Reason(status:int32)->string{
+    if(status==200){return "OK";}if(status==206){return "Partial Content";}if(status==400){return "Bad Request";}if(status==404){return "Not Found";}if(status==405){return "Method Not Allowed";}if(status==406){return "Not Acceptable";}if(status==413){return "Content Too Large";}if(status==416){return "Range Not Satisfiable";}return "Service Unavailable";
+}
+fn FileStat(path:string)->json{return Sys.FsStat(path,false);}
+fn FileValid(meta:json)->bool{return Json.AsBool(Json.Get(meta,"ok"))&&Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_file"))&&!Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_symlink"));}
+class Slot{
+    socket:int64;frame:frames.Frame;header:bytes;body:bytes;at:int32;bodyAt:int32;phase:int32;deadline:int64;
+    fn Close(){if(self.socket>0){Net.Close(self.socket);}self.socket=-1;self.phase=0;self.header=Bytes.New(0);self.body=Bytes.New(0);}
+    fn Begin(socket:int64,now:int64){self.socket=socket;Net.TcpSetNonblocking(socket,true);self.frame.StartRead(true,false);self.phase=1;self.deadline=now+2500;}
+    fn Reply(status:int32,count:int64,start:int64,size:int64,head:bool,body:bytes,now:int64){
+        var extra="";if(status==206){extra="Content-Range: bytes "+ToString(start)+"-"+ToString(start+count-1)+"/"+ToString(size)+"\r\n";}
+        if(status==416){extra="Content-Range: bytes */"+ToString(size)+"\r\n";}
+        if(status==405){extra+="Allow: GET, HEAD\r\n";}
+        var mime="";if(status==200||status==206){mime="Content-Type: application/octet-stream\r\n";}
+        self.header=("HTTP/1.1 "+ToString(status)+" "+Reason(status)+"\r\nContent-Length: "+ToString(count)+"\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"+mime+extra+"Connection: close\r\n\r\n").AsBytes();
+        self.body=Bytes.New(0);if(!head&&body.Len()>0){self.body=body.Slice(0,body.Len()as int32);}self.at=0;self.bodyAt=0;self.phase=2;self.deadline=now+2500;
+    }
+    fn Prepare(host:bytes,path:string,now:int64){
+        const req=Policy(self.frame,host);if(req.status!=200){self.Reply(req.status,0,0,0,true,Bytes.New(0),now);return;}
+        const meta=FileStat(path);if(!FileValid(meta)){self.Reply(503,0,0,0,true,Bytes.New(0),now);return;}
+        const data=Json.Get(meta,"value");const size=Json.AsI64(Json.Get(data,"size"));const modified=Json.AsI64(Json.Get(data,"modified"));
+        const r=ranges.Resolve(req.rangeValue,size,req.head);
+        if(r.status!=200&&r.status!=206){self.Reply(r.status,0,0,size,true,Bytes.New(0),now);return;}
+        if(req.head){self.Reply(r.status,r.count,r.offset,size,true,Bytes.New(0),now);return;}
+        const page=Sys.FsReadByteRange(path,r.offset,r.count);
+        if(!Result.IsOk(page)){self.Reply(503,0,0,0,true,Bytes.New(0),now);return;}
+        const owned=Result.UnwrapOr(page,b"");const next=FileStat(path);
+        if(owned.Len()!=r.count||!FileValid(next)||Json.AsI64(Json.Get(Json.Get(next,"value"),"size"))!=size||Json.AsI64(Json.Get(Json.Get(next,"value"),"modified"))!=modified){self.Reply(503,0,0,0,true,Bytes.New(0),now);return;}
+        self.Reply(r.status,r.count,r.offset,size,false,owned,now);
+    }
+    fn Step(host:bytes,path:string,now:int64){
+        if(self.phase==0){return;}if(now>=self.deadline){self.Close();return;}
+        if(self.phase==1){
+            const read=Net.TryTcpRecvInto(self.socket,self.frame.data,self.frame.used,frames.MaximumHeader+4-self.frame.used);
+            if(read==-1){return;}if(read<=0){self.Close();return;}self.frame.used+=read;
+            const end=frames.HeadEnd(self.frame.data,0,self.frame.used);if(end<0){if(self.frame.used>=frames.MaximumHeader+4){self.Reply(400,0,0,0,true,Bytes.New(0),now);}return;}
+            if(!self.frame.Parse(end,true,false)){self.Reply(400,0,0,0,true,Bytes.New(0),now);return;}
+            self.Prepare(host,path,now);return;
+        }
+        if(self.at<self.header.Len()){const n=Net.TryTcpSendWindow(self.socket,self.header,self.at,self.header.Len()-self.at);if(n==-1){return;}if(n<=0){self.Close();return;}self.at+=n;return;}
+        if(self.bodyAt<self.body.Len()){const n=Net.TryTcpSendWindow(self.socket,self.body,self.bodyAt,Math.Imin(65536,self.body.Len()-self.bodyAt)as int32);if(n==-1){return;}if(n<=0){self.Close();return;}self.bodyAt+=n;return;}
+        self.Close();
+    }
+}
+fn ValidBind(address:string)->bool{
+    if(!address.StartsWith("127.0.0.1:")||address.Len()<11||address.Len()>15){return false;}const raw=address.AsBytes();var n:int32=0;for i in 10..raw.Len(){if(raw[i]<48||raw[i]>57){return false;}n=n*10+raw[i]-48;}return n<=65535;
+}
+fn ValidFile(name:string)->bool{
+    if(name.Len()<1||name.Len()>255||name=="."||name==".."){return false;}const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(c<32||c>126||c==47||c==92||c==58){return false;}}return true;
+}
+fn main(){
+    const args=os.args();if(args.Len()!=2||!ValidBind(args.Get(0))||!ValidFile(args.Get(1))||!FileValid(FileStat(args.Get(1)))){Sys.OsStdioWrite("stderr","usage: proxy-static 127.0.0.1:<port> <operator-immutable-cwd-basename>\n");os.exit(2);}
+    const listener=Net.TcpListen(args.Get(0));if(listener<=0){os.exit(2);}Net.TcpSetNonblocking(listener,true);
+    const host=Net.LocalAddr(listener);Sys.OsStdioWrite("stdout","ready "+host+"\n");
+    const slots:List<Slot> =List.New();for i in 0..4{slots.Push(new Slot{socket:-1,frame:frames.NewHeaderOnly(),header:Bytes.New(0),body:Bytes.New(0),at:0,bodyAt:0,phase:0,deadline:0});}
+    const hostBytes=host.AsBytes();while(true){const now=Time.NowUs()/1000;for i in 0..4{const s=slots.Get(i);if(s.phase==0){const c=Net.TcpAccept(listener);if(c>0){s.Begin(c,now);}}else{s.Step(hostBytes,args.Get(1),now);}}Time.SleepMs(1);}
+}
