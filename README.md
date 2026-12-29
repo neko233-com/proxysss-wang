@@ -9,6 +9,7 @@ python3 scripts/Smoke.py build/proxysss-wang
 python3 scripts/PoolSmoke.py build/proxysss-wang
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/RouteSmoke.py build/proxysss-wang
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/MultiRateSmoke.py build/proxysss-wang
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/HealthSmoke.py build/proxysss-wang
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/DrainSmoke.py build/proxysss-wang
 python3 scripts/PolicySmoke.py build/proxysss-wang
 python3 scripts/ChunkSmoke.py build/proxysss-wang
@@ -110,3 +111,7 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 `src/UdpAssociations.wang` is a pure, tested policy table, **not** a UDP socket implementation: at most 32 total active+retired, exact 127.0.0.1/port peer record, fixed configured origin only, 4096-byte datagram cap, independent bounded equal payload-byte and packet credit from actual forward successes, wrong peer/handle/expiry rejection. A retired upstream socket must stay bound for the finite quarantine before owner closes/reclaims the exact handle; this mitigates port reuse within that window, not arbitrarily late datagrams. Zero-length datagrams valid. Real relay awaits Wang source-aware nonblocking recvfrom/sendto, explicit truncation and UDP readiness.
 
 Poll-pin candidate rerun (Wang 75fd5ca native core): current game active mean 10,784 vs same-run Go 27,680 msgs/s (-61.0%), previous separate Wang round 6,041. FD peak dropped 136→75 and CPU 96.9→69.7% of one core, but host conditions varied and low-rate P99 worsened. Functional gate zero errors; active game throughput remains a failed gate.
+
+## Optional passive route circuit breaker / 路由被动熔断
+
+Event mode `--failure-threshold 2 --failure-cooldown-ms 500` enables independent fixed-route origin transport health (default threshold 0 disabled, 1–100 enabled, cooldown 100–60,000 ms, default 2,000). Consecutive origin transport/framing failures open only that route. New matched requests during open/probe return local 503 **without contacting origin**; other routes continue. After cooldown one reservation can probe a real request, no implicit background traffic or retry. Success means fully framed origin response (even application HTTP 5xx); no client abort counted as origin failure. A lost probe releases its reservation by waiting another cooldown. Generation rejects stale in-flight outcomes, so an older success cannot close a newer open circuit. No automatic replay, including POST. Probe admission still obeys the route rate policy. Aggregate metrics report health rejected and blocking routes without request/peer labels. Native real reset/held-probe fixture proves two failures open one route, no denied origin traffic, isolated healthy route and recovery; exact 8 attempts / 6 admitted / 2 health rejected / 4 completed / 2 origin failures. Active health checks, weighted selection and retry behavior remain separate.

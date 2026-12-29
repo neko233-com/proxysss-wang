@@ -1,0 +1,55 @@
+// Single-owner, fixed-route passive circuit breaker. No retry or replay.
+// Generation invalidates older in-flight successes when a route opens.
+@Version("1")
+const Closed:int32=0;
+const Open:int32=1;
+const Probe:int32=2;
+const MaxTime:int64=9223372036854775807;
+fn Deadline(now:int64,interval:int64)->int64{if(now>MaxTime-interval){return MaxTime;}return now+interval;}
+pub class Policy {
+    valid:bool;
+    threshold:int32;
+    cooldown:int64;
+    state:int32;
+    epoch:int64;
+    failures:int32;
+    until:int64;
+    lastMs:int64;
+    pub fn Valid()->bool{return self.valid;}
+    pub fn Blocking()->bool{return self.state!=Closed;}
+    fn Clock(now:int64)->bool{if(!self.valid||now<0||now<self.lastMs){return false;}self.lastMs=now;return true;}
+    fn Transition(state:int32,until:int64){
+        if(self.epoch>=MaxTime){self.valid=false;return;}
+        self.epoch+=1;self.state=state;self.until=until;
+    }
+    // Positive reservation token; zero unavailable; -1 invalid clock/policy.
+    // One exact probe after cooldown; wall-clock/client input never used.
+    pub fn Allow(now:int64)->int64{
+        if(!self.Clock(now)){return -1;}
+        if(self.state==Closed){return self.epoch;}
+        if(self.state==Open&&now>=self.until){self.Transition(Probe,0);if(self.valid){return self.epoch;}return -1;}
+        return 0;
+    }
+    pub fn Success(token:int64,now:int64){
+        if(!self.Clock(now)||token!=self.epoch||token<=0){return;}
+        if(self.state==Closed){self.failures=0;}
+        else if(self.state==Probe){self.failures=0;self.Transition(Closed,0);}
+    }
+    pub fn Failure(token:int64,now:int64){
+        if(!self.Clock(now)||token!=self.epoch||token<=0){return;}
+        if(self.state==Probe){self.Transition(Open,Deadline(now,self.cooldown));}
+        else if(self.state==Closed){
+            self.failures+=1;if(self.failures>=self.threshold){self.Transition(Open,Deadline(now,self.cooldown));}
+        }
+    }
+    // A client-side abort or rate rejection is not origin evidence. A lost
+    // half-open probe must release its sole reservation without falsely
+    // resetting health. Wait another cooldown before probing.
+    pub fn Abandon(token:int64,now:int64){
+        if(!self.Clock(now)||token!=self.epoch||token<=0){return;}
+        if(self.state==Probe){self.Transition(Open,Deadline(now,self.cooldown));}
+    }
+}
+pub fn New(threshold:int32,cooldown:int64,start:int64)->Policy{
+    return new Policy{valid:threshold>=1&&threshold<=100&&cooldown>=100&&cooldown<=60000&&start>=0,threshold:threshold,cooldown:cooldown,state:Closed,epoch:1,failures:0,until:0,lastMs:start};
+}

@@ -33,6 +33,7 @@ Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failur
 | `TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` | Construct fixed-route token bucket and scalar counters. | 创建固定路由令牌桶和标量计数器。 |
 | `RoutePolicy.Admit(nowMs)` / `LastDecision()` | Decide once using trusted monotonic milliseconds and expose the outcome. | 使用可信单调毫秒时钟作单次放行判断并返回结果。 |
 | `RoutePolicy.RetryAfterMs()` | Exact positive wait for limited request; 0 after admission, -1 invalid. CLI integer rate yields exact Retry-After: 1. | 限流时返回准确的正数等待时间，放行返回 0，无效返回 -1；CLI 整数速率时 HTTP 429 输出精确 Retry-After: 1。 |
+| `--failure-threshold` / `--failure-cooldown-ms` | Optional independent passive origin circuit; one generation-safe probe after cooldown, rejected requests never reach origin, no retries. | 可选独立路由被动熔断，冷却后单探测，拒绝不触达上游且不重试。 |
 | `RoutePolicy.RecordAdmissionOutcome(decision)` | Aggregate an already decided route outcome without charging a shared bucket. | 汇总已决策路由结果，不消耗共享令牌。 |
 | `RoutePolicy.RecordRequestBytes(amount)` | Count actual admitted decoded body bytes and reject negative amount. | 统计已放行实际解码请求体字节，拒绝负数。 |
 | `RoutePolicy.Complete(statusCode, amount)` | Count an admitted fully sent response's status and body bytes. | 统计已放行且完整发送响应的状态及响应体字节。 |
