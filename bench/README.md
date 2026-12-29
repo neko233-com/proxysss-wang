@@ -410,3 +410,27 @@ docker --context kiri run --rm --pull=never --platform linux/amd64 --network non
 ```
 
 中文：Linux 真半关闭与 WS 功能通过，但 32 个长期游戏连接混合负载中，活跃 64 字节消息 Wang 约 6,041/s、Go 37,849/s（-84%），CPU 明显偏高；低频消息及背压隔离正确且内存低、零错误/OOM。不能宣传游戏长期连接高吞吐，优先消除每轮 O(n) 句柄复制/轮询开销后复测。
+
+## Persistent game TCP: lifetime-safe poll-pin candidate rerun
+
+Same tunnel/WS source as `61926e6ced0857bbaf49bf281a5eb62b04da6718` (checkout `82baa69c80e4b15362da5cc3c481638bd5e2792a`; unrelated UDP pure policy and HTTP health work not linked). Native Wang core poll changes public at `75fd5ca6121ad297d0477d43083d52922e56e81a`. Frozen APFS-cloned compiler SHA256 `1b9f75eb352391e3b8230dcd87081bedda81febae795f1a0ce32062b06297b42` unchanged before/after, static Linux x64 tunnel ELF `4e2d81df6daa35d7e086a6af1449cf4f0dcdb6c7b9508104dec1719c764a2232`, WebSocket ELF `2f7efc80f5e92fca80004982c04076d63f3aa5ba64f60d3c0c11a3a712e80164`. **Identical Go harness source and ELF** `00610d9239e12f32eafe9c27939f6ad9100b5fefdc18d6daba09ce162e9993dd` / `39f41899ff007567d854de397bb6258e49483813a880ebb0ef499bdc7d1d8bc4`. Same cached Kiri x64 2 CPU/384 MiB/no network, same alternating order, 25 idle + 4 low-rate + 2 slow + 1 active, same 8s per phase/0.5s warmup, 8MiB per slow peer streamed from reusable pattern window. Linux actual half-close and WS gates passed again, no code change to proxies.
+
+| Mode/round | Active exact messages | Active msgs/s | Active P99 ms | Low-rate exact msgs | Low-rate P99 ms | Errors | Child CPU s (% one CPU) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 218,949 | 27,367 | .143 | 320 | .466 | 0 | 3.27 (40.9%) |
+| Wang R1 | 87,005 | 10,875 | .307 | 320 | 2.191 | 0 | 5.55 (69.4%) |
+| Wang R2 | 85,557 | 10,692 | .418 | 320 | 1.277 | 0 | 5.60 (70.0%) |
+| Go R2 | 223,971 | 27,992 | .194 | 320 | .702 | 0 | 3.19 (39.9%) |
+
+| Mode/round | FD before / sessions / peak / after | RSS KiB before / sessions / peak / after |
+|---|---|---|
+| Go R1 | 13 / 77 / 77 / 13 | 44,248 / 51,588 / 51,588 / 51,596 |
+| Wang R1 | 10 / 74 / 75 / 10 | 9,700 / 9,716 / 9,716 / 9,716 |
+| Wang R2 | 10 / 74 / 75 / 10 | 9,704 / 9,720 / 9,720 / 9,720 |
+| Go R2 | 13 / 77 / 77 / 13 | 46,296 / 51,604 / 51,604 / 51,616 |
+
+Compared with the **previous separate run**, Wang active mean rose 6,041→10,784 msgs/s (+78.5%), one-core CPU 96.9%→69.7% (-28.1% relative), transient FD peak 136→75 (-61), reclaimed to 10. Go reference also shifted materially (37,849→27,680 mean) indicating different host conditions, so this is not a controlled before/after causal speedup measurement; reduced descriptor churn is directly observed. Same-run Wang still **61.0% below Go** active throughput and uses ~1.7× child CPU. Low-rate messages exact, but low-rate P99 worsened in this run. All exact messages and slow payloads passed with zero errors/OOM and no safety stop; child/owned scratch removed.
+
+**Active-lane performance remains a failed gate.** Poll pins and O(1)-expected handle registry eliminate major descriptor churn; next inspect hot native send/recv per-call F_DUPFD/CLOEXEC, fcntl/close, and/or persistent reactor, preserving lifetime/concurrent close semantics. Same workload must be rerun; no production, TLS or long-duration inference.
+
+中文：轮询固定句柄生命周期优化后，同一测试的 Wang 活跃消息约 10,784/s（旧独立轮次 6,041/s，+78.5%）、平均单核 CPU 69.7%、FD 峰值 75（旧 136），但同轮 Go 27,680/s，仍慢 61.0%，低频 P99 变差。零错误/OOM，仅功能通过，性能未达标；下一步消除收发热路径重复句柄开销并实测。

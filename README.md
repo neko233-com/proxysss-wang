@@ -108,3 +108,5 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 ### UDP prerequisites (not a shipping relay)
 
 `src/UdpAssociations.wang` is a pure, tested policy table, **not** a UDP socket implementation: at most 32 total active+retired, exact 127.0.0.1/port peer record, fixed configured origin only, 4096-byte datagram cap, independent bounded equal payload-byte and packet credit from actual forward successes, wrong peer/handle/expiry rejection. A retired upstream socket must stay bound for the finite quarantine before owner closes/reclaims the exact handle; this mitigates port reuse within that window, not arbitrarily late datagrams. Zero-length datagrams valid. Real relay awaits Wang source-aware nonblocking recvfrom/sendto, explicit truncation and UDP readiness.
+
+Poll-pin candidate rerun (Wang 75fd5ca native core): current game active mean 10,784 vs same-run Go 27,680 msgs/s (-61.0%), previous separate Wang round 6,041. FD peak dropped 136→75 and CPU 96.9→69.7% of one core, but host conditions varied and low-rate P99 worsened. Functional gate zero errors; active game throughput remains a failed gate.
