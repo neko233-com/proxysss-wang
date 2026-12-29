@@ -530,6 +530,27 @@ Kiri cached Ubuntu24.04 amd64 image sha256:6226d003cc97b3276d3822186efd8a17356b0
 
 Same-run arithmetic means baseline34,543.24, candidate31,781.81, Go34,250.82 msgs/s. Candidate **-7.99% vs baseline** and higher mean CPU62.37% vs61.56%, therefore rejected/reverted; do not ship ready-record early-exit candidate or experimental profile branch. Baseline mean +0.85% vs Go, but Go rounds varied significantly (29.7k/38.8k); cannot establish general performance superiority/parity or causal improvement vs earlier runs. Baseline uses ~1.42× Go child CPU (43.43% mean), scoped RSS peak9,732 vs51,624 KiB (~81% lower), low-rate latency observed only in this workload, not sustained/physical hardware/public-production evidence. Next meaningful phase: actual current source builds and profiling of syscall/copies/CPU, not more speculative scan micro-optimizations.
 
+## Current stable raw TCP diagnostic (Mac arm64, own process only)
+
+Actual current published tunnel source65f34bc70c9411eb1def39d509f14e72f3128550, retained verified compiler b0f1664c7dc80e63d75d9bc056843f7ec85a7c25c75868f59c0381fcb2a8baed (earlier core stage), Mach-O bd2ef846a97f3ac73b17ee87974e103a5dc4eeee957672d01e8295e8d82fb147. Diagnostic source55e6fe200e5c442264303fa655ba691ebfe026c74e3a8ca9798b2c1951305090, Mac Go fixture92a691cabb4759991f90350fbfa3c2363604155acad3f019e74ccbb8f2fe4fe4. Use **explicit own newly generated path**:
+```sh
+go build -o "$scratch/game-profile" bench/GameTunnelGate.go
+"$scratch/game-profile" profile-mac "$scratch/tunnel/proxysss-wang" "$scratch/owned-gateway.sample.txt"
+```
+Mac system sample attaches to only the child PID launched by the fixture (not a process name, not arbitrary processes), 3 seconds / 1ms while the same bounded 32-peer mixture runs (25 idle, 4×10/s, 2 stalled using 32MiB each from reusable64KiB pattern, 1 active64B). 74,759 active messages +200 low-rate in 5s diagnostic load, errors0; slow producers incomplete throughout, resumed exact bytes and all origins reclaimed. These counts merely prove meaningful activity during instrumentation, not performance throughput. Sample text hash8e53b65fffa82fb50c8bc9c39530838c6f783adc1ee2e703e1b2ef426e67b2be; raw path/addresses/process-specific data are not published. 2,021 wall-clock stack samples on one main thread; includes blocked syscall wait, not CPU cycle profiling:
+
+| Top frame | Samples | Share of wall-clock stacks |
+|---|---:|---:|
+| poll | 1540 | 76.20% |
+| recvfrom | 259 | 12.82% |
+| sendto | 132 | 6.53% |
+| native receive/poll wrapper | 23 | 1.14% |
+| object getter | 8 | 0.40% |
+| readiness getter | 6 | 0.30% |
+| bytes op | 5 | 0.25% |
+
+Excluding poll wait samples, send/receive account for391 of481 remaining samples (~81.3%), but these still include scheduling/kernel time. Evidence does **not** identify Wang object scanning/copied buffers as a dominant hot path, nor prove that waiting poll time is reducible CPU. An earlier early-ready scan change regressed. Next investigate persistent bounded readiness registrations (epoll Linux, kqueue Mac with safe logical owner/handle lifetime and generation checks) and direct on-CPU/event/syscall accounting on actual platforms; avoid speculative hot-loop or generic batching changes. Native Wang ordinary receive/send already use owned window without body-sized copies. No Linux QPS/CPU parity/public throughput claim.
+
 ## Fixed UDP mixed persistent peers: matched Go reference
 
 Exact current proxy UDP implementation from `0c24d0a7a361b66a9d470ca201969fbe8ebec274` (checkout `649dd805f926b73995d8798306294dc70e800cd2`, skills-only difference). Frozen local Wang compiler `6a3957627dcaf65178162684a50709b2ba6069e72b6841bc3506f72cfb24b905` unchanged before/after, static x64 relay ELF `01050cd838e03793d12d465dd25b5a4d8373d546053aa4534f6fa5a044f10576`; Go source/ELF `cd8310f988c9eae9f56cafb92751beb3ea166a6f20717220da9272160db4f045` /`225f3ce71dd6e86d6fbb4db406469ab8d1d9f0fd9be7966a65842fc1edc9551e`. Local compiler artifact hash, not exact source commit attestation, incorporates UDP core. Kiri cached Ubuntu Linux x64 emulated, network-none loopback, 2 CPU/384 MiB, 300 MiB safety stop, hard timeout75s, 0.5s warmup then 8s measured each, mirrored Go→Wang then Wang→Go.

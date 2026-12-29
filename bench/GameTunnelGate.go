@@ -820,9 +820,114 @@ func run(tunnelPath, wsPath, baselinePath string) error {
 	}
 	return nil
 }
+
+// Mac diagnostic only: sample the fixture-owned gateway PID while the
+// same bounded 32-peer load is active. Samples include blocking time, not
+// on-CPU cycles or an uninstrumented performance comparison.
+func profileMac(binary, output string) error {
+	if _, err := os.Lstat(output); !os.IsNotExist(err) {
+		return errors.New("sample path must be new")
+	}
+	if _, err := os.Stat("/usr/bin/sample"); err != nil {
+		return errors.New("macOS sample unavailable")
+	}
+	o, e := startOrigin()
+	if e != nil {
+		return e
+	}
+	defer o.listener.Close()
+	c, e := launch(binary, "--upstream", o.listener.Addr().String(), "--slots", "32", "--idle-ms", "30000", "--lifetime-ms", "300000")
+	if e != nil {
+		return e
+	}
+	defer c.close()
+	conns := []*net.TCPConn{}
+	defer func() {
+		for _, x := range conns {
+			_ = x.Close()
+		}
+	}()
+	for i := 0; i < capacity; i++ {
+		x, e := dial(c.addr, i >= 25 && i < 27)
+		if e != nil {
+			return e
+		}
+		conns = append(conns, x)
+	}
+	if !waitFor(func() bool { return o.accepted.Load() == capacity }, 2*time.Second) {
+		return fmt.Errorf("profile expected32 origins got%d", o.accepted.Load())
+	}
+	for i := 25; i < 27; i++ {
+		_ = conns[i].SetDeadline(time.Now().Add(25 * time.Second))
+		if e = put(conns[i], []byte{'S'}); e != nil {
+			return e
+		}
+	}
+	for i := 27; i < 32; i++ {
+		if e = put(conns[i], []byte{'E'}); e != nil {
+			return e
+		}
+	}
+	var halt atomic.Bool
+	warm := phase(conns[31], conns[27:31], 500*time.Millisecond, &halt)
+	if warm.errors != 0 || o.slowDone.Load() != 0 {
+		return errors.New("profile warmup or pressure invalid")
+	}
+	// Never resolve by executable name; only this exact running child PID.
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	sampler := exec.CommandContext(ctx, "/usr/bin/sample", strconv.Itoa(c.cmd.Process.Pid), "3", "1", "-file", output)
+	sampler.Stdout = os.Stderr
+	sampler.Stderr = os.Stderr
+	if e = sampler.Start(); e != nil {
+		return e
+	}
+	done := make(chan error, 1)
+	go func() { done <- sampler.Wait() }()
+	load := phase(conns[31], conns[27:31], 5*time.Second, &halt)
+	if e = <-done; e != nil {
+		return fmt.Errorf("owned child sampling failed: %w", e)
+	}
+	if halt.Load() || load.errors != 0 || len(load.active) == 0 || len(load.low) < 160 || o.slowDone.Load() != 0 {
+		return errors.New("sample load or pressure invalid")
+	}
+	slowResult := make(chan error, 2)
+	for i := 25; i < 27; i++ {
+		go func(x *net.TCPConn) {
+			_ = x.SetReadBuffer(256 * 1024)
+			_ = x.SetDeadline(time.Now().Add(10 * time.Second))
+			b := make([]byte, len(slowWindow))
+			for j := 0; j < slowChunks; j++ {
+				if _, e := io.ReadFull(x, b); e != nil || !bytes.Equal(b, slowWindow) {
+					slowResult <- fmt.Errorf("profile stalled payload mismatch: %v", e)
+					return
+				}
+			}
+			slowResult <- nil
+		}(conns[i])
+	}
+	for i := 0; i < 2; i++ {
+		if e = <-slowResult; e != nil {
+			return e
+		}
+	}
+	if !waitFor(func() bool { return o.slowDone.Load() == 2 }, time.Second) {
+		return errors.New("profile stalled sends incomplete")
+	}
+	for _, x := range conns {
+		_ = x.Close()
+	}
+	if !waitFor(func() bool { return o.live.Load() == 0 }, 2*time.Second) {
+		return errors.New("profile origins not reclaimed")
+	}
+	fmt.Printf("Mac bounded sample diagnostic: own child only, active=%d low=%d errors=%d stalled=2 exact/reclaimed; no QPS or CPU parity claim\n", len(load.active), len(load.low), load.errors)
+	return nil
+}
 func main() {
 	var e error
-	if len(os.Args) == 3 && os.Args[1] == "reference" {
+	if len(os.Args) == 4 && os.Args[1] == "profile-mac" {
+		e = profileMac(os.Args[2], os.Args[3])
+	} else if len(os.Args) == 3 && os.Args[1] == "reference" {
 		e = reference(os.Args[2])
 	} else if len(os.Args) == 3 {
 		e = run(os.Args[1], os.Args[2], "")
