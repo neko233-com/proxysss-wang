@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scoped fixed-file asset range acceptance, isolated local fixture files."""
 from pathlib import Path
-import gzip, http.client, os, socket, subprocess, sys, tempfile, time
+import gzip, hashlib, http.client, os, socket, subprocess, sys, tempfile, time
 
 def request(port, method="GET", target="/asset", headers=(), host=None):
     c=socket.create_connection(("127.0.0.1",port),timeout=2)
@@ -80,6 +80,35 @@ def main():
         finally:close(p)
         variant.write_bytes(b"not-gzip");bad=subprocess.run([str(binary),"127.0.0.1:0",small.name,"--gzip",variant.name],cwd=root,capture_output=True,timeout=2);assert bad.returncode==2
         print("static precompressed exact gzip independent decompression, HEAD/Vary/quality/identity range/406/invalid/variant missing PASS")
+        # Exact byte snapshot, variant-specific strong SHA256, conditional
+        # GET/HEAD and If-Range. Disk replacement must not change captured bytes.
+        small.write_bytes(content);variant.write_bytes(compressed)
+        p,port=launch(binary,small,"--snapshot","--gzip",variant.name)
+        try:
+            tag='"sha256-identity-'+hashlib.sha256(content).hexdigest()+'"'
+            gzip_tag='"sha256-gzip-'+hashlib.sha256(compressed).hexdigest()+'"'
+            status,h,b=request(port);assert status==200 and b==content and h["ETag"]==tag and h["Cache-Control"]=="no-cache"
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip")]);assert status==200 and b==compressed and h["ETag"]==gzip_tag and gzip_tag!=tag
+            for value in (tag,"W/"+tag,'"other", W/'+tag,"*"):
+                status,h,b=request(port,headers=[("If-None-Match",value)])
+                assert status==304 and h["ETag"]==tag and h["Vary"]=="Accept-Encoding" and b==b"" and "Content-Length" not in h
+            status,h,b=request(port,"HEAD",headers=[("If-None-Match",tag)]);assert status==304 and b==b""
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip"),("If-None-Match",tag)]);assert status==200 and h["ETag"]==gzip_tag and b==compressed
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip"),("If-None-Match",gzip_tag)]);assert status==304 and h["ETag"]==gzip_tag and b==b""
+            for value in (tag+",","*, "+tag,'"bad space"'):
+                assert request(port,headers=[("If-None-Match",value)])[0]==400
+            assert request(port,headers=[("If-None-Match",tag),("If-None-Match",tag)])[0]==400
+            status,h,b=request(port,headers=[("Range","bytes=1-2"),("If-Range",tag)]);assert status==206 and b==content[1:3] and h["ETag"]==tag
+            for stale in ("W/"+tag,'"stale"',"Wed, 21 Oct 2015 07:28:00 GMT"):
+                status,h,b=request(port,headers=[("Range","bytes=1-2"),("If-Range",stale)]);assert status==200 and b==content and h["ETag"]==tag
+            status,h,b=request(port,headers=[("Range","bytes=1-2"),("If-None-Match",tag)]);assert status==304 and b==b""
+            # Replace and remove both original files after startup. No per-
+            # request reread; hash remains exact for captured response bytes.
+            replacement=root/"replacement";replacement.write_bytes(b"changed");os.replace(replacement,small);variant.unlink()
+            status,h,b=request(port);assert status==200 and b==content and h["ETag"]==tag
+            status,h,b=request(port,headers=[("Accept-Encoding","gzip")]);assert status==200 and b==compressed and h["ETag"]==gzip_tag
+        finally:close(p)
+        print("static exact captured SHA256 variant ETag, weak/list/wildcard 304, If-Range strong vs mismatch, disk replacement snapshot PASS")
         # Sparse logical offset beyond 32-bit; enforce actual physical cap
         # before running. Never write a large body.
         big=root/"sparse.bin"
@@ -100,6 +129,7 @@ def main():
             assert request(port,headers=[("Range","bytes=0-1048576")])[0]==413
             print(f"static sparse logical={st.st_size} physical={st.st_blocks*512} bytes, exact offset/suffix and range cap PASS")
         finally:close(p)
+        denied=subprocess.run([str(binary),"127.0.0.1:0",big.name,"--snapshot"],cwd=root,capture_output=True,timeout=2);assert denied.returncode==2
         link=root/"link";link.symlink_to(big)
         p=subprocess.run([str(binary),"127.0.0.1:0",link.name],cwd=link.parent,capture_output=True,timeout=2)
         assert p.returncode==2
