@@ -1,0 +1,24 @@
+import "../src/Frames.wang" as frames;
+import "../src/ActiveHealth.wang" as health;
+
+@Test
+fn HeaderOnlyProbeUsesBoundedStorageAndStrictHeadFraming(){
+    const frame=frames.NewHeaderOnly();
+    AssertEq(frame.data.Len(),frames.MaximumHeader+4);
+    AssertEq(frame.output.Len(),1);
+    Assert(frame.ParseBytes(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n",false,true));
+    AssertEq(frame.status,200);AssertEq(frame.bodyLength,0);
+    Assert(frame.ParseBytes(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",false,true));
+    AssertEq(frame.status,204);
+    Assert(!frame.ParseBytes(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",false,true));
+    Assert(!frame.ParseBytes(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",false,true));
+    Assert(!frame.ParseBytes(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx",false,true));
+}
+@Test
+fn NewProbeIsFailClosedAndExactFixedRoute(){
+    const probe=health.New("127.0.0.1:9000","api.test","/health",1000,5);
+    Assert(!probe.Healthy());AssertEq(probe.Epoch(),1);AssertEq(probe.Next(),5);AssertEq(probe.Interest(),0);
+    AssertEq(probe.request.AsString(),"HEAD /health HTTP/1.1\r\nHost: 127.0.0.1:9000\r\nX-Forwarded-Host: api.test\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n");
+    probe.Tick(4);AssertEq(probe.started,0);Assert(!probe.Healthy());
+    probe.Stop();AssertEq(probe.Interest(),0);
+}

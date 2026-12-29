@@ -17,7 +17,7 @@ Every lane uses explicitly configured fixed loopback destinations; no public bin
 
 | Entry | Scope | Focused real socket gate |
 |---|---|---|
-| `src/Main.wang` | HTTP/1.1 event default or serial baseline; fixed exact Host and longest segment route, strict framing/trailers, streams/pipeline, per-route pool/rate/health, marker drain | `Smoke.py`, `ChunkSmoke.py`, `TrailerSmoke.py`, `PoolSmoke.py`, `RouteSmoke.py`, `MultiRateSmoke.py`, `HealthSmoke.py`, `DrainSmoke.py`, `PolicySmoke.py` (choose changed contract) |
+| `src/Main.wang` | HTTP/1.1 event default or serial baseline; fixed exact Host and longest segment route, strict framing/trailers, streams/pipeline, per-route pool/rate/passive+active health, marker drain | `Smoke.py`, `ChunkSmoke.py`, `TrailerSmoke.py`, `PoolSmoke.py`, `RouteSmoke.py`, `MultiRateSmoke.py`, `HealthSmoke.py`, `ActiveHealthSmoke.py`, `DrainSmoke.py`, `PolicySmoke.py` (choose changed contract) |
 | `src/MainTls.wang` | Separate static Linux x64 serial verified TLS origin lane, explicit CA/name | `bash scripts/RunTlsGate.sh` |
 | `src/MainTlsEvent.wang` | Bounded event TLS origin or ingress/dual, TLS1.3/HTTP1.1, explicit DER cert/key/CA; no insecure fallback | `bash scripts/RunTlsGate.sh --event` / `--listener` / `--dual` / `--drain` |
 | `src/MainTunnel.wang` | Fixed TCP duplex, two 64 KiB windows/slot, nonblocking connect, true half-close/FIN, bounded idle/lifetime and marker drain | `TunnelSmoke.py` |
@@ -34,7 +34,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/UdpSmoke.py build/udp/proxysss-wang
 ./build/udp/proxysss-wang --listen 127.0.0.1:0 --upstream 127.0.0.1:9000 --slots 4
 ```
 
-HTTP/TCP/WS use `--listen`, required `--upstream`, and `--slots 1..32`; HTTP/WS select exact `--host` and `--path`. HTTP extra `--route "HOST|PATH|127.0.0.1:PORT|RATE|BURST"` creates immutable separate route policy (max eight total); optional pool/rate/metrics are event-only. WS `--allow-origin` max eight exact HTTP(S) origins, `--allow-no-origin true` permits missing Origin only with an explicit allowlist. Authentication remains upstream. UDP `--idle-ms`, `--quarantine-ms`, optional `--metrics-ms` and `--stop-file` regular cwd marker (immediate stop, no queue). TCP/HTTP/WS `--drain-file` and `--drain-ms` are opt-in bounded marker drain, not OS signal/reload. Verify exact TLS CLI in README; don't improvise certificate paths or bypass trust.
+HTTP/TCP/WS use `--listen`, required `--upstream`, and `--slots 1..32`; HTTP/WS select exact `--host` and `--path`. Active HEAD only plain event: `--health-probe-path /health --health-probe-ms 1000`; initial fail closed, strict2xx, independent bounded probe and generation-safe pool. TLS/serial reject. HTTP extra `--route "HOST|PATH|127.0.0.1:PORT|RATE|BURST"` creates immutable separate route policy (max eight total); optional pool/rate/metrics are event-only. WS `--allow-origin` max eight exact HTTP(S) origins, `--allow-no-origin true` permits missing Origin only with an explicit allowlist. Authentication remains upstream. UDP `--idle-ms`, `--quarantine-ms`, optional `--metrics-ms` and `--stop-file` regular cwd marker (immediate stop, no queue). TCP/HTTP/WS `--drain-file` and `--drain-ms` are opt-in bounded marker drain, not OS signal/reload. Verify exact TLS CLI in README; don't improvise certificate paths or bypass trust.
 
 ## Contract-focused checks
 
@@ -43,7 +43,7 @@ HTTP/TCP/WS use `--listen`, required `--upstream`, and `--slots 1..32`; HTTP/WS 
 "$WANG_BIN" test tests/UdpAssociations.test.wang --strict --quiet --native -j 1
 ```
 
-Replace the test with `Http.test.wang`, `Chunks.test.wang`, `TrafficPolicy.test.wang`, `OriginHealth.test.wang` or `WebSocketHandshake.test.wang` as appropriate. After a small parser/policy change, use strict targeted tests plus its independent native socket fixture. Tests must exercise the real entrypoint for transport changes, not only mock descriptors. Ensure source, exact payloads, boundary errors, timeout/cancellation, no replay, and process/socket cleanup.
+Replace the test with `Http.test.wang`, `Chunks.test.wang`, `TrafficPolicy.test.wang`, `OriginHealth.test.wang`, `ActiveHealth.test.wang` or `WebSocketHandshake.test.wang` as appropriate. After a small parser/policy change, use strict targeted tests plus its independent native socket fixture. Tests must exercise the real entrypoint for transport changes, not only mock descriptors. Ensure source, exact payloads, boundary errors, timeout/cancellation, no replay, and process/socket cleanup.
 
 - HTTP framing: reject ambiguous CL/TE, duplicate or nominated fields, unsupported target encodings, malformed chunk extensions/trailers; after partial response close rather than send a second status. Never retry an ambiguous or partially sent request.
 - TCP/WS: owner owns reusable windows and sockets; no overwrite of pending bytes, bounded readiness bursts, preserve reverse stream after FIN, validated handshake before adopting sockets. No frame-level WebSocket enforcement or compression. Invalid Origin never reaches origin when policy configured.

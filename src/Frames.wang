@@ -232,7 +232,10 @@ pub class Frame {
         return self.Parse(end,request,headResponse);
     }
 }
-pub fn New()->Frame {
+pub fn New()->Frame{return NewSized(BufferSize,MaximumHeader+512);}
+// Active HEAD probes parse only one bounded response header, never a body.
+pub fn NewHeaderOnly()->Frame{return NewSized(MaximumHeader+4,1);}
+fn NewSized(dataSize:int32,outputSize:int32)->Frame {
     const spans:List<Span> =List.New();for i in 0..MaximumHeaders{spans.Push(new Span{start:0,end:0,colon:0,valueStart:0,valueEnd:0,kind:0,skip:false});}
     const rules:List<Rule> =List.New();
     rules.Push(new Rule{name:b"host",kind:1});rules.Push(new Rule{name:b"content-length",kind:2});
@@ -241,7 +244,7 @@ pub fn New()->Frame {
     rules.Push(new Rule{name:b"keep-alive",kind:5});rules.Push(new Rule{name:b"proxy-connection",kind:5});rules.Push(new Rule{name:b"proxy-authorization",kind:5});rules.Push(new Rule{name:b"proxy-authenticate",kind:5});rules.Push(new Rule{name:b"te",kind:5});rules.Push(new Rule{name:b"trailer",kind:9});
     rules.Push(new Rule{name:b"forwarded",kind:6});rules.Push(new Rule{name:b"x-real-ip",kind:6});rules.Push(new Rule{name:b"true-client-ip",kind:6});rules.Push(new Rule{name:b"cf-connecting-ip",kind:6});rules.Push(new Rule{name:b"proxy",kind:6});rules.Push(new Rule{name:b"via",kind:6});rules.Push(new Rule{name:b"x-original-url",kind:6});rules.Push(new Rule{name:b"x-rewrite-url",kind:6});rules.Push(new Rule{name:b"x-http-method-override",kind:6});rules.Push(new Rule{name:b"x-method-override",kind:6});rules.Push(new Rule{name:b"x-http-method",kind:6});rules.Push(new Rule{name:b"x-forwarded-",kind:7});
     const methods:List<bytes> =List.New();methods.Push(b"GET");methods.Push(b"HEAD");methods.Push(b"POST");methods.Push(b"PUT");methods.Push(b"PATCH");methods.Push(b"DELETE");methods.Push(b"OPTIONS");
-    return new Frame{data:Bytes.New(BufferSize),output:Bytes.New(MaximumHeader+512),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,connectionClose:false,chunked:false,trailerMask:0,status:0,outLength:0,used:0,scanStart:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n",persistentHeaders:b"Connection: keep-alive\r\n\r\n",closeToken:b"close",chunkToken:b"chunked"};
+    return new Frame{data:Bytes.New(dataSize),output:Bytes.New(outputSize),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,connectionClose:false,chunked:false,trailerMask:0,status:0,outLength:0,used:0,scanStart:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n",persistentHeaders:b"Connection: keep-alive\r\n\r\n",closeToken:b"close",chunkToken:b"chunked"};
 }
 fn Lower(value:int32)->int32{if(value>=65 && value<=90){return value+32;}return value;}
 fn AlphaNum(value:int32)->bool{return (value>=48 && value<=57)||(value>=65 && value<=90)||(value>=97 && value<=122);}

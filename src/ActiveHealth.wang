@@ -1,0 +1,60 @@
+// Fixed-route active HEAD probe, independent from user slots and passive
+// health tokens. No application request, pool, body, retry or dynamic target.
+import "Frames.wang" as frames;
+@Version("1")
+const MaxCount:int64=9223372036854775807;
+fn Count(n:int64)->int64{if(n<MaxCount){return n+1;}return n;}
+fn Deadline(now:int64,interval:int64)->int64{if(now>MaxCount-interval){return MaxCount;}return now+interval;}
+pub class Probe {
+    upstream:string;request:bytes;frame:frames.Frame;interval:int64;
+    socket:int64;phase:int32;sent:int32;deadline:int64;due:int64;healthy:bool;epoch:int64;
+    started:int64;succeeded:int64;failed:int64;
+    pub fn Healthy()->bool{return self.healthy;}
+    pub fn Epoch()->int64{return self.epoch;}
+    pub fn Next()->int64{if(self.phase>0){return self.deadline;}return self.due;}
+    pub fn Interest()->int32{if(self.phase==1||self.phase==2){return 2;}if(self.phase==3){return 1;}return 0;}
+    fn Finish(ok:bool,now:int64){
+        if(self.socket>0){Net.Close(self.socket);self.socket=-1;}
+        self.phase=0;self.sent=0;self.due=Deadline(now,self.interval);
+        if(ok){self.succeeded=Count(self.succeeded);}else{self.failed=Count(self.failed);}
+        if(self.healthy!=ok){if(self.epoch>=MaxCount){self.healthy=false;self.due=MaxCount;}else{self.epoch+=1;self.healthy=ok;}}
+    }
+    fn Connect(now:int64){
+        const result=Net.TryTcpOpenFinish(self.socket);
+        if(result==0){return;}if(result!=1){self.Finish(false,now);return;}
+        self.phase=2;self.sent=0;
+        // Connection consumes part of the original absolute probe cap.
+        self.deadline=Deadline(self.due,500);
+    }
+    pub fn Tick(now:int64){
+        if(self.phase==0){
+            if(now<self.due){return;}
+            self.started=Count(self.started);self.due=now;self.deadline=Deadline(now,100);
+            self.socket=Net.TryTcpOpenStart(self.upstream,100);self.phase=1;
+            if(self.socket<=0){self.Finish(false,now);return;}self.Connect(now);return;
+        }
+        if(now>=self.deadline){self.Finish(false,now);}
+    }
+    pub fn Ready(mask:int32,now:int64){
+        if(self.phase==0){return;}if(now>=self.deadline||mask>=16){self.Finish(false,now);return;}
+        if(mask==0){return;}
+        if(self.phase==1){self.Connect(now);return;}
+        if(self.phase==2){
+            const n=Net.TryTcpSendWindow(self.socket,self.request,self.sent,self.request.Len()-self.sent);
+            if(n==-1){if(mask>=4){self.Finish(false,now);}return;}if(n<=0){self.Finish(false,now);return;}
+            self.sent+=n;if(self.sent==self.request.Len()){self.frame.StartRead(false,true);self.phase=3;}return;
+        }
+        if(self.phase==3){
+            const result=self.frame.ReadStep(self.socket);
+            if(result==-1){if(mask>=4){self.Finish(false,now);}return;}if(result<0){self.Finish(false,now);return;}
+            if(result==1){self.Finish(self.frame.status>=200&&self.frame.status<300&&!self.frame.chunked,now);}
+        }
+    }
+    pub fn Stop(){if(self.socket>0){Net.Close(self.socket);self.socket=-1;}self.phase=0;self.due=MaxCount;}
+}
+pub fn New(upstream:string,host:string,path:string,interval:int64,now:int64)->Probe{
+    // The caller validates canonical fixed loopback endpoint, Host, safe
+    // exact path and interval. Host rewrite mirrors application routing.
+    const wire=("HEAD "+path+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+host+"\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n").AsBytes();
+    return new Probe{upstream:upstream,request:wire,frame:frames.NewHeaderOnly(),interval:interval,socket:-1,phase:0,sent:0,deadline:0,due:now,healthy:false,epoch:1,started:0,succeeded:0,failed:0};
+}
