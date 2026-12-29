@@ -1,0 +1,23 @@
+// Bounded explicit plain-event route generation descriptor. Semantic
+// endpoint/host/path/duplicate/pool eligibility validation lives in Gateway.
+pub class RouteSpec{host:string;path:string;origins:string;rate:int64;burst:int64;}
+pub class Descriptor{valid:bool;version:int64;routes:List<RouteSpec>;}
+fn Bad()->Descriptor{const rows:List<RouteSpec> =List.New();return new Descriptor{valid:false,version:0,routes:rows};}
+fn Decimal(text:string,maximum:int64)->int64{
+    if(text.Len()<1||text.Len()>19){return -1;}const b=text.AsBytes();if(b.Len()>1&&b[0]==48){return -1;}var n:int64=0;
+    for i in 0..b.Len(){const digit=b[i]-48;if(digit<0||digit>9||n>(maximum-digit)/10){return -1;}n=n*10+digit;}return n;
+}
+pub fn Parse(raw:bytes)->Descriptor{
+    if(raw.Len()<1||raw.Len()>8192||raw[raw.Len()-1]!=10){return Bad();}
+    for i in 0..raw.Len(){if(raw[i]!=10&&(raw[i]<32||raw[i]>126)){return Bad();}}
+    const lines=raw.AsString().Split("\n");if(lines.Len()<4||lines.Len()>11||lines.Get(0)!="GATEWAY/1"||!lines.Get(1).StartsWith("version=")||lines.Get(lines.Len()-1)!=""){return Bad();}
+    const v=lines.Get(1);const version=Decimal(v.Substr(8,(v.Len()-8)as int32),9223372036854775807);if(version<=0){return Bad();}
+    const routes:List<RouteSpec> =List.New();
+    for i in 2..lines.Len()-1{
+        const line=lines.Get(i);if(!line.StartsWith("route=")||line.Len()>1024){return Bad();}
+        const fields=line.Substr(6,(line.Len()-6)as int32).Split("|");if(fields.Len()!=5||fields.Get(0)==""||fields.Get(1)==""||fields.Get(2)==""){return Bad();}
+        const rate=Decimal(fields.Get(3),1000000);const burst=Decimal(fields.Get(4),1000000);if(rate<0||burst<0||(rate==0)!=(burst==0)){return Bad();}
+        routes.Push(new RouteSpec{host:fields.Get(0).ToLower(),path:fields.Get(1),origins:fields.Get(2),rate:rate,burst:burst});
+    }
+    return new Descriptor{valid:true,version:version,routes:routes};
+}

@@ -245,3 +245,19 @@ gzip=AssetV1.bin.gz
 ```
 
 Use `gzip=-` for no variant. Positive increasing int64 version, exact keys/order, basename paths only. Descriptor checked via no-follow regular-file and bounded raw read every500ms; both candidate representations ≤1MiB are fully captured/hashed before a single event-loop generation swap, exact descriptor digest rechecked before commit. Selected active response already owns its output; it stays old while later request selection uses new ETag/data. Invalid/missing/oversize/symlink/stale/superseded candidate preserves current capture and emits fixed reason, no raw path or body. The same rejected descriptor bytes are not repeatedly retried; publish complete assets then a new descriptor version (a higher version may point back to previous immutable assets). No public control interface or change to listener/routing/other gateway modes. Operator atomic rename is the publication contract, not a claim that concurrent mutable file writes are linearizable. Actual native Mac independent old active1MiB/new identity+gzip/ETag and rejection/recovery passed, Linux x64 linked only.
+
+
+## Opt-in plain HTTP/1.1 transactional route reload / 路由事务热重载
+
+The existing event gateway supports a separate opt-in `--reload-file routes.manifest` mode. Initial CLI route generation version0; operator writes an exact ASCII descriptor ≤8192 bytes with final LF, then atomically renames it in trusted cwd. Example (up to8 routes, max16 total origins):
+
+```text
+GATEWAY/1
+version=1
+route=localhost|/|127.0.0.1:9001|0|0
+route=localhost|/game|127.0.0.1:9002@3,127.0.0.1:9003@1|10|20
+```
+
+Each row is HOST|PATH|fixed weighted IPv4 loopback origins|requests/s|burst; zero/zero disables rate. Existing fixed `--origin-pool` capacity applies per origin, total ≤32 idle entries. Validate all candidate fields, canonical self-origin/duplicates, rate pair and aggregate caps, recheck exact descriptor digest, single generation publication. At most two generations in flight: old idle upstream pools closed immediately, old idle/partial downstream closed, admitted old exchange uses pinned generation through finish then closes, new admissions under new routes/buckets; newer descriptor deferred until old active generation retires. Rate and weighted selection state reset per generation; optional metrics labeled by generation, no replay. Invalid/stale candidate retains previous valid config, unchanged rejected bytes not retried; publish a higher version to retry/rollback. Supports marker drain; TLS, serial, active/passive origin-health reload explicitly rejected (their ordinary modes unchanged). No public admin endpoint, no general protocol configuration or production throughput claim. Actual Mac independent local old/new/no replay, exact pool retirement, weighted/rate, third-generation defer and rejection; Linux x64 linked only.
+
+中文：普通 HTTP/1.1 事件模式可选事务热重载；最多保留新旧两代，旧空闲连接池关闭、已进入旧路由请求准确完成后关闭，新请求使用新版。有界版本文件、路由/权重/限流/连接池容量全校验，坏配置保留旧版，不重放。暂不支持 TLS、主动/被动健康检查或串行模式的热重载。
