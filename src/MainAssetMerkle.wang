@@ -9,10 +9,11 @@ fn Length(text:string)->int64{
     const b=text.AsBytes();if(b[0]==48){return -1;}var n:int64=0;for i in 0..b.Len(){const digit=b[i]-48;if(digit<0||digit>9){return -1;}n=n*10+digit;}if(n>tool.MaximumAsset){return -1;}return n;
 }
 fn main(){
-    const args=os.args();if(args.Len()!=2&&args.Len()!=5){Fail("usage");return;}
-    const command=args.Get(0);const path=args.Get(1);const generate=command=="generate"&&args.Len()==2;const verify=command=="verify"&&args.Len()==5;
-    if((!generate&&!verify)||!manifests.Relative(path)){Fail("invalid_arguments");return;}
+    const args=os.args();if(args.Len()!=2&&args.Len()!=3&&args.Len()!=5){Fail("usage");return;}
+    const command=args.Get(0);const path=args.Get(1);const generate=command=="generate"&&args.Len()==2;const publish=command=="generate-to"&&args.Len()==3;const verify=command=="verify"&&args.Len()==5;
+    if((!generate&&!publish&&!verify)||!manifests.Relative(path)){Fail("invalid_arguments");return;}
     var sidecar="";var expectedRoot="";var expectedSize:int64=-1;
+    if(publish){sidecar=args.Get(2);if(!manifests.Relative(sidecar)||sidecar.ToLower()==path.ToLower()){Fail("invalid_arguments");return;}}
     if(verify){sidecar=args.Get(2);expectedSize=Length(args.Get(3));expectedRoot=args.Get(4);if(!manifests.Relative(sidecar)||sidecar.ToLower()==path.ToLower()||expectedSize<0||!merkle.ValidHex(expectedRoot)){Fail("invalid_arguments");return;}}
     const reader=streams.Open(path);if(!reader.Valid()){Fail("asset_open_failed");return;}
     if(reader.size>tool.MaximumAsset||(verify&&reader.size!=expectedSize)){reader.Close();Fail("asset_size_rejected");return;}
@@ -22,7 +23,18 @@ fn main(){
         const matches=tool.Matches(proof.handle,proof.size,generated,expectedRoot);const proofClosed=proof.Close();
         if(!matches||!proofClosed){Fail("integrity_mismatch");return;}
     }
+    if(publish){
+        // The destination is explicit and never replaced. Checked runtime
+        // publishes exact owned bytes atomically, or leaves it unchanged.
+        const written=Sys.FsWriteByteBufNewAtomic(sidecar,generated.sidecar);
+        if(!Json.AsBool(Json.Get(written,"ok"))){
+            const kind=Json.AsString(Json.Get(written,"kind"));
+            if(kind=="AlreadyExists"){Fail("destination_exists");}
+            else if(kind=="PermissionDenied"){Fail("destination_denied");}
+            else{Fail("publication_failed");}return;
+        }
+    }
     const result=Json.Object();Json.Set(result,"schema",Json.FromString("wang-asset-merkle/1"));Json.Set(result,"ok",Json.FromBool(true));Json.Set(result,"length",Json.FromI64(generated.size));Json.Set(result,"root",Json.FromString(generated.root));Json.Set(result,"sidecar_bytes",Json.FromI64(generated.sidecar.Len()));
-    if(generate){Json.Set(result,"sidecar_hex",Json.FromString(Crypto.HexEncode(generated.sidecar)));}
+    if(generate){Json.Set(result,"sidecar_hex",Json.FromString(Crypto.HexEncode(generated.sidecar)));}if(publish){Json.Set(result,"published",Json.FromBool(true));}
     Sys.OsStdioWrite("stdout",Json.Stringify(result)+"\n");
 }
