@@ -1,0 +1,126 @@
+// Real H3 same-stack peer fixtures for marker drain and bounded pressure.
+import os;
+const Chunk:int32=8192;const Total:int32=32768;const MaxBody:int32=4194304;
+fn Meta(names:List<string>,values:List<string>)->bytes{
+    var size:int32=2;for i in 0..names.Len(){size+=4+names.Get(i).Len()+values.Get(i).Len();}
+    const b=Bytes.New(size);b[1]=names.Len();var p:int32=2;for i in 0..names.Len(){const n=names.Get(i).AsBytes();const v=values.Get(i).AsBytes();b[p]=n.Len()/256;b[p+1]=n.Len()%256;b[p+2]=v.Len()/256;b[p+3]=v.Len()%256;p+=4;for j in 0..n.Len(){b[p]=n[j];p+=1;}for j in 0..v.Len(){b[p]=v[j];p+=1;}}return b;
+}
+fn Request(address:string,path:string,post:bool)->bytes{
+    const n:List<string> =List.New();const v:List<string> =List.New();n.Push(":method");if(post){v.Push("POST");}else{v.Push("GET");}n.Push(":scheme");v.Push("https");n.Push(":authority");v.Push("localhost:"+address.Substr(10,(address.Len()-10)as int32));n.Push(":path");v.Push(path);return Meta(n,v);
+}
+fn Pair(name:string,value:string)->bytes{const n:List<string> =List.New();const v:List<string> =List.New();n.Push(name);v.Push(value);return Meta(n,v);}
+fn I64(b:bytes,p:int32)->int64{var n:int64=0;for i in 0..8{n=n*256+b[p+i];}return n;}
+fn U32(b:bytes,p:int32)->int32{return b[p]*16777216+b[p+1]*65536+b[p+2]*256+b[p+3];}
+fn Field(b:bytes,length:int32,name:string)->string{Assert(length>=2);const count=b[32]*256+b[33];var p:int32=34;for i in 0..count{const n=b[p]*256+b[p+1];const v=b[p+2]*256+b[p+3];p+=4;const k=b.Slice(p,p+n).AsString();p+=n;if(k==name){return b.Slice(p,p+v).AsString();}p+=v;}return "";}
+fn Exists(path:string)->bool{if(path==""){return false;}const r=Sys.FsExists(path);return Json.AsBool(Json.Get(r,"ok"))&&Json.AsBool(Json.Get(r,"value"));}
+class Window{data:bytes;fn Fill(at:int32){for i in 0..Chunk{self.data[i]=(at+i)%251;}}}
+class Link{
+    endpoint:int64;event:bytes;conn:int64;stream:int64;kind:int32;length:int32;
+    fn Drive()->int32{return Net.H3Drive(self.endpoint,1);}
+    fn Next()->bool{const n=Net.H3NextEvent(self.endpoint,self.event,0,16416);if(n==-1){return false;}Assert(n>=32);self.kind=self.event[0];self.conn=I64(self.event,8);self.stream=I64(self.event,16);self.length=U32(self.event,24);AssertEq(n,self.length+32);return true;}
+    fn Close(){AssertEq(Net.H3Close(self.endpoint),1);}
+}
+fn New(h:int64)->Link{Assert(h>0);return new Link{endpoint:h,event:Bytes.New(16416),conn:0,stream:0,kind:0,length:0};}
+class OriginStream{id:int64;conn:int64;path:string;header:bool;sent:int32;done:bool;held:bool;}
+fn Origin(cert:string,key:string,release:string){
+    const h=New(Net.H3Listen(Sys.FsReadByteBuf(cert),Sys.FsReadByteBuf(key),"127.0.0.1:0"));const addr=Bytes.New(64);const n=Net.H3LocalAddr(h.endpoint,addr,0,64);Assert(n>0);Sys.OsStdioWrite("stdout","ready "+addr.Slice(0,n).AsString()+"\n");
+    const streams:List<OriginStream> =List.New();const ok=Pair(":status","200");const trailer=Pair("x-drain-proof","complete");const window=new Window{data:Bytes.New(Chunk)};
+    var held:int32=0;var cancelled:int32=0;var fast:int32=0;var active:int32=0;
+    const until=Time.NowUs()/1000+30000;
+    while(Time.NowUs()/1000<until){
+        const status=h.Drive();Assert(status>=0&&status%8<4);
+        while(h.Next()){
+            if(h.kind==2){const path=Field(h.event,h.length,":path");Assert(path=="/idle"||path=="/active"||path=="/held"||path=="/fast"||path=="/recover");
+                streams.Push(new OriginStream{id:h.stream,conn:h.conn,path:path,header:false,sent:0,done:false,held:false});
+                if(path=="/held"){held+=1;Sys.OsStdioWrite("stdout","held "+ToString(held)+"\n");}
+                else if(path=="/active"){active+=1;Sys.OsStdioWrite("stdout","active "+ToString(active)+"\n");}
+                else if(path=="/fast"){fast+=1;Sys.OsStdioWrite("stdout","fast "+ToString(fast)+"\n");}
+                else if(path=="/recover"){Sys.OsStdioWrite("stdout","recovered\n");}
+            }else if(h.kind==4){for i in 0..streams.Len(){const s=streams.Get(i);if(s.id==h.stream){Assert(s.path=="/held");Assert(!s.held);s.held=true;break;}}}
+            else if(h.kind==7||h.kind==8){for i in 0..streams.Len(){const s=streams.Get(i);if(!s.done&&((h.kind==7&&s.id==h.stream)||(h.kind==8&&s.conn==h.conn))){s.done=true;if(s.path=="/held"){cancelled+=1;Sys.OsStdioWrite("stdout","cancelled "+ToString(cancelled)+"\n");}else if(s.path=="/active"){Sys.OsStdioWrite("stdout","active cancelled\n");}}}}
+            else{Assert(h.kind==1||h.kind==5||h.kind==6);}
+        }
+        for i in 0..streams.Len(){
+            const s=streams.Get(i);if(s.done||s.path=="/held"||(s.path=="/active"&&!Exists(release))){continue;}
+            if(!s.header){const r=Net.H3Response(h.endpoint,s.id,ok,0,ok.Len(),false);if(r==1){s.header=true;}else{AssertEq(r,-1);}continue;}
+            if(s.path=="/active"){
+                if(s.sent<Total){window.Fill(s.sent);const r=Net.H3Data(h.endpoint,s.id,window.data,0,Chunk,false);if(r>0){s.sent+=r;}else{AssertEq(r,-1);}}
+                else{const r=Net.H3Trailers(h.endpoint,s.id,trailer,0,trailer.Len());if(r==1){s.done=true;Sys.OsStdioWrite("stdout","active complete\n");}else{AssertEq(r,-1);}}
+            }else{
+                var b=b"fast";if(s.path=="/idle"){b=b"idle";}else if(s.path=="/recover"){b=b"recovered";}
+                const r=Net.H3Data(h.endpoint,s.id,b,0,b.Len(),true);if(r>0){AssertEq(r,b.Len());s.done=true;}else{AssertEq(r,-1);}
+            }
+        }
+        var j:int32=streams.Len()as int32-1;while(j>=0){if(streams.Get(j).done){streams.RemoveAt(j);}j-=1;}
+    }h.Close();
+}
+fn Connect(address:string,ca:string)->Link{return New(Net.H3Connect(Sys.FsReadByteBuf(ca),"localhost",address));}
+fn RejectNew(address:string,ca:string,overcap:bool){
+    const h=Connect(address,ca);const req=Request(address,"/must-not",true);var conn:int64=0;var id:int64=0;var refused=false;const until=Time.NowUs()/1000+6000;
+    while(Time.NowUs()/1000<until&&!refused){const status=h.Drive();Assert(status>=0);
+        while(h.Next()){if(h.kind==1){Assert(overcap);conn=h.conn;}else if(h.kind==9||h.kind==8||h.kind==7){refused=true;}else{Assert(false);}}
+        if(conn>0&&id==0&&!refused){const r=Net.H3Request(h.endpoint,conn,req,0,req.Len(),false);if(r>0){id=r;}else if(r==-2){refused=true;}}
+        if(status%8>=4){Assert(refused);}
+    }Assert(refused);h.Close();Io.Println("new admission refused PASS");
+}
+fn DrainClient(address:string,ca:string,mode:string,signal:string){
+    const h=Connect(address,ca);var path="/active";if(mode=="idle"){path="/idle";}const req=Request(address,path,false);const denied=Request(address,"/must-not",true);
+    var conn:int64=0;var id:int64=0;var rejected:int64=0;var received:int32=0;var done=false;var trailer=false;var refused=false;
+    const until=Time.NowUs()/1000+8000;
+    while(Time.NowUs()/1000<until){
+        const status=h.Drive();Assert(status>=0&&status%8<4);
+        while(h.Next()){
+            if(h.kind==1){conn=h.conn;}
+            else if(h.kind==8||h.kind==7){if(mode=="force"||(mode=="idle"&&done)){refused=true;}else{Assert(false);}}
+            else if(h.kind==3){AssertEq(h.stream,id);AssertEq(Field(h.event,h.length,":status"),"200");}
+            else if(h.kind==4){AssertEq(h.stream,id);for i in 0..h.length{var expected=received%251;if(mode=="idle"){const b=b"idle";expected=b[received];}if(h.event[32+i]!=expected){Io.Println("bad data mode="+mode+" offset="+ToString(received)+" expected="+ToString(expected)+" actual="+ToString(h.event[32+i]));Assert(false);}received+=1;}AssertEq(Net.H3Consume(h.endpoint,id,h.length),1);}
+            else if(h.kind==5){AssertEq(h.stream,id);AssertEq(Field(h.event,h.length,"x-drain-proof"),"complete");trailer=true;}
+            else if(h.kind==6){AssertEq(h.stream,id);done=true;if(mode=="idle"){AssertEq(received,4);Sys.OsStdioWrite("stdout","idle ready\n");}}
+            else{Assert(false);}
+        }
+        if(conn>0&&id==0){const r=Net.H3Request(h.endpoint,conn,req,0,req.Len(),true);if(r>0){id=r;}else{AssertEq(r,-1);}}
+        if(mode=="active"&&done){Assert(received==Total&&trailer);Net.H3CloseConnection(h.endpoint,conn);h.Close();Io.Println("active 32KiB/trailer complete PASS");return;}
+        if(mode=="force"&&refused){Assert(!done);h.Close();Io.Println("forced active cancel PASS");return;}
+        if(mode=="idle"&&done&&Exists(signal)){
+            if(refused){Net.H3CloseConnection(h.endpoint,conn);h.Close();Io.Println("idle no-new-stream PASS");return;}
+            if(rejected==0){const r=Net.H3Request(h.endpoint,conn,denied,0,denied.Len(),true);if(r>0){rejected=r;}else if(r==-2){refused=true;}}
+        }
+    }h.Close();Assert(false);
+}
+class Producer{id:int64;sent:int32;}
+fn HeldClient(address:string,ca:string,stop:string){
+    const h=Connect(address,ca);const req=Request(address,"/held",true);const window=new Window{data:Bytes.New(Chunk)};window.Fill(0);
+    const producers:List<Producer> =List.New();var conn:int64=0;var ready=false;const until=Time.NowUs()/1000+12000;
+    while(Time.NowUs()/1000<until){
+        const state=h.Drive();Assert(state>=0&&state%8<4);
+        while(h.Next()){if(h.kind==1){conn=h.conn;}else{Assert(false);}}
+        if(conn>0){while(producers.Len()<8){const id=Net.H3Request(h.endpoint,conn,req,0,req.Len(),false);if(id<=0){AssertEq(id,-1);break;}producers.Push(new Producer{id:id,sent:0});}}
+        var started=true;for i in 0..producers.Len(){const p=producers.Get(i);Assert(p.sent<MaxBody);const r=Net.H3Data(h.endpoint,p.id,window.data,0,Chunk,false);if(r>0){p.sent+=r;}else{AssertEq(r,-1);}if(p.sent==0){started=false;}}
+        if(!ready&&started&&producers.Len()==8){AssertEq(Net.H3Request(h.endpoint,conn,req,0,req.Len(),false),-1);ready=true;Sys.OsStdioWrite("stdout","pressure ready 8 ninth blocked\n");}
+        if(ready&&Exists(stop)){
+            var max:int32=0;for i in 0..producers.Len(){const p=producers.Get(i);Assert(p.sent<MaxBody);max=Math.Imax(max,p.sent)as int32;AssertEq(Net.H3Cancel(h.endpoint,p.id),1);}
+            var count:int32=0;const finish=Time.NowUs()/1000+1000;while(Time.NowUs()/1000<finish&&count<8){h.Drive();while(h.Next()){if(h.kind==7){count+=1;}}}
+            AssertEq(count,8);const grace=Time.NowUs()/1000+150;while(Time.NowUs()/1000<grace){h.Drive();}
+            Net.H3CloseConnection(h.endpoint,conn);h.Close();Io.Println("held 8 cancelled max producer="+ToString(max)+"/"+ToString(MaxBody));return;
+        }
+    }h.Close();Assert(false);
+}
+fn FastClient(address:string,ca:string,mode:string,stop:string){
+    const h=Connect(address,ca);var path="/fast";var expected=b"fast";var want:int32=8;if(mode=="recover"){path="/recover";expected=b"recovered";want=1;}
+    const req=Request(address,path,false);var conn:int64=0;var id:int64=0;var got:int32=0;var done:int32=0;var start:int64=0;var max:int64=0;const until=Time.NowUs()/1000+12000;
+    while(Time.NowUs()/1000<until){
+        const status=h.Drive();Assert(status>=0&&status%8<4);
+        while(h.Next()){if(h.kind==1){conn=h.conn;}else if(h.kind==3){AssertEq(h.stream,id);AssertEq(Field(h.event,h.length,":status"),"200");}else if(h.kind==4){AssertEq(h.stream,id);for j in 0..h.length{AssertEq(h.event[32+j],expected[got+j]);}got+=h.length;AssertEq(Net.H3Consume(h.endpoint,id,h.length),1);}else if(h.kind==6){AssertEq(got,expected.Len());done+=1;id=0;got=0;const elapsed=Time.NowUs()-start;max=Math.Imax(max,elapsed);Assert(elapsed<1000000);}else{Assert(false);}}
+        if(done==want){if(mode=="recover"){Net.H3CloseConnection(h.endpoint,conn);h.Close();Io.Println("recovery PASS");return;}Sys.OsStdioWrite("stdout","fast ready max_us="+ToString(max)+"\n");break;}
+        if(conn>0&&id==0){const r=Net.H3Request(h.endpoint,conn,req,0,req.Len(),true);if(r>0){id=r;start=Time.NowUs();}else{AssertEq(r,-1);}}
+    }
+    AssertEq(done,want);while(Time.NowUs()/1000<until&&!Exists(stop)){h.Drive();Time.SleepMs(2);}Assert(Exists(stop));Net.H3CloseConnection(h.endpoint,conn);h.Close();Io.Println("fast close PASS");
+}
+fn main(){
+    const a=os.args();Assert(a.Len()>0);const mode=a.Get(0);
+    if(mode=="origin"){AssertEq(a.Len(),4);Origin(a.Get(1),a.Get(2),a.Get(3));}
+    else if(mode=="late"||mode=="overcap"){AssertEq(a.Len(),3);RejectNew(a.Get(1),a.Get(2),mode=="overcap");}
+    else if(mode=="active"||mode=="force"||mode=="idle"){AssertEq(a.Len(),4);DrainClient(a.Get(1),a.Get(2),mode,a.Get(3));}
+    else if(mode=="held"){AssertEq(a.Len(),4);HeldClient(a.Get(1),a.Get(2),a.Get(3));}
+    else{Assert(mode=="fast"||mode=="recover");AssertEq(a.Len(),4);FastClient(a.Get(1),a.Get(2),mode,a.Get(3));}
+}

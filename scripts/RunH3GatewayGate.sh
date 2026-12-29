@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
+mode="${1:-policy}"
+case "$mode" in policy|--lifecycle) ;; *) echo "usage: $0 [--lifecycle]" >&2; exit 2;; esac
 : "${WANG_BIN:?set exact updated Wang binary}"
 : "${WANG_SOURCE:?set exact trusted Wang source checkout (native H3 core)}"
 source_root="$(cd "$WANG_SOURCE" && pwd)"
@@ -19,10 +21,15 @@ cargo build --locked --offline --release --target x86_64-unknown-linux-musl --ma
 export WANG_H3_STATIC_ARCHIVE="$scratch/target/x86_64-unknown-linux-musl/release/libwang_h3_proof.a"
 export WANG_H3_UNWIND_ARCHIVE="$(rustc --print target-libdir --target x86_64-unknown-linux-musl)/self-contained/libunwind.a"
 "$scratch/wang" check src/MainH3.wang
-"$scratch/wang" check bench/H3PolicyProbe.wang
+if [[ "$mode" == --lifecycle ]];then probe=bench/H3LifecycleProbe.wang;gate=bench/H3LifecycleGate.sh;else probe=bench/H3PolicyProbe.wang;gate=bench/H3GatewayGate.sh;fi
+"$scratch/wang" check "$probe"
 "$scratch/wang" build-bin src/MainH3.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/proxy"
-"$scratch/wang" build-bin bench/H3PolicyProbe.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/policy"
+"$scratch/wang" build-bin "$probe" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/policy"
 rust_peer="$scratch/target/x86_64-unknown-linux-musl/release/wang_h3_proof"
 certgen="$scratch/target/x86_64-unknown-linux-musl/release/examples/ephemeral_cert"
-shasum -a 256 "$scratch/wang" "$WANG_H3_STATIC_ARCHIVE" "$scratch/proxy/proxysss-wang" "$scratch/policy/proxysss-wang" "$rust_peer" "$certgen" src/H3Gateway.wang src/MainH3.wang bench/H3PolicyProbe.wang bench/H3GatewayGate.sh
-docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 256m --cpus 1 --pids-limit 64 --mount type=bind,src="$root/bench/H3GatewayGate.sh",dst=/gate.sh,readonly --mount type=bind,src="$rust_peer",dst=/rust,readonly --mount type=bind,src="$scratch/proxy/proxysss-wang",dst=/proxy,readonly --mount type=bind,src="$scratch/policy/proxysss-wang",dst=/policy,readonly --mount type=bind,src="$certgen",dst=/fixture-certgen,readonly ubuntu:24.04 timeout -k 3s 50s sh -c 'umask 077;mkdir /tmp/h3-test-certs;/fixture-certgen /tmp/h3-test-certs;bash /gate.sh /rust /proxy /policy /tmp/h3-test-certs'
+shasum -a 256 "$scratch/wang" "$WANG_H3_STATIC_ARCHIVE" "$scratch/proxy/proxysss-wang" "$scratch/policy/proxysss-wang" "$rust_peer" "$certgen" src/H3Gateway.wang src/MainH3.wang "$probe" "$gate"
+if [[ "$mode" == --lifecycle ]];then
+  docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 384m --cpus 2 --pids-limit 96 --mount type=bind,src="$root/$gate",dst=/gate.sh,readonly --mount type=bind,src="$scratch/proxy/proxysss-wang",dst=/proxy,readonly --mount type=bind,src="$scratch/policy/proxysss-wang",dst=/peer,readonly --mount type=bind,src="$certgen",dst=/fixture-certgen,readonly ubuntu:24.04 timeout -k 3s 50s sh -c 'umask 077;mkdir /tmp/h3-test-certs;/fixture-certgen /tmp/h3-test-certs;bash /gate.sh /proxy /peer /tmp/h3-test-certs'
+else
+  docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 256m --cpus 1 --pids-limit 64 --mount type=bind,src="$root/bench/H3GatewayGate.sh",dst=/gate.sh,readonly --mount type=bind,src="$rust_peer",dst=/rust,readonly --mount type=bind,src="$scratch/proxy/proxysss-wang",dst=/proxy,readonly --mount type=bind,src="$scratch/policy/proxysss-wang",dst=/policy,readonly --mount type=bind,src="$certgen",dst=/fixture-certgen,readonly ubuntu:24.04 timeout -k 3s 50s sh -c 'umask 077;mkdir /tmp/h3-test-certs;/fixture-certgen /tmp/h3-test-certs;bash /gate.sh /rust /proxy /policy /tmp/h3-test-certs'
+fi
