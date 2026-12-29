@@ -141,6 +141,7 @@ def main():
                 assert int(fields["oversized"]) == 2, last
                 assert int(fields["denied"]) >= 4, last
                 assert int(fields["capacity_drops"]) >= 2, last
+                assert int(fields["bind_drops"]) == 0, last
                 assert int(fields["send_drops"]) == 0, last
                 for address in (gateway, upstream_c):
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as check:

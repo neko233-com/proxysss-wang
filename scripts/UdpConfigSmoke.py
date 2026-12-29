@@ -23,9 +23,9 @@ def main():
             else:path.symlink_to("missing-target")
             check(base+["--stop-file",marker],False)
         empty(origin);empty(occupied)
-        # Occupied port structurally validates; current Wang UdpBind traps on actual OS bind failure.
-        actual=subprocess.run([str(binary),*base],cwd=root,capture_output=True,text=True,timeout=3);assert actual.returncode!=0 and "ready " not in actual.stdout and "E_TRAP_IO_UNAVAILABLE" in actual.stderr
-        print("UDP check-config valid occupied bind/credit/cap/deadlines, invalid/duplicate/stale/dangling refusal, no datagrams; actual occupied bind refuses with runtime trap PASS")
+        # Occupied port structurally validates; checked startup emits a fixed typed error and exit2.
+        actual=subprocess.run([str(binary),*base],cwd=root,capture_output=True,text=True,timeout=3);assert actual.returncode==2 and actual.stdout.strip()=="proxysss-wang-udp: UDP listener bind failed: AddressInUse" and actual.stderr==""
+        print("UDP check-config valid occupied bind/credit/cap/deadlines, invalid/duplicate/stale/dangling refusal, no datagrams; actual occupied bind refuses with recoverable AddressInUse and exit2 PASS")
         child,_=launch(binary,origin.getsockname(),td)
         try:
             (root/"stop.marker").symlink_to("missing-target");assert child.wait(timeout=3)==0;stderr=child.stderr.read();assert "stop marker invalid; fail closed" in stderr and "udp stopped" in stderr and (root/"stop.marker").is_symlink();empty(origin)

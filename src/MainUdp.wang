@@ -26,11 +26,11 @@ fn MarkerValid(name:string)->bool{
     return true;
 }
 class Counters {
-    forwarded:int64;replied:int64;oversized:int64;denied:int64;capacityDrops:int64;sendDrops:int64;
+    forwarded:int64;replied:int64;oversized:int64;denied:int64;capacityDrops:int64;sendDrops:int64;bindDrops:int64;
     pub fn Emit(policy:udp.Table){
         var active:int32=0;var retired:int32=0;
         for i in 0..policy.Capacity(){const state=policy.entries.Get(i).state;if(state==udp.Active){active+=1;}else if(state==udp.Retired){retired+=1;}}
-        Sys.OsStdioWrite("stderr","udp_metrics forwarded="+ToString(self.forwarded)+" replied="+ToString(self.replied)+" oversized="+ToString(self.oversized)+" denied="+ToString(self.denied)+" capacity_drops="+ToString(self.capacityDrops)+" send_drops="+ToString(self.sendDrops)+" active="+ToString(active)+" retired="+ToString(retired)+" capacity="+ToString(policy.Capacity())+"\n");
+        Sys.OsStdioWrite("stderr","udp_metrics forwarded="+ToString(self.forwarded)+" replied="+ToString(self.replied)+" oversized="+ToString(self.oversized)+" denied="+ToString(self.denied)+" capacity_drops="+ToString(self.capacityDrops)+" send_drops="+ToString(self.sendDrops)+" bind_drops="+ToString(self.bindDrops)+" active="+ToString(active)+" retired="+ToString(retired)+" capacity="+ToString(policy.Capacity())+"\n");
     }
 }
 fn CloseAll(listener:int64,policy:udp.Table){
@@ -51,7 +51,7 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
     const readiness=tunnel.NewReadiness(capacity+1);readiness.Set(0,listener,1);
     const cached:List<int64> = List.New();for i in 0..capacity{cached.Push(0);}const handles=new PollHandles{readiness:readiness,values:cached};
     var sweptAt:int64=-1;var deadlineBound:int64=0;
-    const payload=Bytes.New(udp.MaximumDatagram);const peer=Bytes.New(8);const counters=new Counters{forwarded:0,replied:0,oversized:0,denied:0,capacityDrops:0,sendDrops:0};
+    const payload=Bytes.New(udp.MaximumDatagram);const peer=Bytes.New(8);const counters=new Counters{forwarded:0,replied:0,oversized:0,denied:0,capacityDrops:0,sendDrops:0,bindDrops:0};
     var cursor:int32=0;var nextMarker:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
@@ -121,7 +121,9 @@ fn Run(listener:int64,bound:string,originPort:int64,capacity:int32,idleMs:int64,
                 if(index<0){
                     var free=false;for i in 0..capacity{if(policy.entries.Get(i).state==udp.Empty){free=true;break;}}
                     if(!free){counters.capacityDrops+=1;continue;}
-                    const handle=Net.UdpBind("127.0.0.1:0");Net.UdpSetNonblocking(handle,true);
+                    const opened=Net.TryUdpBind("127.0.0.1:0");
+                    if(!Result.IsOk(opened)){counters.bindDrops+=1;continue;}
+                    const handle=Result.UnwrapOr(opened,0 as int64);if(handle<=0){counters.bindDrops+=1;continue;}Net.UdpSetNonblocking(handle,true);
                     index=policy.Open(peer,handle,tick);
                     if(index<0){Net.Close(handle);counters.denied+=1;continue;}
                     handles.Update(index,handle);
@@ -155,7 +157,9 @@ fn main(){
     if(check){
         const report=configReport.Begin("udp");Json.Set(report,"association_capacity",Json.FromI64(capacity as int64));Json.Set(report,"maximum_datagram_bytes",Json.FromI64(udp.MaximumDatagram as int64));Json.Set(report,"maximum_credit_packets",Json.FromI64(udp.MaximumCreditPackets as int64));Json.Set(report,"maximum_credit_bytes",Json.FromI64(udp.MaximumCreditBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"quarantine_ms",Json.FromI64(quietMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"stop_marker",Json.FromBool(marker!=""));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"exact_source_identity",Json.FromBool(true));Json.Set(report,"send_queue",Json.FromBool(false));Json.Set(report,"automatic_retry",Json.FromBool(false));configReport.Emit(report);return;
     }
-    const listener=Net.UdpBind("127.0.0.1:"+ToString(lp));if(listener<=0){Fail("UDP listener unavailable");return;}Net.UdpSetNonblocking(listener,true);const bound=Net.LocalAddr(listener);
+    const opened=Net.TryUdpBind("127.0.0.1:"+ToString(lp));
+    if(!Result.IsOk(opened)){Fail("UDP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){Fail("UDP listener unavailable");return;}Net.UdpSetNonblocking(listener,true);const bound=Net.LocalAddr(listener);
     if(Port(bound,false)==up||Port(bound,false)<1){Net.Close(listener);Fail("self route or invalid local endpoint");return;}
     Run(listener,bound,up,capacity,idleMs,quietMs,metricsMs,marker);
 }
