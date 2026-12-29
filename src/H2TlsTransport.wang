@@ -3,9 +3,9 @@ import "H2Gateway.wang" as h2;
 const Window:int32=16384;
 class Pipe{
     socket:int64;session:int64;cipherIn:bytes;cipherOut:bytes;plain:bytes;
-    iStart:int32;iEnd:int32;oStart:int32;oEnd:int32;rawEof:bool;failed:bool;
+    iStart:int32;iEnd:int32;oStart:int32;oEnd:int32;rawEof:bool;failed:bool;notifying:bool;
     fn Begin(socket:int64,server:bool,config:int64,name:string)->bool{
-        self.socket=socket;self.iStart=0;self.iEnd=0;self.oStart=0;self.oEnd=0;self.rawEof=false;self.failed=false;
+        self.socket=socket;self.iStart=0;self.iEnd=0;self.oStart=0;self.oEnd=0;self.rawEof=false;self.failed=false;self.notifying=false;
         if(server){self.session=Net.TlsOpenServer(config);}else{self.session=Net.TlsOpenClient(config,name);}return self.session>0;
     }
     fn Flush()->int32{
@@ -13,9 +13,10 @@ class Pipe{
         const n=Net.TryTcpSendWindow(self.socket,self.cipherOut,self.oStart,self.oEnd-self.oStart);
         if(n==-1){return 0;}if(n<=0){self.failed=true;return -2;}self.oStart+=n;return 1;
     }
-    fn Pump()->int32{
+    fn Pump(allowRead:bool)->int32{
         const state=Net.TlsStatus(self.session);if(state<0||state%32>=16){self.failed=true;return -2;}
         const flushed=self.Flush();if(flushed<0){return -2;}var progress=flushed;
+        if(!allowRead){return progress;}
         if(self.iStart==self.iEnd&&!self.rawEof){
             const n=Net.TryTcpRecvInto(self.socket,self.cipherIn,0,Window);
             if(n>0){self.iStart=0;self.iEnd=n;progress=1;}
@@ -26,6 +27,12 @@ class Pipe{
         const end=Net.TlsStatus(self.session);if(end<0||end%32>=16){self.failed=true;return -2;}return progress;
     }
     fn Ready()->bool{const state=Net.TlsStatus(self.session);return !self.failed&&state>=0&&state%4>=2&&state%32<16;}
+    fn Flushed()->bool{const state=Net.TlsStatus(self.session);return !self.failed&&state>=0&&state%16<8&&self.oStart==self.oEnd;}
+    fn Notify()->int32{
+        if(!self.Ready()){return -2;}
+        if(!self.notifying){if(Net.TlsCloseNotify(self.session)!=1){return -2;}self.notifying=true;}
+        if(self.Flush()<0){return -2;}if(self.Flushed()){return 1;}return 0;
+    }
     fn Drop(notify:bool){
         if(self.session<=0){return;}
         if(notify&&self.Ready()&&Net.TlsCloseNotify(self.session)==1){
@@ -35,7 +42,7 @@ class Pipe{
         Net.TlsCloseSession(self.session);self.session=-1;self.socket=-1;
     }
 }
-fn NewPipe()->Pipe{return new Pipe{socket:-1,session:-1,cipherIn:Bytes.New(Window),cipherOut:Bytes.New(Window),plain:Bytes.New(Window),iStart:0,iEnd:0,oStart:0,oEnd:0,rawEof:false,failed:false};}
+fn NewPipe()->Pipe{return new Pipe{socket:-1,session:-1,cipherIn:Bytes.New(Window),cipherOut:Bytes.New(Window),plain:Bytes.New(Window),iStart:0,iEnd:0,oStart:0,oEnd:0,rawEof:false,failed:false,notifying:false};}
 pub class SecureProvider implements h2.Provider{
     pipes:List<Pipe>;serverConfig:int64;clientConfig:int64;name:string;
     fn Begin(index:int32,socket:int64,server:bool)->int64{
@@ -43,7 +50,9 @@ pub class SecureProvider implements h2.Provider{
         if(!p.Begin(socket,server,config,self.name)){return -2;}
         const h=Net.H2OpenForHttps(server);if(h<=0){p.Drop(false);}return h;
     }
-    fn Pump(index:int32)->int32{return self.pipes.Get(index).Pump();}
+    fn Pump(index:int32,allowRead:bool)->int32{return self.pipes.Get(index).Pump(allowRead);}
+    fn Flushed(index:int32)->bool{return self.pipes.Get(index).Flushed();}
+    fn Notify(index:int32)->int32{return self.pipes.Get(index).Notify();}
     fn Ready(index:int32)->bool{return self.pipes.Get(index).Ready();}
     fn Read(index:int32,target:h2.Link)->int32{
         const p=self.pipes.Get(index);if(!p.Ready()){return -2;}

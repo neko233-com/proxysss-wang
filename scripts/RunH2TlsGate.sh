@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+case "${1:---secure}" in --secure|--drain) mode="${1:---secure}";; *) echo "usage: RunH2TlsGate.sh --secure|--drain" >&2;exit 2;; esac
 : "${WANG_BIN:?set exact compiler path}"
 : "${WANG_H2_TLS_STATIC_ARCHIVE:?set trusted combined x64 musl archive}"
 : "${WANG_H2_TLS_UNWIND_ARCHIVE:?set Rust target unwind archive}"
@@ -11,8 +12,18 @@ trap 'rm -rf "$scratch"' EXIT
 cp "$WANG_BIN" "$scratch/wang"
 "$scratch/wang" check src/MainH2Tls.wang
 "$scratch/wang" build-bin src/MainH2Tls.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/gateway"
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/gate" bench/H2TlsGate.go
-shasum -a 256 "$scratch/wang" "$WANG_H2_TLS_STATIC_ARCHIVE" "$scratch/gateway/proxysss-wang" "$scratch/gate" src/H2Gateway.wang src/H2TlsTransport.wang src/MainH2Tls.wang bench/H2TlsGate.go
+if [[ "$mode" == --drain ]]; then
+    : "${WANG_H2_STATIC_ARCHIVE:?set trusted standalone H2 x64 archive}"
+    : "${WANG_H2_UNWIND_ARCHIVE:?set Rust standalone unwind archive}"
+    "$scratch/wang" check src/MainH2.wang
+    "$scratch/wang" build-bin src/MainH2.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/clear"
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/gate" bench/H2DrainGate.go
+    shasum -a 256 "$scratch/clear/proxysss-wang" "$WANG_H2_STATIC_ARCHIVE" src/MainH2.wang bench/H2DrainGate.go
+else
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/gate" bench/H2TlsGate.go
+    shasum -a 256 bench/H2TlsGate.go
+fi
+shasum -a 256 "$scratch/wang" "$WANG_H2_TLS_STATIC_ARCHIVE" "$scratch/gateway/proxysss-wang" "$scratch/gate" src/H2Gateway.wang src/H2TlsTransport.wang src/MainH2Tls.wang
 mkdir -p "$scratch/cert"
 cd "$scratch/cert"
 cat > server.ext <<'CERT_EXT'
@@ -30,4 +41,8 @@ openssl x509 -in ca.pem -outform DER -out ca.der
 openssl x509 -in untrusted.pem -outform DER -out untrusted.der
 openssl x509 -in server.pem -outform DER -out server.der
 openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out server-key.der
-docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 256m --cpus 1 --pids-limit 64 --mount type=bind,src="$scratch/gate",dst=/gate,readonly --mount type=bind,src="$scratch/gateway/proxysss-wang",dst=/proxy,readonly --mount type=bind,src="$scratch/cert",dst=/cert,readonly ubuntu:24.04 timeout -k 3s 45s /gate /proxy
+if [[ "$mode" == --drain ]]; then
+    docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 256m --cpus 1 --pids-limit 64 --mount type=bind,src="$scratch/gate",dst=/gate,readonly --mount type=bind,src="$scratch/gateway/proxysss-wang",dst=/secure,readonly --mount type=bind,src="$scratch/clear/proxysss-wang",dst=/clear,readonly --mount type=bind,src="$scratch/cert",dst=/cert,readonly ubuntu:24.04 timeout -k 3s 45s /gate /clear /secure
+else
+    docker --context kiri run --rm --pull=never --platform linux/amd64 --network none --memory 256m --cpus 1 --pids-limit 64 --mount type=bind,src="$scratch/gate",dst=/gate,readonly --mount type=bind,src="$scratch/gateway/proxysss-wang",dst=/proxy,readonly --mount type=bind,src="$scratch/cert",dst=/cert,readonly ubuntu:24.04 timeout -k 3s 45s /gate /proxy
+fi

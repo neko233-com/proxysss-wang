@@ -607,3 +607,14 @@ SHA256:
 - stream map `fce65c7e29ad60aa23373089a770d206bd0ae5e0f11e6660855e05ea9c223b87`, TLS pipe `065ddf9a5e16b618c9633a7a9ff08ab7432d654c4ea8e541dd65ac5de3be45c2`, main `dd689b0d7934cc52c2fb5447099eaebb444c62fd12a2338d7e3a35d4123ad3c2`, Go fixture `d3fa8c6bcc6b671fa16466955a7153af0d14142f5b1bbdcd8050bdcaa7f013e8`.
 
 Reproduce `WANG_BIN=... WANG_H2_TLS_STATIC_ARCHIVE=... WANG_H2_TLS_UNWIND_ARCHIVE=... bash scripts/RunH2TlsGate.sh`. Clear regression `scripts/RunH2Gate.sh` uses separate H2 archive. No Actions or external traffic; disposable keys/scratch only.
+
+## H2 operator marker drain (clear and dual TLS)
+
+Frozen compiler `96e3358fa29920f019aaaff3343ecb9e2e7d5ec50588d2c9b08b713bf62b8949` (current shared CLI binary; exact archive contract core 31984c20), strict and native build both entrypoints, independent Linux x64 Kiri Go gate 1CPU/256MiB/pids64 network none. 8/8 cases both modes: idle connection plus active held origin, operator marker then listener/new stream denied, active exact32KiB/trailer completes and forced0 aborted0; stuck active origin force300ms cancels with forced1 aborted0; pre-existing regular marker and dangling symlink (invalid fail closed) stop before admission and remain. TLS local close_notify flushed under drain deadline; reciprocal authenticated close unverified. First secure fixture attempted absolute DER paths outside its working-directory filesystem root, correctly failed startup; corrected fixture to copy disposable scoped DER files into its own root. Exact affected clear/secure 256KiB held/fast, trailers/reset and five negative origins gates also passed after bounded cipher read gating when H2 input remains partial.
+
+SHA256:
+- Combined archive `edce8dee2c5b1af953b8dff7007121524adce5d3c1c25dbf765e8e4d3bd0d81c`; standalone `2302e68f96258184f5188e88ba0585affea04a433972165a3bc2f647ddd59671`
+- Clear ELF `900551fda0cac0784e3c8691e9e55a3aea6fab97dc49feb66dd634a53c6cff40`; secure ELF `91ed36007b764e18c517365e63c7de1aeddf29f7dc72e111155b3fe061093e18`; independent Go drain gate `19ff04f9e9615ae2b699412f76a7aa25d56de97e9abfcb77fb14e6efae80af50`
+- Gateway `53757435da8ae510a5b8f4d3bddec5d36465289ee1c0737cc8b7e00e4d3063f4`; TLS pipe `c2b837cae9cbae04e0ac3277f071c3af5dd9d0e8320aa7b6e84ef662d6ae295f`; clear Main `8f74d94ef5e557938addea80c639e281e9f1a2bc476808c0827bbaf6afc68828`; secure Main `bfd5ffaa7131beeefc9aa8a106eb27b5c7a98d0511790620c212b0668e42bb76`; Go source `2a4872d44b898135e0c2c42eb0d32b282fd404a4f5a8101bd13afb2d7285107d`.
+
+Reproduce `scripts/RunH2TlsGate.sh --drain` with exact compiler and both explicit archives/unwind. No Actions, public traffic, credential reuse or throughput/production signoff.

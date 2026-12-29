@@ -1,6 +1,14 @@
 // Fixed-route H2 protocol termination; transport provider is explicit; no arbitrary target or replay.
 const Chunk:int32=16384;
 const QueueBytes:int32=98304;
+pub fn DrainNameValid(name:string)->bool{
+    if(name.Len()<1||name.Len()>128||name=="."||name==".."){return false;}
+    const b=name.AsBytes();for i in 0..b.Len(){const c=b[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}return true;
+}
+pub fn DrainMs(value:string)->int64{
+    if(value.Len()<3||value.Len()>5){return -1;}const b=value.AsBytes();var n:int64=0;
+    for i in 0..b.Len(){if(b[i]<48||b[i]>57){return -1;}n=n*10+b[i]-48;}if(n<100||n>60000){return -1;}return n;
+}
 pub fn ValidAddress(address:string,listen:bool)->bool{
     if(!address.StartsWith("127.0.0.1:")||address.Len()<11||address.Len()>15){return false;}
     const b=address.AsBytes();var port:int32=0;for i in 10..b.Len(){if(b[i]<48||b[i]>57){return false;}port=port*10+b[i]-48;}
@@ -41,7 +49,9 @@ fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{
 }
 pub interface Provider{
     fn Begin(index:int32,socket:int64,server:bool)->int64;
-    fn Pump(index:int32)->int32;
+    fn Pump(index:int32,allowRead:bool)->int32;
+    fn Flushed(index:int32)->bool;
+    fn Notify(index:int32)->int32;
     fn Ready(index:int32)->bool;
     fn Read(index:int32,target:Link)->int32;
     fn Write(index:int32,data:bytes,offset:int32,length:int32)->int32;
@@ -49,7 +59,9 @@ pub interface Provider{
 }
 pub class ClearProvider implements Provider{
     fn Begin(index:int32,socket:int64,server:bool)->int64{return Net.H2Open(server);}
-    fn Pump(index:int32)->int32{return -2;}
+    fn Pump(index:int32,allowRead:bool)->int32{return -2;}
+    fn Flushed(index:int32)->bool{return true;}
+    fn Notify(index:int32)->int32{return 1;}
     fn Ready(index:int32)->bool{return false;}
     fn Read(index:int32,target:Link)->int32{return -2;}
     fn Write(index:int32,data:bytes,offset:int32,length:int32)->int32{return -2;}
@@ -64,7 +76,7 @@ pub class Link{
     }
     fn Pump(provider:Provider)->bool{
         var progress=false;
-        if(self.secure){const transport=provider.Pump(self.index);if(transport<0){self.failed=true;return false;}progress=transport>0;if(!provider.Ready(self.index)){return progress;}}
+        if(self.secure){const transport=provider.Pump(self.index,self.iStart==self.iEnd);if(transport<0){self.failed=true;return false;}progress=transport>0;if(!provider.Ready(self.index)){return progress;}}
         const state=Net.H2Drive(self.handle);if(state<0||state%32>=16){self.failed=true;return false;}
         if(self.oStart==self.oEnd){
             const n=Net.H2Drain(self.handle,self.output,0,Chunk);
@@ -85,6 +97,11 @@ pub class Link{
         if(end%64>=32&&end%16<8&&self.oStart==self.oEnd){self.closed=true;}
         return progress;
     }
+    fn WireDrained(provider:Provider)->bool{
+        const state=Net.H2Status(self.handle);
+        return state>=0&&state%16<8&&self.oStart==self.oEnd&&(!self.secure||provider.Flushed(self.index));
+    }
+    fn Notify(provider:Provider)->int32{if(!self.secure){return 1;}return provider.Notify(self.index);}
     fn Event()->bool{
         const n=Net.H2NextEvent(self.handle,self.event,0,Chunk+16);if(n==-1){return false;}
         if(n<16){self.failed=true;return false;}self.kind=self.event[0];self.stream=U32(self.event,4);self.length=U32(self.event,12);self.code=U32(self.event,8);
@@ -120,8 +137,17 @@ class Direction{
 fn NewDirection()->Direction{const items:List<Frame> = List.New();return new Direction{items:items,queued:0,ended:false};}
 class Exchange{downId:int32;upId:int32;headers:bytes;up:Direction;down:Direction;dead:bool;}
 class Connection{
-    down:Link;up:Link;slot:int32;streams:List<Exchange>;authority:string;origin:string;deadline:int64;lifetime:int64;connecting:bool;admit:bool;failed:bool;
+    down:Link;up:Link;slot:int32;streams:List<Exchange>;authority:string;origin:string;deadline:int64;lifetime:int64;connecting:bool;admit:bool;failed:bool;draining:bool;terminal:bool;
     fn Close(provider:Provider){self.down.Close(provider);self.up.Close(provider);self.streams.Clear();}
+    fn BeginDrain(){
+        self.admit=false;self.draining=true;
+        const state=Net.H2Status(self.down.handle);
+        if(state>=0&&state%4>=2&&state%128<64){Net.H2GoAway(self.down.handle);}
+    }
+    fn Terminal(provider:Provider)->bool{
+        self.terminal=true;const a=self.down.Notify(provider);const b=self.up.Notify(provider);
+        if(a<0||b<0){self.failed=true;return false;}return a==0||b==0;
+    }
     fn Lookup(down:bool,id:int32)->int32{
         for i in 0..self.streams.Len(){const s=self.streams.Get(i);if((down&&s.downId==id)||(!down&&s.upId==id)){return i;}}return -1;
     }
@@ -129,7 +155,7 @@ class Connection{
     fn ReadEvents(link:Link,down:bool)->bool{
         var progress=false;for i in 0..32{
             if(!link.Event()){break;}progress=true;const kind=link.kind;
-            if(kind==7){self.admit=false;Net.H2GoAway(self.down.handle);continue;}if(kind==8){self.failed=true;break;}
+            if(kind==7){self.admit=false;Net.H2GoAway(self.down.handle);continue;}if(kind==8){if(!self.draining||self.streams.Len()>0){self.failed=true;}break;}
             if(down&&kind==1){
                 if(!self.admit||self.streams.Len()>=8){Net.H2Reset(link.handle,link.stream,7);continue;}
                 const h=Metadata(link.event,link.length,self.authority,self.origin);
@@ -149,9 +175,15 @@ class Connection{
     }
     fn Step(now:int64,provider:Provider)->bool{
         if(now>=self.deadline||now>=self.lifetime||self.failed){return false;}
+        if(self.terminal){return self.Terminal(provider);}
+        if(self.draining&&self.streams.Len()==0&&Net.H2Status(self.down.handle)%4<2){return false;}
         if(self.connecting){const r=Net.TryTcpOpenFinish(self.up.socket);if(r==0){return true;}if(r!=1){return false;}self.connecting=false;}
         var progress=self.down.Pump(provider);if(self.up.Pump(provider)){progress=true;}
-        if(self.down.failed||self.up.failed||self.down.closed||self.up.closed){return false;}
+        if(self.down.failed||self.up.failed){return false;}
+        if(self.down.closed||self.up.closed){
+            if(self.draining&&self.streams.Len()==0&&self.down.WireDrained(provider)&&self.up.WireDrained(provider)){return self.Terminal(provider);}
+            return false;
+        }
         if(self.ReadEvents(self.down,true)){progress=true;}if(self.ReadEvents(self.up,false)){progress=true;}
         if(self.down.failed||self.up.failed||self.failed){return false;}
         for i in 0..self.streams.Len(){
@@ -166,24 +198,40 @@ class Connection{
             if(s.up.ended&&s.down.ended&&s.up.items.Len()==0&&s.down.items.Len()==0){s.dead=true;}
         }
         var j:int32=self.streams.Len() as int32-1;while(j>=0){if(self.streams.Get(j).dead){self.streams.RemoveAt(j);}j-=1;}
+        if(self.draining&&self.streams.Len()==0&&self.down.WireDrained(provider)&&self.up.WireDrained(provider)){return self.Terminal(provider);}
         if(progress){self.deadline=now+15000;}return true;
     }
 }
-pub fn Run(bind:string,origin:string){RunWith(bind,origin,new ClearProvider{},false);}
-pub fn RunWith(bind:string,origin:string,provider:Provider,secure:bool){
+pub fn Run(bind:string,origin:string,drainFile:string,drainMs:int64){RunWith(bind,origin,new ClearProvider{},false,drainFile,drainMs);}
+pub fn RunWith(bind:string,origin:string,provider:Provider,secure:bool,drainFile:string,drainMs:int64){
     const listener=Net.TcpListen(bind);if(listener<=0){return;}Net.TcpSetNonblocking(listener,true);const authority=Net.LocalAddr(listener);if(authority==origin){Net.Close(listener);Sys.OsStdioWrite("stderr","self origin rejected\n");return;}
-    const connections:List<Connection> =List.New();Sys.OsStdioWrite("stdout","ready "+authority+"\n");
+    const connections:List<Connection> =List.New();var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var aborted:int32=0;
+    Sys.OsStdioWrite("stdout","ready "+authority+"\n");
     while(true){
         const now=Time.NowUs()/1000;
-        if(connections.Len()<4){
+        if(!draining&&drainFile!=""&&now>=nextDrain){
+            // No-follow stat distinguishes a dangling symlink from absent.
+            const meta=Sys.FsStat(drainFile,false);
+            if(Json.AsBool(Json.Get(meta,"ok"))||Json.AsString(Json.Get(meta,"kind"))!="NotFound"){
+                if(!Json.AsBool(Json.Get(meta,"ok"))||!Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_file"))||Json.AsBool(Json.Get(Json.Get(meta,"value"),"is_symlink"))){Sys.OsStdioWrite("stderr","drain marker invalid; fail closed\n");}
+                draining=true;drainDeadline=now+drainMs;Net.Close(listener);for k in 0..connections.Len(){connections.Get(k).BeginDrain();}
+                Sys.OsStdioWrite("stderr","draining\n");
+            }else{nextDrain=now+100;}
+        }
+        if(draining&&now>=drainDeadline){
+            const forced=connections.Len();for k in 0..connections.Len(){connections.Get(k).Close(provider);}
+            Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+" aborted="+ToString(aborted)+"\n");return;
+        }
+        if(!draining&&connections.Len()<4){
             const client=Net.TcpAccept(listener);
             if(client>0){const upstream=Net.TryTcpOpenStart(origin,1000);if(upstream<=0){Net.Close(client);}else{
                 var slot:int32=-1;for candidate in 0..4{var taken=false;for j in 0..connections.Len(){if(connections.Get(j).slot==candidate){taken=true;}}if(!taken){slot=candidate;break;}}
                 const down=NewLink(client,true,slot*2,secure,provider);const up=NewLink(upstream,false,slot*2+1,secure,provider);
-                if(down.failed||up.failed){down.Close(provider);up.Close(provider);}else{const streams:List<Exchange> = List.New();connections.Push(new Connection{down:down,up:up,slot:slot,streams:streams,authority:authority,origin:origin,deadline:now+15000,lifetime:now+120000,connecting:true,admit:true,failed:false});}
+                if(down.failed||up.failed){down.Close(provider);up.Close(provider);}else{const streams:List<Exchange> = List.New();connections.Push(new Connection{down:down,up:up,slot:slot,streams:streams,authority:authority,origin:origin,deadline:now+15000,lifetime:now+120000,connecting:true,admit:true,failed:false,draining:false,terminal:false});}
             }}
         }
-        var i:int32=connections.Len() as int32-1;while(i>=0){const c=connections.Get(i);if(!c.Step(now,provider)){c.Close(provider);connections.RemoveAt(i);}i-=1;}
+        var i:int32=connections.Len() as int32-1;while(i>=0){const c=connections.Get(i);if(!c.Step(now,provider)){if(draining&&(c.streams.Len()>0||c.failed)){aborted+=1;}c.Close(provider);connections.RemoveAt(i);}i-=1;}
+        if(draining&&connections.Len()==0){Sys.OsStdioWrite("stderr","drain complete forced=0 aborted="+ToString(aborted)+"\n");return;}
         Time.SleepMs(1);
     }
 }
