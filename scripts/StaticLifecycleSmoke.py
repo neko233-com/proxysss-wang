@@ -33,6 +33,17 @@ class Process:
         except subprocess.TimeoutExpired:self.p.kill();self.p.wait(timeout=2)
         self.reader.join(2);self.p.stdout.close();self.p.stderr.close()
 
+# Explicit sparse pressure, bounded physical storage. A small receive buffer
+# is not enough on Linux: the sender can queue an entire 1MiB response.
+def sparse_pressure(path):
+    length=8*1024*1024
+    with path.open("wb") as file:
+        os.ftruncate(file.fileno(),length)
+        os.pwrite(file.fileno(),b"P",length-1)
+    stat=path.stat()
+    assert stat.st_size==length and stat.st_blocks*512<=131072,(stat.st_size,stat.st_blocks)
+    return length
+
 def slow_request(port):
     c=socket.socket(socket.AF_INET,socket.SOCK_STREAM);c.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,4096);c.settimeout(3);c.connect(("127.0.0.1",port))
     c.sendall(f"GET /asset HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
@@ -73,10 +84,16 @@ def main():
         payload=bytes(range(256))*4096;asset.write_bytes(payload)
         for force in (False,True):
             marker="forced.marker" if force else "graceful.marker";ms="100" if force else "3000"
-            p=Process(binary,root,asset.name,"--observe","--drain-file",marker,"--drain-ms",ms)
+            # Only the forced case needs guaranteed backpressure beyond the
+            # OS send queue. Keep the original bounded snapshot graceful case.
+            options=["--observe","--drain-file",marker,"--drain-ms",ms]
+            if force:
+                length=sparse_pressure(asset);options.append("--stream")
+            else:length=len(payload)
+            p=Process(binary,root,asset.name,*options)
             c=partial_client=None
             try:
-                c,r=slow_request(p.port)
+                c,r=slow_request(p.port);assert int(r.getheader("Content-Length"))==length
                 partial_client=socket.create_connection(("127.0.0.1",p.port),timeout=2);partial_client.sendall(b"GET /asset HTTP/1.1\r\n")
                 (root/marker).write_text("operator")
                 p.wait(lambda x:x=="draining");p.state("draining")
@@ -86,7 +103,8 @@ def main():
                 assert partial_client.recv(1)==b""
                 p.outcome(0,"drain_cancel")
                 if force:
-                    p.wait(lambda x:x=="drain complete forced=1");p.outcome(200,"forced_drain")
+                    p.wait(lambda x:x=="drain complete forced=1");outcome=json.loads(p.outcome(200,"forced_drain"))
+                    assert 0<outcome["body_bytes_sent"]<length,outcome
                 else:
                     c.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,262144)
                     assert r.read()==payload
@@ -97,6 +115,7 @@ def main():
                 if c:c.close()
                 if partial_client:partial_client.close()
                 p.close()
+        asset.write_bytes(payload) # restore bounded non-stream fixture for startup markers
         for marker in ("stale.marker","dangling.marker"):
             m=root/marker
             if marker.startswith("stale"):m.write_text("operator")

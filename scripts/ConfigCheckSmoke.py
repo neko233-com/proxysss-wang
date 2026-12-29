@@ -12,7 +12,9 @@ def run(command,args,root,ok=True,env=None):
     if not ok:assert report["code"]=="invalid_config" and report["reason"]
     return report
 def main():
-    plain,static,wang,secure_source=(Path(x).resolve() for x in sys.argv[1:])
+    native_only=len(sys.argv)==4 and sys.argv[1]=="--native-only"
+    if native_only:plain,static=(Path(x).resolve() for x in sys.argv[2:])
+    else:plain,static,wang,secure_source=(Path(x).resolve() for x in sys.argv[1:])
     with tempfile.TemporaryDirectory(prefix="proxy-config-check-") as directory, socket.socket() as occupied, socket.socket() as origin:
         root=Path(directory);occupied.bind(("127.0.0.1",0));occupied.listen(1);origin.bind(("127.0.0.1",0));origin.listen(8);origin.setblocking(False)
         bind=f"127.0.0.1:{occupied.getsockname()[1]}";target=f"127.0.0.1:{origin.getsockname()[1]}"
@@ -27,18 +29,19 @@ def main():
         descriptor.write_text("malformed");run([plain],base+["--reload-file",descriptor.name],root,False)
         descriptor.unlink();assert run([plain],base+["--reload-file",descriptor.name],root)["reload_descriptor"]=="absent"
         (root/"stop.marker").write_text("operator");run([plain],base+["--drain-file","stop.marker"],root,False)
-        # Explicit secure entrypoint source VM config-only; fake credential
-        # bytes make metadata-only scope observable. No DER/key load/trust.
-        ca=root/"SECRET-FIXTURE-ca.der";cert=root/"SECRET-FIXTURE-cert.der";key=root/"SECRET-FIXTURE-key.der"
-        for f in (ca,cert,key):f.write_bytes(b"SECRET-FIXTURE-content")
-        key.chmod(0o600)
-        secure=[wang,"run",secure_source,"--"];env=os.environ.copy();env["WANG_SANDBOX"]=str(root)
-        tls=base+["--tls-name","localhost","--tls-ca",ca.name,"--tls-cert",cert.name,"--tls-key",key.name,"--slots","8"]
-        report=run(secure,tls,root,env=env)
-        assert report["tls_upstream"] and report["tls_downstream"] and report["tls_scope"]=="single_fixed_route_metadata_only" and report["tls_material_verified"] is False
-        run(secure,tls+["--route",f"localhost|/x|{target}"],root,False,env)
-        run(secure,tls+["--tls-name","bad:name"],root,False,env)
-        key.chmod(0o644);run(secure,tls,root,False,env);key.chmod(0o600)
+        if not native_only:
+            # Explicit secure entrypoint source VM config-only; fake credential
+            # bytes make metadata-only scope observable. No DER/key load/trust.
+            ca=root/"SECRET-FIXTURE-ca.der";cert=root/"SECRET-FIXTURE-cert.der";key=root/"SECRET-FIXTURE-key.der"
+            for f in (ca,cert,key):f.write_bytes(b"SECRET-FIXTURE-content")
+            key.chmod(0o600)
+            secure=[wang,"run",secure_source,"--"];env=os.environ.copy();env["WANG_SANDBOX"]=str(root)
+            tls=base+["--tls-name","localhost","--tls-ca",ca.name,"--tls-cert",cert.name,"--tls-key",key.name,"--slots","8"]
+            report=run(secure,tls,root,env=env)
+            assert report["tls_upstream"] and report["tls_downstream"] and report["tls_scope"]=="single_fixed_route_metadata_only" and report["tls_material_verified"] is False
+            run(secure,tls+["--route",f"localhost|/x|{target}"],root,False,env)
+            run(secure,tls+["--tls-name","bad:name"],root,False,env)
+            key.chmod(0o644);run(secure,tls,root,False,env);key.chmod(0o600)
         # Static checks capture bounded asset bytes and selected candidate only.
         asset=root/"SECRET-FIXTURE-asset.bin";asset.write_bytes(b"small")
         variant=root/"SECRET-FIXTURE-asset.gz";variant.write_bytes(gzip.compress(b"small",mtime=0))
@@ -55,5 +58,5 @@ def main():
         try:
             unexpected,_=origin.accept();unexpected.close();raise AssertionError("config preflight opened origin")
         except BlockingIOError:pass
-        print("config preflight plain/routes/pool/health/reload, secure metadata-only VM, static capture/descriptor, occupied bind no network, no secret labels PASS")
+        print("config preflight plain/routes/pool/health/reload, static capture/descriptor, occupied bind no network, no secret labels PASS" if native_only else "config preflight plain/routes/pool/health/reload, secure metadata-only VM, static capture/descriptor, occupied bind no network, no secret labels PASS")
 if __name__=="__main__":main()

@@ -174,3 +174,13 @@ TLS script builds its explicitly opted-in archive offline, makes disposable cert
   Separate actual guest ACL/foreign UID/linked CA startup negatives and
   independent Go H2 / same-stack H3 real multiplex/trailer/reset/trust
   passed. No independent H3 implementation or broad production claim.
+
+- Published Linux x64 native functional cohort: `scripts/RunPublishedLinuxAcceptance.sh all`
+  (or `static-pressure` only after affected test change). Exact frozen compiler/public
+  archive, cached image Python3.11.2, no pull/install, network-none/read-only,
+  1CPU256MiB/tmpfs64MiB, explicit idle coordination. 16 original PASS, two
+  tests expected stall but Linux queued entire1MiB; corrected only two
+  physically sparse8MiB≤128KiB, asserted incomplete bytes and reason, both
+  actual PASS. Do not claim original18/18, secure VM/TLS/H2/H3 or overall
+  platform/performance. See `docs/PUBLISHED-LINUX-ACCEPTANCE.md`; no broad
+  repeat until feature closure.

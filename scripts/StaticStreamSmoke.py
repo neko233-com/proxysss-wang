@@ -2,7 +2,7 @@
 """Independent held-reader static streaming test; tiny actual files only."""
 from pathlib import Path
 import gzip, http.client, json, os, socket, subprocess, sys, tempfile, time
-from StaticLifecycleSmoke import Process
+from StaticLifecycleSmoke import Process, sparse_pressure
 from StaticRangeSmoke import request
 
 def get(port,path="/asset",headers=()):
@@ -47,17 +47,19 @@ def main():
             if client:client.close()
             p.close()
         # Independent bounded idle/absolute and forced-drain windows.
-        asset.write_bytes(old)
+        pressure=sparse_pressure(asset)
         for idle,maxms,reason in (("100","10000","write_timeout"),("60000","1000","stream_lifetime")):
             p=Process(binary,root,asset.name,"--stream","--observe","--stream-idle-ms",idle,"--stream-max-ms",maxms);client=None
             try:
-                client,r=slow(p.port);p.outcome(200,reason)
+                client,r=slow(p.port);assert int(r.getheader("Content-Length"))==pressure
+                outcome=json.loads(p.outcome(200,reason));assert 0<outcome["body_bytes_sent"]<pressure,outcome
             finally:
                 if client:client.close()
                 p.close()
         p=Process(binary,root,asset.name,"--stream","--observe","--drain-file","force.marker","--drain-ms","100");client=None
         try:
-            client,r=slow(p.port);(root/"force.marker").write_text("operator");p.wait(lambda x:x=="drain complete forced=1");p.outcome(200,"forced_drain");assert p.p.wait(timeout=2)==0
+            client,r=slow(p.port);assert int(r.getheader("Content-Length"))==pressure
+            (root/"force.marker").write_text("operator");p.wait(lambda x:x=="drain complete forced=1");outcome=json.loads(p.outcome(200,"forced_drain"));assert 0<outcome["body_bytes_sent"]<pressure,outcome;assert p.p.wait(timeout=2)==0
         finally:
             if client:client.close()
             p.close()
