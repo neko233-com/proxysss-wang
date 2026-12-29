@@ -106,11 +106,11 @@ class Slot{
         self.status=status;self.body=Bytes.New(0);if(!head&&body.Len()>0){self.body=body.Slice(0,body.Len()as int32);}self.at=0;self.bodyAt=0;self.phase=2;self.deadline=now+2500;
     }
     fn Prepare(host:bytes,path:string,gzipPath:string,snapshot:Snapshots,streamOn:bool,catalog:manifests.Catalog,idleMs:int64,maxMs:int64,now:int64){
-        var selectedIdentity=path;var selectedGzip=gzipPath;var selectedStream=streamOn;var selectedCap:int64=9223372036854775807;var route=b"/asset";
+        var selectedIdentity=path;var selectedGzip=gzipPath;var selectedStream=streamOn;var selectedCap:int64=9223372036854775807;var route=b"/asset";var identityProof=manifests.NoIntegrity();var gzipProof=manifests.NoIntegrity();
         if(catalog.valid){
             self.manifestVersion=catalog.version;const index=catalog.Find(self.frame,host);
             if(index<0){var status:int32=404;if(self.frame.bodyLength!=0||self.frame.chunked||self.frame.used!=self.frame.bodyOffset){status=400;}self.Reply(status,0,0,0,true,Bytes.New(0),now,false,"");return;}
-            const asset=catalog.entries.Get(index);route=asset.path;selectedIdentity=asset.identity;selectedGzip=asset.gzip;selectedStream=true;selectedCap=asset.maximum;self.mediaType=asset.mediaType;
+            const asset=catalog.entries.Get(index);route=asset.path;selectedIdentity=asset.identity;selectedGzip=asset.gzip;selectedStream=true;selectedCap=asset.maximum;self.mediaType=asset.mediaType;identityProof=asset.identityProof;gzipProof=asset.gzipProof;
         }
         const req=Policy(self.frame,host,route);if(req.status!=200){self.Reply(req.status,0,0,0,true,Bytes.New(0),now,false,"");return;}
         if(!snapshot.enabled&&(req.noneMatch!=""||req.ifRange!="")){self.Reply(400,0,0,0,true,Bytes.New(0),now,false,"");return;}
@@ -127,16 +127,17 @@ class Slot{
             else{self.Reply(selection.status,selection.count,selection.offset,size,false,selectedSnapshot.data.Slice(selection.offset as int32,(selection.offset+selection.count)as int32),now,choice.gzip,tag);}
             return;
         }
-        var selected=selectedIdentity;if(choice.gzip){selected=selectedGzip;}
+        var selected=selectedIdentity;var proof=identityProof;if(choice.gzip){selected=selectedGzip;proof=gzipProof;}
         if(selectedStream){
             const reader=streams.Open(selected);
             if(!reader.Valid()){self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
-            if(choice.gzip&&!reader.GzipMagic()){reader.Close();self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
+            if((proof.size>=0&&!reader.EnableIntegrity(proof.sidecar,proof.size,proof.root))||(choice.gzip&&!reader.GzipMagic())){reader.Close();self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
             const size=reader.size;const selectedRange=ranges.ResolveStream(req.rangeValue,size,req.head);
             if(selectedRange.status!=200&&selectedRange.status!=206){reader.Close();self.Reply(selectedRange.status,0,0,size,true,Bytes.New(0),now,false,"");return;}
             if(!req.head&&selectedRange.count>selectedCap){reader.Close();self.Reply(413,0,0,size,true,Bytes.New(0),now,false,"");return;}
             if(req.head){if(!reader.Close()){self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}self.Reply(selectedRange.status,selectedRange.count,selectedRange.offset,size,true,Bytes.New(0),now,choice.gzip,"");return;}
             if(!reader.Begin(selectedRange.offset,selectedRange.count)){reader.Close();self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
+            if(proof.size>=0&&reader.Load()<0){reader.Close();self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
             self.Reply(selectedRange.status,selectedRange.count,selectedRange.offset,size,false,Bytes.New(0),now,choice.gzip,"");
             self.reader=reader;self.streaming=true;self.streamIdle=idleMs;self.streamAbsolute=now+maxMs;self.deadline=Math.Imin(now+idleMs,self.streamAbsolute);return;
         }
@@ -162,7 +163,7 @@ class Slot{
         }
         if(self.at<self.header.Len()){const n=Net.TryTcpSendWindow(self.socket,self.header,self.at,self.header.Len()-self.at);if(n==-1){return;}if(n<=0){self.Close(observer,now,"send_error");return;}self.at+=n;if(self.streaming){self.deadline=Math.Imin(now+self.streamIdle,self.streamAbsolute);}return;}
         if(self.streaming){
-            const loaded=self.reader.Load();if(loaded<0){var reason="asset_read_error";if(loaded==-3){reason="asset_truncated";}self.Close(observer,now,reason);return;}
+            const loaded=self.reader.Load();if(loaded<0){var reason="asset_read_error";if(loaded==-3){reason="asset_truncated";}else if(loaded==-4){reason="asset_integrity_error";}self.Close(observer,now,reason);return;}
             if(loaded==0){self.Close(observer,now,"completed");return;}
             const n=self.reader.Send(self.socket);if(n==-1){return;}if(n<=0){self.Close(observer,now,"send_error");return;}self.deadline=Math.Imin(now+self.streamIdle,self.streamAbsolute);return;
         }
@@ -181,11 +182,11 @@ fn DrainMs(value:string)->int64{
     if(value.Len()<3||value.Len()>5){return -1;}const b=value.AsBytes();var n:int64=0;for i in 0..b.Len(){if(b[i]<48||b[i]>57){return -1;}n=n*10+b[i]-48;}if(n<100||n>30000){return -1;}return n;
 }
 fn Duration(value:string,minimum:int64,maximum:int64)->int64{if(value.Len()<1||value.Len()>8){return -1;}const b=value.AsBytes();var n:int64=0;for i in 0..b.Len(){if(b[i]<48||b[i]>57){return -1;}n=n*10+b[i]-48;}if(n<minimum||n>maximum){return -1;}return n;}
-fn CheckHeld(path:string,gzip:bool)->bool{
-    const reader=streams.Open(path);if(!reader.Valid()){return false;}var valid=true;if(gzip){valid=reader.GzipMagic();}const closed=reader.Close();return valid&&closed;
+fn CheckHeld(path:string,gzip:bool,proof:manifests.Integrity)->bool{
+    const reader=streams.Open(path);if(!reader.Valid()){return false;}var valid=true;if(proof.size>=0){valid=reader.EnableIntegrity(proof.sidecar,proof.size,proof.root);}if(valid&&gzip){valid=reader.GzipMagic();}const closed=reader.Close();return valid&&closed;
 }
 fn AvailableAssets(catalog:manifests.Catalog)->int32{
-    var count:int32=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(CheckHeld(a.identity,false)&&(a.gzip==""||CheckHeld(a.gzip,true))){count+=1;}}return count;
+    var count:int32=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(CheckHeld(a.identity,false,a.identityProof)&&(a.gzip==""||CheckHeld(a.gzip,true,a.gzipProof))){count+=1;}}return count;
 }
 fn ManifestBytes(path:string)->bytes{
     if(!FileValid(FileStat(path))){return b"";}const result=Sys.FsReadByteRange(path,0,manifests.MaximumBytes+1);if(!Result.IsOk(result)){return b"";}
@@ -248,7 +249,7 @@ fn main(){
     if(check){
         if(!catalog.valid&&!enableSnapshot&&!streamOn&&!Accessible(identity)){StaticFail(check,"static identity access unavailable");return;}
         const report=configReport.Begin("static");Json.Set(report,"slots",Json.FromI64(4));Json.Set(report,"streaming",Json.FromBool(streamOn));if(!streamOn&&!catalog.valid){Json.Set(report,"maximum_body_bytes",Json.FromI64(ranges.MaximumWindow));}Json.Set(report,"snapshot",Json.FromBool(enableSnapshot));Json.Set(report,"snapshot_verified",Json.FromBool(enableSnapshot));Json.Set(report,"gzip_variant",Json.FromBool(gzipPath!=""));Json.Set(report,"observe",Json.FromBool(observe));Json.Set(report,"drain",Json.FromBool(marker!=""));Json.Set(report,"would_drain_immediately",Json.FromBool(marker!=""&&!configReport.Absent(marker)));
-        if(catalog.valid){var streamingRoutes:int64=0;var gzipRoutes:int64=0;var typedRoutes:int64=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(a.stream){streamingRoutes+=1;}if(a.gzip!=""){gzipRoutes+=1;}if(a.mediaType!=manifests.DefaultMediaType){typedRoutes+=1;}}Json.Set(report,"manifest_verified",Json.FromBool(true));Json.Set(report,"manifest_reload",Json.FromBool(manifestReload));Json.Set(report,"manifest_version",Json.FromI64(catalog.version));Json.Set(report,"asset_routes",Json.FromI64(catalog.entries.Len() as int64));Json.Set(report,"stream_routes",Json.FromI64(streamingRoutes));Json.Set(report,"gzip_routes",Json.FromI64(gzipRoutes));Json.Set(report,"typed_routes",Json.FromI64(typedRoutes));Json.Set(report,"gzip_variant",Json.FromBool(gzipRoutes>0));Json.Set(report,"held_reader_verified",Json.FromBool(true));Json.Set(report,"streaming",Json.FromBool(true));Json.Set(report,"stream_window_bytes",Json.FromI64(65536));Json.Set(report,"stream_idle_ms",Json.FromI64(idleMs));Json.Set(report,"stream_max_ms",Json.FromI64(maxMs));}
+        if(catalog.valid){var streamingRoutes:int64=0;var gzipRoutes:int64=0;var typedRoutes:int64=0;var integrityRoutes:int64=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(a.stream){streamingRoutes+=1;}if(a.identityProof.size>=0){integrityRoutes+=1;}if(a.gzip!=""){gzipRoutes+=1;}if(a.mediaType!=manifests.DefaultMediaType){typedRoutes+=1;}}Json.Set(report,"manifest_verified",Json.FromBool(true));Json.Set(report,"manifest_reload",Json.FromBool(manifestReload));Json.Set(report,"manifest_version",Json.FromI64(catalog.version));Json.Set(report,"asset_routes",Json.FromI64(catalog.entries.Len() as int64));Json.Set(report,"stream_routes",Json.FromI64(streamingRoutes));Json.Set(report,"gzip_routes",Json.FromI64(gzipRoutes));Json.Set(report,"typed_routes",Json.FromI64(typedRoutes));Json.Set(report,"integrity_routes",Json.FromI64(integrityRoutes));Json.Set(report,"gzip_variant",Json.FromBool(gzipRoutes>0));Json.Set(report,"held_reader_verified",Json.FromBool(true));Json.Set(report,"streaming",Json.FromBool(true));Json.Set(report,"stream_window_bytes",Json.FromI64(65536));Json.Set(report,"stream_idle_ms",Json.FromI64(idleMs));Json.Set(report,"stream_max_ms",Json.FromI64(maxMs));}
         if(streamOn){
             const reader=streams.Open(identity);if(!reader.Valid()){StaticFail(check,"held identity open failed");return;}if(!reader.Close()){StaticFail(check,"held identity close failed");return;}
             if(gzipPath!=""){const gzip=streams.Open(gzipPath);if(!gzip.Valid()){StaticFail(check,"held gzip open failed");return;}const magic=gzip.GzipMagic();const closed=gzip.Close();if(!magic||!closed){StaticFail(check,"held gzip check failed");return;}}

@@ -1,0 +1,56 @@
+// Authenticated chunk geometry and proof policy.
+pub const Chunk:int64=65536;
+pub const HeaderBytes:int64=64;
+pub class Geometry{valid:bool;size:int64;leaves:int64;padded:int64;depth:int32;nodes:int64;sidecarBytes:int64;}
+fn Invalid()->Geometry{return new Geometry{valid:false,size:0,leaves:0,padded:0,depth:0,nodes:0,sidecarBytes:0};}
+pub fn Shape(size:int64)->Geometry{
+    if(size<0){return Invalid();}var leaves=size/Chunk;if(size%Chunk!=0){leaves+=1;}if(leaves==0){leaves=1;}
+    var padded:int64=1;var depth:int32=0;while(padded<leaves){if(depth>=47){return Invalid();}padded*=2;depth+=1;}
+    const nodes=padded*2-1;const bytes=HeaderBytes+nodes*32;
+    return new Geometry{valid:true,size:size,leaves:leaves,padded:padded,depth:depth,nodes:nodes,sidecarBytes:bytes};
+}
+fn GeometryValid(g:Geometry)->bool{
+    if(!g.valid||g.size<0||g.depth<0||g.depth>47){return false;}
+    var leaves=g.size/Chunk;if(g.size%Chunk!=0){leaves+=1;}if(leaves==0){leaves=1;}
+    var padded:int64=1;for i in 0..g.depth{padded*=2;}const nodes=padded*2-1;
+    return g.leaves==leaves&&g.padded==padded&&leaves<=padded&&(padded==1||leaves>padded/2)&&g.nodes==nodes&&g.sidecarBytes==HeaderBytes+nodes*32;
+}
+pub fn ChunkLength(g:Geometry,index:int64)->int64{
+    if(!GeometryValid(g)||index<0||index>=g.leaves){return -1;}return Math.Imin(Chunk,g.size-index*Chunk);
+}
+pub fn NodeOffset(g:Geometry,node:int64)->int64{if(!GeometryValid(g)||node<1||node>g.nodes){return -1;}return HeaderBytes+(node-1)*32;}
+pub fn ProofOffset(g:Geometry,index:int64,level:int32)->int64{
+    if(!GeometryValid(g)||index<0||index>=g.leaves||level<0||level>=g.depth){return -1;}var node=g.padded+index;for i in 0..level{node/=2;}
+    if(node%2==0){return NodeOffset(g,node+1);}return NodeOffset(g,node-1);
+}
+pub fn ValidHex(root:string)->bool{
+    if(root.Len()!=64){return false;}const raw=root.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=97&&c<=102))){return false;}}return true;
+}
+fn NumberHex(value:int64,width:int32)->string{
+    if(value<0||(width!=4&&width!=8)||(width==4&&value>4294967295 as int64)){return "";}
+    const raw=Bytes.New(width);var n=value;for i in 0..width{raw[width-1-i]=(n%256) as int32;n/=256;}return Crypto.HexEncode(raw);
+}
+fn ReadBe(raw:bytes,start:int32,width:int32)->int64{
+    if(start<0||width<1||width>8||start>raw.Len()-width){return -1;}var n:int64=0;
+    for i in start..start+width{const b=raw[i];if(n>(9223372036854775807 as int64-b)/256){return -1;}n=n*256+b;}return n;
+}
+pub fn Leaf(index:int64,data:bytes)->string{
+    if(index<0||data.Len()>Chunk){return "";}return Crypto.Sha256Hex("00"+NumberHex(index,8)+NumberHex(data.Len() as int64,4)+Crypto.HexEncode(data));
+}
+pub fn Parent(left:string,right:string)->string{
+    if(!ValidHex(left)||!ValidHex(right)){return "";}return Crypto.Sha256Hex("01"+left+right);
+}
+pub fn Commit(g:Geometry,treeRoot:string)->string{
+    if(!GeometryValid(g)||!ValidHex(treeRoot)){return "";}return Crypto.Sha256Hex("02"+NumberHex(g.size,8)+NumberHex(Chunk,4)+NumberHex(g.leaves,8)+treeRoot);
+}
+pub fn HeaderValid(g:Geometry,header:bytes,expectedRoot:string,sidecarSize:int64,rootNode:bytes)->bool{
+    if(!GeometryValid(g)||header.Len()!=HeaderBytes||sidecarSize!=g.sidecarBytes||rootNode.Len()!=32||!ValidHex(expectedRoot)){return false;}
+    if(header.Slice(0,8).AsString()!="WAMRK001"||ReadBe(header,8,8)!=g.size||ReadBe(header,16,4)!=Chunk||ReadBe(header,20,4)!=0||ReadBe(header,24,8)!=g.leaves){return false;}
+    return Crypto.HexEncode(header.Slice(32,64))==expectedRoot&&Commit(g,Crypto.HexEncode(rootNode))==expectedRoot;
+}
+pub fn Verify(g:Geometry,index:int64,data:bytes,proof:List<string>,expectedRoot:string)->bool{
+    if(!GeometryValid(g)||ChunkLength(g,index)!=data.Len()||proof.Len()!=g.depth||!ValidHex(expectedRoot)){return false;}
+    var hash=Leaf(index,data);var node=g.padded+index;
+    for i in 0..proof.Len(){const sibling=proof.Get(i);if(!ValidHex(sibling)){return false;}if(node%2==0){hash=Parent(hash,sibling);}else{hash=Parent(sibling,hash);}node/=2;}
+    return node==1&&Commit(g,hash)==expectedRoot;
+}

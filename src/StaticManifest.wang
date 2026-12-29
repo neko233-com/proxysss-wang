@@ -1,10 +1,13 @@
 // Immutable startup asset routing catalog. Request URI is never a file path.
 import "Frames.wang" as frames;
 import "StaticRange.wang" as ranges;
+import "AssetMerklePolicy.wang" as merkle;
 pub const MaximumBytes:int64=8192;
 pub const MaximumAssets:int32=16;
 pub const DefaultMediaType:string="application/octet-stream";
-pub class Asset{uri:string;path:bytes;identity:string;gzip:string;stream:bool;maximum:int64;mediaType:string;}
+pub class Integrity{size:int64;sidecar:string;root:string;}
+pub fn NoIntegrity()->Integrity{return new Integrity{size:-1,sidecar:"",root:""};}
+pub class Asset{uri:string;path:bytes;identity:string;gzip:string;stream:bool;maximum:int64;mediaType:string;identityProof:Integrity;gzipProof:Integrity;}
 pub class Catalog{
     valid:bool;version:int64;entries:List<Asset>;
     pub fn Find(frame:frames.Frame,host:bytes)->int32{
@@ -15,7 +18,7 @@ pub class Catalog{
     pub fn HasStream()->bool{for i in 0..self.entries.Len(){if(self.entries.Get(i).stream){return true;}}return false;}
     pub fn Controls(manifest:string,marker:string)->bool{
         const config=manifest.ToLower();const stop=marker.ToLower();
-        for i in 0..self.entries.Len(){const a=self.entries.Get(i);const identity=a.identity.ToLower();const gzip=a.gzip.ToLower();if(identity==config||gzip==config||(stop!=""&&(identity==stop||gzip==stop))){return false;}}
+        for i in 0..self.entries.Len(){const a=self.entries.Get(i);const identity=a.identity.ToLower();const gzip=a.gzip.ToLower();const proof=a.identityProof.sidecar.ToLower();const gzipProof=a.gzipProof.sidecar.ToLower();if(identity==config||gzip==config||proof==config||gzipProof==config||(stop!=""&&(identity==stop||gzip==stop||proof==stop||gzipProof==stop))){return false;}}
         return true;
     }
 }
@@ -40,6 +43,11 @@ pub fn Relative(path:string)->bool{
 pub fn MediaType(value:string)->bool{
     return value==DefaultMediaType||value=="application/json"||value=="application/javascript"||value=="application/wasm"||value=="text/plain"||value=="text/css"||value=="image/png"||value=="image/jpeg"||value=="image/webp"||value=="image/gif"||value=="image/avif"||value=="audio/ogg"||value=="audio/mpeg"||value=="audio/wav"||value=="video/mp4"||value=="video/webm"||value=="font/woff"||value=="font/woff2"||value=="model/gltf+json"||value=="model/gltf-binary";
 }
+fn IntegrityFields(size:string,sidecar:string,root:string)->Integrity{
+    var n=Count(size);if(size=="0"){n=0;}
+    if(n<0||!Relative(sidecar)||!merkle.ValidHex(root)){return NoIntegrity();}
+    return new Integrity{size:n,sidecar:sidecar,root:root};
+}
 fn Uri(path:string)->bool{return path.Len()>1&&path.Len()<=1024&&!path.EndsWith("/")&&frames.ValidPath(path.AsBytes());}
 fn Conflicts(a:string,b:string)->bool{return a==b||a.StartsWith(b+"/")||b.StartsWith(a+"/");}
 pub fn Parse(raw:bytes)->Catalog{
@@ -53,12 +61,29 @@ pub fn Parse(raw:bytes)->Catalog{
     if(lines.Len()-first-1<1||lines.Len()-first-1>MaximumAssets){return Empty();}
     const assets:List<Asset> = List.New();
     for i in first..lines.Len()-1{
-        const line=lines.Get(i);if(!line.StartsWith("asset=")){return Empty();}const fields=line.Substr(6,(line.Len()-6) as int32).Split("|");if(fields.Len()!=5&&fields.Len()!=6){return Empty();}
-        const uri=fields.Get(0);const identity=fields.Get(1);var gzip=fields.Get(2);const mode=fields.Get(3);const maximum=Count(fields.Get(4));var mediaType=DefaultMediaType;if(fields.Len()==6){mediaType=fields.Get(5);if(!MediaType(mediaType)){return Empty();}}
+        const line=lines.Get(i);if(!line.StartsWith("asset=")){return Empty();}const fields=line.Substr(6,(line.Len()-6) as int32).Split("|");if(fields.Len()!=5&&fields.Len()!=6&&fields.Len()!=12){return Empty();}
+        const uri=fields.Get(0);const identity=fields.Get(1);var gzip=fields.Get(2);const mode=fields.Get(3);const maximum=Count(fields.Get(4));var mediaType=DefaultMediaType;if(fields.Len()>=6){mediaType=fields.Get(5);if(!MediaType(mediaType)){return Empty();}}
         if(!Uri(uri)||!Relative(identity)||maximum<=0||(mode!="bounded"&&mode!="stream")||(mode=="bounded"&&maximum>ranges.MaximumWindow)){return Empty();}
         if(gzip=="-"){gzip="";}else if(!Relative(gzip)||gzip.ToLower()==identity.ToLower()){return Empty();}
         for j in 0..assets.Len(){if(Conflicts(uri,assets.Get(j).uri)){return Empty();}}
-        assets.Push(new Asset{uri:uri,path:uri.AsBytes(),identity:identity,gzip:gzip,stream:mode=="stream",maximum:maximum,mediaType:mediaType});
+        var identityProof=NoIntegrity();var gzipProof=NoIntegrity();
+        if(fields.Len()==12){
+            if(version<=0){return Empty();}
+            identityProof=IntegrityFields(fields.Get(6),fields.Get(7),fields.Get(8));if(identityProof.size<0){return Empty();}
+            if(gzip!=""){gzipProof=IntegrityFields(fields.Get(9),fields.Get(10),fields.Get(11));if(gzipProof.size<0){return Empty();}}
+            else if(fields.Get(9)!="-"||fields.Get(10)!="-"||fields.Get(11)!="-"){return Empty();}
+        }
+        assets.Push(new Asset{uri:uri,path:uri.AsBytes(),identity:identity,gzip:gzip,stream:mode=="stream",maximum:maximum,mediaType:mediaType,identityProof:identityProof,gzipProof:gzipProof});
+    }
+    // Proof paths are never public representations, even through another alias.
+    for i in 0..assets.Len(){
+        const a=assets.Get(i);const proofs:List<Integrity> = List.New();proofs.Push(a.identityProof);proofs.Push(a.gzipProof);
+        for k in 0..proofs.Len(){const p=proofs.Get(k);if(p.size<0){continue;}const path=p.sidecar.ToLower();
+            for j in 0..assets.Len(){const b=assets.Get(j);if(path==b.identity.ToLower()||path==b.gzip.ToLower()){return Empty();}
+                if(path==b.identityProof.sidecar.ToLower()&&(p.root!=b.identityProof.root||p.size!=b.identityProof.size)){return Empty();}
+                if(path==b.gzipProof.sidecar.ToLower()&&(p.root!=b.gzipProof.root||p.size!=b.gzipProof.size)){return Empty();}
+            }
+        }
     }
     return new Catalog{valid:true,version:version,entries:assets};
 }
