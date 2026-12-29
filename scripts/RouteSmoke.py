@@ -66,7 +66,7 @@ def main():
                 (['--route',f'LOCALHOST|/|{second}'],b'duplicate route'),
                 (['--route',f'localhost|/bad/|{second}'],b'invalid route'),
                 (['--route','localhost|/bad|example.com:80'],b'invalid route'),
-                (['--route',f'localhost|/bad|{second}','--rate','1','--burst','1'],b'multi-route rate'),
+                (['--route',f'localhost|/bad|{second}|0|1'],b'invalid route rate'),
                 (['--route',f'localhost|/bad|{second}','--origin-pool','17'],b'total idle'),
                 (['--listen','127.0.0.1:12345','--route','localhost|/bad|127.0.0.1:012345'],b'self upstream'),
                 (sum((['--route',f'h{i}.local|/|{second}'] for i in range(8)),[]),b'at most 8'),

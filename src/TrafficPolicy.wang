@@ -108,6 +108,17 @@ pub class RoutePolicy {
         return true;
     }
 
+    // Aggregate an already-decided route admission without consuming tokens
+    // in this counter-only policy. Never use this to make an access decision.
+    pub fn RecordAdmissionOutcome(decision:int32)->bool{
+        if(decision!=Allowed&&decision!=RateLimited&&decision!=InvalidTime&&decision!=InvalidPolicy){self.invalidMetrics=SaturatingAdd(self.invalidMetrics,1);return false;}
+        self.requests=SaturatingAdd(self.requests,1);
+        if(decision==Allowed){self.admitted=SaturatingAdd(self.admitted,1);}
+        else if(decision==RateLimited){self.limited=SaturatingAdd(self.limited,1);}
+        else if(decision==InvalidTime){self.clockErrors=SaturatingAdd(self.clockErrors,1);}
+        else{self.policyErrors=SaturatingAdd(self.policyErrors,1);}
+        return true;
+    }
     // Explicit rejection without an Admit call (only once for a known route).
     // A rate-limited attempt is already recorded; never double-count it.
     // This metric does not mutate the bucket or last admission decision.

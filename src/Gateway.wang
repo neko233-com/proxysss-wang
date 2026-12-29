@@ -59,6 +59,7 @@ fn NewPool(capacity:int32)->OriginPool{
 // multiple virtual routes use the same origin address.
 class Route {
     pool:OriginPool;
+    policy:traffic.RoutePolicy;
     upstream:string;
     upstreamBytes:bytes;
     hostName:string;
@@ -72,9 +73,9 @@ fn CanonicalEndpoint(endpoint:string)->string{
 fn RouteValid(host:string,path:string,upstream:string)->bool{
     return Loopback(upstream,false)&&HostValid(host)&&frames.ValidPath(path.AsBytes())&&!path.Contains("?")&&(path=="/"||!path.EndsWith("/"));
 }
-fn NewRoute(host:string,path:string,upstream:string,poolCapacity:int32)->Route{
+fn NewRoute(host:string,path:string,upstream:string,poolCapacity:int32,rate:int64,burst:int64,now:int64)->Route{
     const endpoint=CanonicalEndpoint(upstream);
-    return new Route{pool:NewPool(poolCapacity),upstream:endpoint,upstreamBytes:endpoint.AsBytes(),hostName:host,pathPrefix:path,host:host.AsBytes(),path:path.AsBytes()};
+    return new Route{pool:NewPool(poolCapacity),policy:traffic.NewRoutePolicy(rate*1000,burst,now),upstream:endpoint,upstreamBytes:endpoint.AsBytes(),hostName:host,pathPrefix:path,host:host.AsBytes(),path:path.AsBytes()};
 }
 class Gateway {
     routes:List<Route>;
@@ -275,7 +276,10 @@ class Slot {
                 if(prefix<0||self.carryLength<0||self.carryLength>self.carry.Len()||(self.frame.connectionClose&&self.carryLength>0)){self.Error(config,provider,400,now);return true;}
             }
             if(config.policyOn){
-                if(!config.policy.Admit(now)){if(config.policy.LastDecision()==traffic.RateLimited){self.Error(config,provider,429,now);}else{self.Error(config,provider,503,now);}return true;}
+                const policy=config.routes.Get(self.routeIndex).policy;
+                const allowed=policy.Admit(now);const decision=policy.LastDecision();
+                config.policy.RecordAdmissionOutcome(decision);
+                if(!allowed){if(decision==traffic.RateLimited){self.Error(config,provider,429,now);}else{self.Error(config,provider,503,now);}return true;}
                 self.admitted=true;self.admittedAt=now;config.policy.RecordRequestBytes(prefix as int64);
             }
             if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[self.frame.bodyOffset+prefix+i];}}else{self.carryLength=0;}
@@ -437,21 +441,27 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
         if(tlsName==""||tlsCa==""||serial||originPool>0||routeSpecs.Len()>0||capacity>16){Fail("TLS requires explicit name/CA, event mode, one route, no pool, <=16 slots");return;}
         if(!provider.Configure(tlsName,tlsCa,capacity)){Fail("TLS unavailable or invalid configuration; use explicit native TLS event binary");return;}
     }
-    const policyOn=rate>0||metricsMs>0;
+    var policyOn=rate>0||metricsMs>0;
     if(serial&&(originPool>0||policyOn)){Fail("origin pool and traffic policy require event mode");return;}
-    const policy=traffic.NewRoutePolicy(rate*1000,burst,Time.NowUs()/1000);if(!policy.Valid()){Fail("invalid traffic policy");return;}
-    if(routeSpecs.Len()>0&&rate>0){Fail("multi-route rate policy not supported; use separate instances");return;}
+    const policy=traffic.NewRoutePolicy(0,0,Time.NowUs()/1000);if(!policy.Valid()){Fail("invalid traffic policy");return;}
     if((routeSpecs.Len()+1)*originPool>32){Fail("total idle origin pool capacity must be <=32");return;}
     listen=CanonicalEndpoint(listen);
     const routes:List<Route> = List.New();
-    routes.Push(NewRoute(host,prefix,upstream,originPool));
+    routes.Push(NewRoute(host,prefix,upstream,originPool,rate,burst,Time.NowUs()/1000));
     for i in 0..routeSpecs.Len(){
-        const fields=routeSpecs.Get(i).Split("|");if(fields.Len()!=3){Fail("route must be HOST|PATH|UPSTREAM");return;}
+        const fields=routeSpecs.Get(i).Split("|");if(fields.Len()!=3&&fields.Len()!=5){Fail("route must be HOST|PATH|UPSTREAM[|RATE|BURST]");return;}
         const routeHost=fields.Get(0).ToLower();const routePath=fields.Get(1);const endpoint=fields.Get(2);
         if(!RouteValid(routeHost,routePath,endpoint)){Fail("invalid route host, path or loopback upstream");return;}
         for j in 0..routes.Len(){const previous=routes.Get(j);if(previous.hostName==routeHost&&previous.pathPrefix==routePath){Fail("duplicate route host/path");return;}}
-        routes.Push(NewRoute(routeHost,routePath,endpoint,originPool));
+        var routeRate=rate;var routeBurst=burst;
+        if(fields.Len()==5){routeRate=Decimal(fields.Get(3),1000000);routeBurst=Decimal(fields.Get(4),1000000);}
+        if(routeRate<0||routeBurst<0||(routeRate==0)!=(routeBurst==0)){Fail("invalid route rate/burst");return;}
+        if(routeRate>0){policyOn=true;}
+        const route=NewRoute(routeHost,routePath,endpoint,originPool,routeRate,routeBurst,Time.NowUs()/1000);
+        if(!route.policy.Valid()){Fail("invalid route policy");return;}
+        routes.Push(route);
     }
+    if(serial&&policyOn){Fail("traffic policy requires event mode");return;}
     for i in 0..routes.Len(){if(routes.Get(i).upstream==listen){Fail("self upstream");return;}}
     const listener=Net.TcpListen(listen);
     const bound=Net.LocalAddr(listener);for i in 0..routes.Len(){if(bound==routes.Get(i).upstream){Net.Close(listener);Fail("self upstream");return;}}

@@ -6,7 +6,7 @@
 | `Frame.CopyInput(source, offset, count)` | Copy only a bounded transport window into frame-owned input; used by opt-in TLS comparison lane. | 有界复制传输窗口到连接槽自有输入缓冲；用于可选 TLS 比较通道。 |
 | `Frame.Parse(end, request, headResponse)` | Validate ASCII metadata and framing in place. | 原地校验 ASCII 首部、边界与消息长度。 |
 | `Frames.ValidPath(path)` | Validate canonical ASCII path for route configuration. | 校验路由配置中的规范 ASCII 路径。 |
-| `--route` (host/path/upstream) | Up to 8 fixed routes including default, exact host + longest path segment prefix; bounded separate origin pools, multi-route rate configuration rejected. | 最多 8 条固定路由（含默认），精确 Host 与最长路径段匹配，独立有界上游连接池，多路由限流配置明确拒绝。 |
+| `--route` (host/path/upstream) | Up to 8 fixed routes including default, exact host + longest path segment prefix; bounded separate origin pools, independent route rate/burst overrides. | 最多 8 条固定路由（含默认），精确 Host 与最长路径段匹配，独立有界上游连接池，各路由独立限流，可覆盖速率/突发容量。 |
 | `Frame.Matches(host, prefix)` | Match exact case-insensitive host and path segment boundary. | 匹配不区分大小写的 Host 与路径段边界。 |
 | `Frame.Encode(request, upstream, forwardedProto)` | Rewrite origin Host, strip hop and spoofable request identity headers, and retain end-to-end multiplicity. | 重写上游 Host，移除逐跳及不可信请求身份首部，保留端到端重复首部。 |
 | `Frame.StartRead(request, headResponse)` / `ReadStep(conn)` | Reset input state; take at most one bounded nonblocking read. Request surplus is carried by the slot, never mixed with origin response. | 重置输入状态，每步执行至多一次有界非阻塞读取；请求多余字节由连接槽独立保留。 |
@@ -32,6 +32,7 @@ Step results: `1` complete, `0` positive progress, `-1` would block, `-2` failur
 | `TrafficPolicy.NewRoutePolicy(rateMilliPerSecond, burst, startMs)` | Construct fixed-route token bucket and scalar counters. | 创建固定路由令牌桶和标量计数器。 |
 | `RoutePolicy.Admit(nowMs)` / `LastDecision()` | Decide once using trusted monotonic milliseconds and expose the outcome. | 使用可信单调毫秒时钟作单次放行判断并返回结果。 |
 | `RoutePolicy.RetryAfterMs()` | Exact positive wait for limited request; 0 after admission, -1 invalid. CLI integer rate yields exact Retry-After: 1. | 限流时返回准确的正数等待时间，放行返回 0，无效返回 -1；CLI 整数速率时 HTTP 429 输出精确 Retry-After: 1。 |
+| `RoutePolicy.RecordAdmissionOutcome(decision)` | Aggregate an already decided route outcome without charging a shared bucket. | 汇总已决策路由结果，不消耗共享令牌。 |
 | `RoutePolicy.RecordRequestBytes(amount)` | Count actual admitted decoded body bytes and reject negative amount. | 统计已放行实际解码请求体字节，拒绝负数。 |
 | `RoutePolicy.Complete(statusCode, amount)` | Count an admitted fully sent response's status and body bytes. | 统计已放行且完整发送响应的状态及响应体字节。 |
 | `RoutePolicy.RecordCompletionLatency(elapsedMs)` / `RecordAdmittedTimeout()` | Noncumulative latency buckets for fully sent admitted responses; timeouts count admitted deadline expiry separately. | 已放行且完整发送响应的非累积分桶延迟；另计已放行超时。 |

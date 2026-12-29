@@ -172,3 +172,16 @@ fn CompletionLatencyBucketsAndTimeouts(){
     AssertEq(p.Latency250Count(),2);AssertEq(p.Latency1000Count(),2);AssertEq(p.LatencySlowCount(),2);
     p.RecordAdmittedTimeout();AssertEq(p.AdmittedTimeoutCount(),1);AssertEq(p.InvalidMetricCount(),1);
 }
+
+@Test
+fn AggregateIndependentRouteDecisionsWithoutSpendingTokens(){
+    const a=traffic.NewRoutePolicy(1000,1,0);const b=traffic.NewRoutePolicy(1000,1,0);
+    const total=traffic.NewRoutePolicy(0,0,0);
+    Assert(a.Admit(0));Assert(total.RecordAdmissionOutcome(a.LastDecision()));
+    Assert(!a.Admit(0));Assert(total.RecordAdmissionOutcome(a.LastDecision()));
+    Assert(b.Admit(0));Assert(total.RecordAdmissionOutcome(b.LastDecision()));
+    Assert(!b.Admit(0));Assert(total.RecordAdmissionOutcome(b.LastDecision()));
+    Assert(!total.RecordAdmissionOutcome(999));total.Reject();
+    AssertEq(total.RequestCount(),5);AssertEq(total.AdmittedCount(),2);AssertEq(total.RateLimitedCount(),2);AssertEq(total.RejectedCount(),1);AssertEq(total.InvalidMetricCount(),1);
+    AssertEq(total.RetryAfterMs(),-1);AssertEq(a.RemainingMicroTokens(),0);AssertEq(b.RemainingMicroTokens(),0);
+}
