@@ -512,3 +512,25 @@ Exact same-run baseline mean21,322→candidate27,924 active msgs/s (+31.0%), CPU
 ## Fixed UDP actual Mac and Linux x64 correctness
 
 Wang public core `38a40195b2ddb277d152f3b6b04ed106d54f023d`; frozen compiler SHA256 `c3e76169163577aac536b6d98ed5866ab416774282fdf1ddf85927a28afb1c8f` unchanged before/after. Native static Linux x64 relay ELF `3a9cf650cd9ef1cb02ce3d6d0cfc936c98477bbacb2903e4da3ec2711c4154e9`; independent Go source/ELF `8ff98614ea7522379f61fc6dc02c06d8e2c7957d5ae29e73ecde3e1c0c721e4a` / `02058ec40f7c93de8c649b99c847ada4ff7ff35916dc435a63394dd7b6376286`; independent Mac Python source `b051b0fa497631ba905798fcbf4cd3b47c01733da11a1a592ca7ade949f00886`. Strict policy VM/native3/3 each. Both independent actual socket fixtures passed max4096/empty datagrams, exact disjoint association source endpoints and packets, wrong source, oversized client/origin, excess/missing reply credit, origin-as-client and capacity denied, finite quarantine holds old upstream ports while late replies cannot forward, new admission after reclaim, explicit operator marker terminates and gateway/upstream ports rebind, marker preserved. Each metrics: forwarded7 replied7 oversized2 denied4 capacity_drops2 send_drops0. Linux Kiri cached Ubuntu x64, 1CPU/128MiB, network-none with loopback, 25s hard cap, owned scratch/child/container removed. This is a bounded functional gate, not sustained UDP throughput, protocol authentication, service push or public/QUIC/DTLS readiness.
+
+## Fixed UDP mixed persistent peers: matched Go reference
+
+Exact current proxy UDP implementation from `0c24d0a7a361b66a9d470ca201969fbe8ebec274` (checkout `649dd805f926b73995d8798306294dc70e800cd2`, skills-only difference). Frozen local Wang compiler `6a3957627dcaf65178162684a50709b2ba6069e72b6841bc3506f72cfb24b905` unchanged before/after, static x64 relay ELF `01050cd838e03793d12d465dd25b5a4d8373d546053aa4534f6fa5a044f10576`; Go source/ELF `cd8310f988c9eae9f56cafb92751beb3ea166a6f20717220da9272160db4f045` /`225f3ce71dd6e86d6fbb4db406469ab8d1d9f0fd9be7966a65842fc1edc9551e`. Local compiler artifact hash, not exact source commit attestation, incorporates UDP core. Kiri cached Ubuntu Linux x64 emulated, network-none loopback, 2 CPU/384 MiB, 300 MiB safety stop, hard timeout75s, 0.5s warmup then 8s measured each, mirrored Go→Wang then Wang→Go.
+
+32 exact established peers, 27 idle + 4 low 10 Hz + 1 active synchronous 64-byte datagram echo. Each message contains exact client ID and sequence, source gateway must match; no retry, dropping responses invalidates sample. Independent Go origin tracks exact per-client upstream endpoints and rejects changes throughout lane including all 27 post-measure idle probes. Minimal Go relay reference fixed loopback IPv4 upstream, 32 dedicated per-peer sockets, max4096 packets/truncation rejection, exact response source plus capped packet/byte credit, goroutine per upstream; does not implement expiry/quarantine outside the measured <30s association lifetime. This is matching measured semantics, not equivalent whole production functionality. Separate correctness fixtures above exercise finite quarantine, negative source, malformed packets, capacity and marker cleanup.
+
+| Mode/round | Active exact msgs | Active msgs/s | Active P99 ms | Low exact msgs | Low P99 ms | Errors | CPU s (% one core) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 298,783 | 37,347 | .129 | 320 | .535 | 0 | 3.35 (41.9%) |
+| Wang R1 | 186,921 | 23,364 | .102 | 320 | .225 | 0 | 6.55 (81.9%) |
+| Wang R2 | 208,830 | 26,102 | .083 | 320 | .287 | 0 | 6.36 (79.5%) |
+| Go R2 | 335,883 | 41,982 | .084 | 320 | .395 | 0 | 3.58 (44.7%) |
+
+| Mode/round | FD before / peak / after measurement (live) | RSS KiB before / peak / after measurement |
+|---|---|---|
+| Go R1 | 13 / 45 / 45 | 10,160 / 10,272 / 10,272 |
+| Wang R1 | 10 / 42 / 42 | 5,328 / 5,344 / 5,344 |
+| Wang R2 | 10 / 42 / 42 | 5,328 / 5,344 / 5,344 |
+| Go R2 | 13 / 45 / 45 | 10,092 / 12,264 / 12,264 |
+
+All post-idle source probes exact; zero errors/OOM or other cgroup memory events, no safety stop. Live FDs retained by design until process exit; all child processes/container/scratch cleaned. Wang mean24,733 active msgs/s vs Go39,664 (-37.6%), CPU80.7% vs43.3%, active/low P99 no worse this sample, lower RSS. UDP active throughput gate remains FAILED; no extrapolation to TCP/HTTP/TLS/physical hosts or public massive concurrency. Next eliminate repeated readiness record serialization and unchanged-clock table scans, retaining monotonic expiry and exact source/credit.
