@@ -78,9 +78,9 @@ class ReloadState{
 class Observer{
     enabled:bool;nextId:int64;state:string;stateAt:int64;
     fn Id()->int64{if(!self.enabled||self.nextId==9223372036854775807){return 0;}self.nextId+=1;return self.nextId;}
-    fn Outcome(id:int64,status:int32,reason:string,elapsed:int64,bodyBytes:int64){
+    fn Outcome(id:int64,status:int32,reason:string,elapsed:int64,bodyBytes:int64,manifestVersion:int64){
         if(!self.enabled||id<=0){return;}
-        const record=Json.Object();Json.Set(record,"kind",Json.FromString("request_outcome"));Json.Set(record,"id",Json.FromI64(id));Json.Set(record,"status",Json.FromI64(status as int64));Json.Set(record,"reason",Json.FromString(reason));Json.Set(record,"elapsed_ms",Json.FromI64(Math.Imax(0,elapsed)));Json.Set(record,"body_bytes_sent",Json.FromI64(bodyBytes));Sys.OsStdioWrite("stderr",Json.Stringify(record)+"\n");
+        const record=Json.Object();Json.Set(record,"kind",Json.FromString("request_outcome"));Json.Set(record,"id",Json.FromI64(id));Json.Set(record,"status",Json.FromI64(status as int64));Json.Set(record,"reason",Json.FromString(reason));Json.Set(record,"elapsed_ms",Json.FromI64(Math.Imax(0,elapsed)));Json.Set(record,"body_bytes_sent",Json.FromI64(bodyBytes));if(manifestVersion>0){Json.Set(record,"manifest_version",Json.FromI64(manifestVersion));}Sys.OsStdioWrite("stderr",Json.Stringify(record)+"\n");
     }
     fn Readiness(state:string,active:int32,now:int64,force:bool){
         if(!self.enabled){return;}if(!force&&state==self.state&&now<self.stateAt+1000){return;}
@@ -89,16 +89,16 @@ class Observer{
     }
 }
 class Slot{
-    socket:int64;frame:frames.Frame;header:bytes;body:bytes;at:int32;bodyAt:int32;phase:int32;deadline:int64;id:int64;started:int64;status:int32;reader:streams.Reader;streaming:bool;streamIdle:int64;streamAbsolute:int64;
+    socket:int64;frame:frames.Frame;header:bytes;body:bytes;at:int32;bodyAt:int32;phase:int32;deadline:int64;id:int64;started:int64;status:int32;reader:streams.Reader;streaming:bool;streamIdle:int64;streamAbsolute:int64;manifestVersion:int64;mediaType:string;
     fn Close(observer:Observer,now:int64,reason:string){if(self.socket>0){Net.Close(self.socket);var total=self.bodyAt as int64;var why=reason;
         if(self.streaming){total=self.reader.sent;if(!self.reader.Close()&&why=="completed"){why="asset_close_error";}}
-        observer.Outcome(self.id,self.status,why,now-self.started,total);}self.streaming=false;self.socket=-1;self.phase=0;self.header=Bytes.New(0);self.body=Bytes.New(0);self.id=0;}
-    fn Begin(socket:int64,now:int64,observer:Observer){self.socket=socket;self.id=observer.Id();self.started=now;self.status=0;self.bodyAt=0;self.streaming=false;Net.TcpSetNonblocking(socket,true);self.frame.StartRead(true,false);self.phase=1;self.deadline=now+2500;}
+        observer.Outcome(self.id,self.status,why,now-self.started,total,self.manifestVersion);}self.streaming=false;self.socket=-1;self.phase=0;self.header=Bytes.New(0);self.body=Bytes.New(0);self.id=0;}
+    fn Begin(socket:int64,now:int64,observer:Observer){self.socket=socket;self.id=observer.Id();self.started=now;self.status=0;self.bodyAt=0;self.streaming=false;self.manifestVersion=0;self.mediaType=manifests.DefaultMediaType;Net.TcpSetNonblocking(socket,true);self.frame.StartRead(true,false);self.phase=1;self.deadline=now+2500;}
     fn Reply(status:int32,count:int64,start:int64,size:int64,head:bool,body:bytes,now:int64,gzip:bool,tag:string){
         var extra="";if(status==206){extra="Content-Range: bytes "+ToString(start)+"-"+ToString(start+count-1)+"/"+ToString(size)+"\r\n";}
         if(status==416){extra="Content-Range: bytes */"+ToString(size)+"\r\n";}
         if(status==405){extra+="Allow: GET, HEAD\r\n";}
-        var mime="";if(status==200||status==206||status==304){mime="Content-Type: application/octet-stream\r\n";if(gzip){mime+="Content-Encoding: gzip\r\n";}}
+        var mime="";if(status==200||status==206||status==304){mime="Content-Type: "+self.mediaType+"\r\n";if(gzip){mime+="Content-Encoding: gzip\r\n";}}
         var accept="bytes";if(gzip){accept="none";}
         var cache="no-store";if(tag!=""){cache="no-cache";extra+="ETag: "+tag+"\r\n";}
         var length="Content-Length: "+ToString(count)+"\r\n";if(status==304){length="";}
@@ -108,9 +108,9 @@ class Slot{
     fn Prepare(host:bytes,path:string,gzipPath:string,snapshot:Snapshots,streamOn:bool,catalog:manifests.Catalog,idleMs:int64,maxMs:int64,now:int64){
         var selectedIdentity=path;var selectedGzip=gzipPath;var selectedStream=streamOn;var selectedCap:int64=9223372036854775807;var route=b"/asset";
         if(catalog.valid){
-            const index=catalog.Find(self.frame,host);
+            self.manifestVersion=catalog.version;const index=catalog.Find(self.frame,host);
             if(index<0){var status:int32=404;if(self.frame.bodyLength!=0||self.frame.chunked||self.frame.used!=self.frame.bodyOffset){status=400;}self.Reply(status,0,0,0,true,Bytes.New(0),now,false,"");return;}
-            const asset=catalog.entries.Get(index);route=asset.path;selectedIdentity=asset.identity;selectedGzip=asset.gzip;selectedStream=true;selectedCap=asset.maximum;
+            const asset=catalog.entries.Get(index);route=asset.path;selectedIdentity=asset.identity;selectedGzip=asset.gzip;selectedStream=true;selectedCap=asset.maximum;self.mediaType=asset.mediaType;
         }
         const req=Policy(self.frame,host,route);if(req.status!=200){self.Reply(req.status,0,0,0,true,Bytes.New(0),now,false,"");return;}
         if(!snapshot.enabled&&(req.noneMatch!=""||req.ifRange!="")){self.Reply(400,0,0,0,true,Bytes.New(0),now,false,"");return;}
@@ -187,21 +187,43 @@ fn CheckHeld(path:string,gzip:bool)->bool{
 fn AvailableAssets(catalog:manifests.Catalog)->int32{
     var count:int32=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(CheckHeld(a.identity,false)&&(a.gzip==""||CheckHeld(a.gzip,true))){count+=1;}}return count;
 }
+fn ManifestBytes(path:string)->bytes{
+    if(!FileValid(FileStat(path))){return b"";}const result=Sys.FsReadByteRange(path,0,manifests.MaximumBytes+1);if(!Result.IsOk(result)){return b"";}
+    const raw=Result.UnwrapOr(result,b"");if(raw.Len()<1||raw.Len()>manifests.MaximumBytes){return b"";}return raw;
+}
+fn ManifestDigest(raw:bytes)->string{return Crypto.Sha256Hex(Crypto.HexEncode(raw));}
+class ManifestReloadState{
+    lastDigest:string;fault:string;
+    fn Reject(reason:string){if(self.fault!=reason){self.fault=reason;Sys.OsStdioWrite("stderr","manifest reload rejected reason="+reason+"\n");}}
+    fn Poll(path:string,marker:string,currentVersion:int64)->manifests.Catalog{
+        const raw=ManifestBytes(path);if(raw.Len()==0){self.Reject("descriptor_unavailable");return manifests.Empty();}
+        const digest=ManifestDigest(raw);if(digest==self.lastDigest){return manifests.Empty();}self.lastDigest=digest;self.fault="";
+        const next=manifests.Parse(raw);if(!next.valid||next.version<=0||!next.Controls(path,marker)){self.Reject("descriptor_policy");return manifests.Empty();}
+        if(next.version<=currentVersion){self.Reject("stale_version");return manifests.Empty();}
+        if(AvailableAssets(next)!=next.entries.Len()){self.Reject("representation_unavailable");return manifests.Empty();}
+        // Re-read exact bounded bytes after all representations are admitted;
+        // reject an observed superseded candidate; an external change after
+        // this last read is considered on the next poll, not atomically locked.
+        const finalBytes=ManifestBytes(path);if(finalBytes.Len()!=raw.Len()||ManifestDigest(finalBytes)!=digest){self.Reject("descriptor_superseded");return manifests.Empty();}
+        Sys.OsStdioWrite("stderr","manifest reload committed version="+ToString(next.version)+"\n");return next;
+    }
+}
 fn StaticFail(check:bool,reason:string){if(check){configReport.Fail(reason);}else{Sys.OsStdioWrite("stderr",reason+"\n");os.exit(2);}}
 fn main(){
     const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var base:int32=0;if(check){base=1;}
     if((args.Len()-base<2||args.Len()-base>17)||!ValidBind(args.Get(base))){StaticFail(check,"require loopback bind and operator asset");return;}
-    const listen=args.Get(base);var identity=args.Get(base+1);var manifestPath="";var catalog=manifests.Empty();var at:int32=base+2;
+    const listen=args.Get(base);var identity=args.Get(base+1);var manifestPath="";var catalog=manifests.Empty();var initialManifestDigest="";var at:int32=base+2;
     if(identity=="--manifest"){
         if(at>=args.Len()){StaticFail(check,"manifest filename required");return;}manifestPath=args.Get(at);at+=1;identity="";
         if(!MarkerName(manifestPath)||!FileValid(FileStat(manifestPath))){StaticFail(check,"invalid asset manifest metadata");return;}
-        const result=Sys.FsReadByteRange(manifestPath,0,manifests.MaximumBytes+1);if(!Result.IsOk(result)){StaticFail(check,"asset manifest read failed");return;}
-        catalog=manifests.Parse(Result.UnwrapOr(result,b""));if(!catalog.valid){StaticFail(check,"asset manifest rejected");return;}
+        const raw=ManifestBytes(manifestPath);if(raw.Len()==0){StaticFail(check,"asset manifest read failed");return;}
+        catalog=manifests.Parse(raw);if(!catalog.valid){StaticFail(check,"asset manifest rejected");return;}initialManifestDigest=ManifestDigest(raw);
     }else if(!ValidFile(identity)||!FileValid(FileStat(identity))){StaticFail(check,"require loopback bind and operator regular cwd basename");return;}
-    var gzipPath="";var enableSnapshot=false;var streamOn=false;var idleMs:int64=2500;var maxMs:int64=3600000;var idleExplicit=false;var maxExplicit=false;var observe=false;var marker="";var reloadFile="";var drainMs:int64=3000;var drainExplicit=false;
+    var gzipPath="";var enableSnapshot=false;var streamOn=false;var manifestReload=false;var idleMs:int64=2500;var maxMs:int64=3600000;var idleExplicit=false;var maxExplicit=false;var observe=false;var marker="";var reloadFile="";var drainMs:int64=3000;var drainExplicit=false;
     while(at<args.Len()){
         const option=args.Get(at);at+=1;
-        if(option=="--snapshot"&&!enableSnapshot){enableSnapshot=true;}
+        if(option=="--manifest-reload"&&!manifestReload){manifestReload=true;}
+        else if(option=="--snapshot"&&!enableSnapshot){enableSnapshot=true;}
         else if(option=="--stream"&&!streamOn){streamOn=true;}
         else if(option=="--stream-idle-ms"&&!idleExplicit&&at<args.Len()){idleMs=Duration(args.Get(at),100,60000);at+=1;idleExplicit=true;if(idleMs<0){StaticFail(check,"invalid stream idle deadline");return;}}
         else if(option=="--stream-max-ms"&&!maxExplicit&&at<args.Len()){maxMs=Duration(args.Get(at),1000,86400000);at+=1;maxExplicit=true;if(maxMs<0){StaticFail(check,"invalid stream lifetime");return;}}
@@ -215,8 +237,9 @@ fn main(){
             const prefix=Sys.FsReadByteRange(gzipPath,0,3);if(!Result.IsOk(prefix)){StaticFail(check,"invalid gzip file access");return;}const b=Result.UnwrapOr(prefix,b"");if(b.Len()!=3||b[0]!=31||b[1]!=139||b[2]!=8){StaticFail(check,"invalid gzip magic");return;}
         }else{StaticFail(check,"unknown or duplicate static option");return;}
     }
-    if((catalog.valid&&(streamOn||enableSnapshot||gzipPath!=""||reloadFile!=""||!catalog.Controls(manifestPath,marker)||marker.ToLower()==manifestPath.ToLower()))||(streamOn&&enableSnapshot)||(!streamOn&&!catalog.valid&&(idleExplicit||maxExplicit))||(drainExplicit&&marker=="")||(marker!=""&&(marker==identity||marker==gzipPath))||(reloadFile!=""&&(!enableSnapshot||reloadFile==identity||reloadFile==gzipPath||reloadFile==marker))){StaticFail(check,"invalid static option combination");return;}
+    if((manifestReload&&(!catalog.valid||catalog.version<=0))||(catalog.valid&&(streamOn||enableSnapshot||gzipPath!=""||reloadFile!=""||!catalog.Controls(manifestPath,marker)||marker.ToLower()==manifestPath.ToLower()))||(streamOn&&enableSnapshot)||(!streamOn&&!catalog.valid&&(idleExplicit||maxExplicit))||(drainExplicit&&marker=="")||(marker!=""&&(marker==identity||marker==gzipPath))||(reloadFile!=""&&(!enableSnapshot||reloadFile==identity||reloadFile==gzipPath||reloadFile==marker))){StaticFail(check,"invalid static option combination");return;}
     if(catalog.valid&&AvailableAssets(catalog)!=catalog.entries.Len()){StaticFail(check,"asset manifest representation unavailable");return;}
+    if(manifestReload){const latest=ManifestBytes(manifestPath);if(latest.Len()==0||ManifestDigest(latest)!=initialManifestDigest){StaticFail(check,"asset manifest changed during startup");return;}}
     var snapshot=new Snapshots{enabled:enableSnapshot,identity:EmptyCapture(),gzip:EmptyCapture(),version:0,gzipPath:gzipPath};
     if(enableSnapshot){
         snapshot.identity=CaptureFile(identity,false);if(!snapshot.identity.ok){StaticFail(check,"snapshot requires bounded stable identity bytes");return;}
@@ -225,7 +248,7 @@ fn main(){
     if(check){
         if(!catalog.valid&&!enableSnapshot&&!streamOn&&!Accessible(identity)){StaticFail(check,"static identity access unavailable");return;}
         const report=configReport.Begin("static");Json.Set(report,"slots",Json.FromI64(4));Json.Set(report,"streaming",Json.FromBool(streamOn));if(!streamOn&&!catalog.valid){Json.Set(report,"maximum_body_bytes",Json.FromI64(ranges.MaximumWindow));}Json.Set(report,"snapshot",Json.FromBool(enableSnapshot));Json.Set(report,"snapshot_verified",Json.FromBool(enableSnapshot));Json.Set(report,"gzip_variant",Json.FromBool(gzipPath!=""));Json.Set(report,"observe",Json.FromBool(observe));Json.Set(report,"drain",Json.FromBool(marker!=""));Json.Set(report,"would_drain_immediately",Json.FromBool(marker!=""&&!configReport.Absent(marker)));
-        if(catalog.valid){var streamingRoutes:int64=0;var gzipRoutes:int64=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(a.stream){streamingRoutes+=1;}if(a.gzip!=""){gzipRoutes+=1;}}Json.Set(report,"manifest_verified",Json.FromBool(true));Json.Set(report,"asset_routes",Json.FromI64(catalog.entries.Len() as int64));Json.Set(report,"stream_routes",Json.FromI64(streamingRoutes));Json.Set(report,"gzip_routes",Json.FromI64(gzipRoutes));Json.Set(report,"gzip_variant",Json.FromBool(gzipRoutes>0));Json.Set(report,"held_reader_verified",Json.FromBool(true));Json.Set(report,"streaming",Json.FromBool(true));Json.Set(report,"stream_window_bytes",Json.FromI64(65536));Json.Set(report,"stream_idle_ms",Json.FromI64(idleMs));Json.Set(report,"stream_max_ms",Json.FromI64(maxMs));}
+        if(catalog.valid){var streamingRoutes:int64=0;var gzipRoutes:int64=0;var typedRoutes:int64=0;for i in 0..catalog.entries.Len(){const a=catalog.entries.Get(i);if(a.stream){streamingRoutes+=1;}if(a.gzip!=""){gzipRoutes+=1;}if(a.mediaType!=manifests.DefaultMediaType){typedRoutes+=1;}}Json.Set(report,"manifest_verified",Json.FromBool(true));Json.Set(report,"manifest_reload",Json.FromBool(manifestReload));Json.Set(report,"manifest_version",Json.FromI64(catalog.version));Json.Set(report,"asset_routes",Json.FromI64(catalog.entries.Len() as int64));Json.Set(report,"stream_routes",Json.FromI64(streamingRoutes));Json.Set(report,"gzip_routes",Json.FromI64(gzipRoutes));Json.Set(report,"typed_routes",Json.FromI64(typedRoutes));Json.Set(report,"gzip_variant",Json.FromBool(gzipRoutes>0));Json.Set(report,"held_reader_verified",Json.FromBool(true));Json.Set(report,"streaming",Json.FromBool(true));Json.Set(report,"stream_window_bytes",Json.FromI64(65536));Json.Set(report,"stream_idle_ms",Json.FromI64(idleMs));Json.Set(report,"stream_max_ms",Json.FromI64(maxMs));}
         if(streamOn){
             const reader=streams.Open(identity);if(!reader.Valid()){StaticFail(check,"held identity open failed");return;}if(!reader.Close()){StaticFail(check,"held identity close failed");return;}
             if(gzipPath!=""){const gzip=streams.Open(gzipPath);if(!gzip.Valid()){StaticFail(check,"held gzip open failed");return;}const magic=gzip.GzipMagic();const closed=gzip.Close();if(!magic||!closed){StaticFail(check,"held gzip check failed");return;}}
@@ -242,8 +265,8 @@ fn main(){
     }
     const listener=Net.TcpListen(listen);if(listener<=0){os.exit(2);}Net.TcpSetNonblocking(listener,true);
     const host=Net.LocalAddr(listener);Sys.OsStdioWrite("stdout","ready "+host+"\n");
-    const slots:List<Slot> =List.New();for i in 0..4{slots.Push(new Slot{socket:-1,frame:frames.NewHeaderOnly(),header:Bytes.New(0),body:Bytes.New(0),at:0,bodyAt:0,phase:0,deadline:0,id:0,started:0,status:0,reader:streams.Empty(),streaming:false,streamIdle:0,streamAbsolute:0});}
-    const hostBytes=host.AsBytes();const observer=new Observer{enabled:observe,nextId:0,state:"",stateAt:0};var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextHealth:int64=0;var available=true;var availableAssets:int32=0;var nextReload:int64=0;const reloadState=new ReloadState{lastDigest:"",fault:"",quiet:false};
+    const slots:List<Slot> =List.New();for i in 0..4{slots.Push(new Slot{socket:-1,frame:frames.NewHeaderOnly(),header:Bytes.New(0),body:Bytes.New(0),at:0,bodyAt:0,phase:0,deadline:0,id:0,started:0,status:0,reader:streams.Empty(),streaming:false,streamIdle:0,streamAbsolute:0,manifestVersion:0,mediaType:manifests.DefaultMediaType});}
+    const hostBytes=host.AsBytes();const observer=new Observer{enabled:observe,nextId:0,state:"",stateAt:0};var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextHealth:int64=0;var available=true;var availableAssets:int32=0;var nextReload:int64=0;const reloadState=new ReloadState{lastDigest:"",fault:"",quiet:false};const manifestState=new ManifestReloadState{lastDigest:initialManifestDigest,fault:""};var nextManifest:int64=0;
     while(true){
         const now=Time.NowUs()/1000;
         if(!draining&&marker!=""&&now>=nextDrain){
@@ -256,6 +279,7 @@ fn main(){
             }else{nextDrain=now+100;}
         }
         if(draining&&now>=drainDeadline){var forced:int32=0;for i in 0..4{const s=slots.Get(i);if(s.phase!=0){forced+=1;s.Close(observer,now,"forced_drain");}}observer.Readiness("stopped",0,now,true);Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;}
+        if(!draining&&manifestReload&&now>=nextManifest){const candidate=manifestState.Poll(manifestPath,marker,catalog.version);if(candidate.valid){catalog=candidate;nextHealth=0;}nextManifest=now+500;}
         if(!draining&&reloadFile!=""&&now>=nextReload){const candidate=reloadState.Poll(reloadFile,marker,snapshot.version);if(candidate.enabled){snapshot=candidate;gzipPath=snapshot.gzipPath;}nextReload=now+500;}
         var active:int32=0;
         for i in 0..4{

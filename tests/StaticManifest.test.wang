@@ -21,3 +21,24 @@ fn RejectManifestAmbiguity(){
     var rows="";for i in 0..16{rows+="asset=/id"+ToString(i)+"|A.bin|-|bounded|9\n";}Assert(Catalog(rows).valid);Assert(!Catalog(rows+"asset=/extra|A.bin|-|bounded|9\n").valid);
     const control=Catalog("asset=/a|stop.marker|-|stream|100\n");Assert(control.valid);Assert(!control.Controls("catalog.txt","STOP.MARKER"));
 }
+
+@Test
+fn VersionedDescriptor(){
+    const row="asset=/a|A.bin|-|bounded|9\n";
+    const v1=Catalog(row);Assert(v1.valid);AssertEq(v1.version,0);
+    const v2=manifests.Parse(("STATIC-MANIFEST/2\nversion=7\n"+row).AsBytes());Assert(v2.valid);AssertEq(v2.version,7);
+    const high=manifests.Parse(("STATIC-MANIFEST/2\nversion=9223372036854775807\n"+row).AsBytes());Assert(high.valid);AssertEq(high.version,9223372036854775807 as int64);
+    const values:List<string> = List.New();values.Push("0");values.Push("-1");values.Push("01");values.Push("9223372036854775808");values.Push("1x");values.Push("");
+    for i in 0..values.Len(){Assert(!manifests.Parse(("STATIC-MANIFEST/2\nversion="+values.Get(i)+"\n"+row).AsBytes()).valid);}
+    Assert(!manifests.Parse(("STATIC-MANIFEST/2\n"+row).AsBytes()).valid);Assert(!manifests.Parse(("STATIC-MANIFEST/2\nversion=2\nversion=3\n"+row).AsBytes()).valid);Assert(!manifests.Parse(b"STATIC-MANIFEST/2\nversion=2\n").valid);
+}
+
+@Test
+fn ExplicitMediaType(){
+    const base="asset=/a|A.bin|-|bounded|9";
+    const ordinary=Catalog(base+"\n");Assert(ordinary.valid);AssertEq(ordinary.entries.Get(0).mediaType,"application/octet-stream");
+    const valid:List<string> = List.New();valid.Push("application/json");valid.Push("application/wasm");valid.Push("application/javascript");valid.Push("text/css");valid.Push("image/png");valid.Push("font/woff2");valid.Push("model/gltf-binary");valid.Push("audio/ogg");
+    for i in 0..valid.Len(){const media=valid.Get(i);const c=Catalog(base+"|"+media+"\n");Assert(c.valid);AssertEq(c.entries.Get(0).mediaType,media);}
+    const bad:List<string> = List.New();bad.Push("");bad.Push("Text/plain");bad.Push("text/html");bad.Push("image/svg+xml");bad.Push("text/plain; charset=utf-8");bad.Push("application/x-unknown");bad.Push("text/plain ");bad.Push("text/plain\r\nX-Injected: yes");
+    for i in 0..bad.Len(){Assert(!Catalog(base+"|"+bad.Get(i)+"\n").valid);}
+}

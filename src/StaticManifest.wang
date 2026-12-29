@@ -3,9 +3,10 @@ import "Frames.wang" as frames;
 import "StaticRange.wang" as ranges;
 pub const MaximumBytes:int64=8192;
 pub const MaximumAssets:int32=16;
-pub class Asset{uri:string;path:bytes;identity:string;gzip:string;stream:bool;maximum:int64;}
+pub const DefaultMediaType:string="application/octet-stream";
+pub class Asset{uri:string;path:bytes;identity:string;gzip:string;stream:bool;maximum:int64;mediaType:string;}
 pub class Catalog{
-    valid:bool;entries:List<Asset>;
+    valid:bool;version:int64;entries:List<Asset>;
     pub fn Find(frame:frames.Frame,host:bytes)->int32{
         if(!self.valid||frame.data[frame.pathEnd]!=32){return -1;}
         for i in 0..self.entries.Len(){const asset=self.entries.Get(i);if(frame.pathEnd-frame.pathStart==asset.path.Len()&&frame.Matches(host,asset.path)){return i;}}
@@ -18,7 +19,7 @@ pub class Catalog{
         return true;
     }
 }
-pub fn Empty()->Catalog{const assets:List<Asset> = List.New();return new Catalog{valid:false,entries:assets};}
+pub fn Empty()->Catalog{const assets:List<Asset> = List.New();return new Catalog{valid:false,version:0,entries:assets};}
 fn Count(text:string)->int64{
     if(text.Len()<1||text.Len()>19){return -1;}const b=text.AsBytes();if(b[0]==48){return -1;}var n:int64=0;
     for i in 0..b.Len(){const digit=b[i]-48;if(digit<0||digit>9||n>(9223372036854775807 as int64-digit)/10){return -1;}n=n*10+digit;}return n;
@@ -33,20 +34,31 @@ pub fn Relative(path:string)->bool{
         const raw=part.AsBytes();for j in 0..raw.Len(){const c=raw[j];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
     }return true;
 }
+// Only an explicit exact operator-selected media type can become a response
+// header; no extension guessing, parameter interpolation or MIME sniffing.
+// HTML/SVG document types are intentionally not supported by this asset lane.
+pub fn MediaType(value:string)->bool{
+    return value==DefaultMediaType||value=="application/json"||value=="application/javascript"||value=="application/wasm"||value=="text/plain"||value=="text/css"||value=="image/png"||value=="image/jpeg"||value=="image/webp"||value=="image/gif"||value=="image/avif"||value=="audio/ogg"||value=="audio/mpeg"||value=="audio/wav"||value=="video/mp4"||value=="video/webm"||value=="font/woff"||value=="font/woff2"||value=="model/gltf+json"||value=="model/gltf-binary";
+}
 fn Uri(path:string)->bool{return path.Len()>1&&path.Len()<=1024&&!path.EndsWith("/")&&frames.ValidPath(path.AsBytes());}
 fn Conflicts(a:string,b:string)->bool{return a==b||a.StartsWith(b+"/")||b.StartsWith(a+"/");}
 pub fn Parse(raw:bytes)->Catalog{
     if(raw.Len()<1||raw.Len()>MaximumBytes||raw[raw.Len()-1]!=10){return Empty();}
     for i in 0..raw.Len(){if(raw[i]!=10&&(raw[i]<32||raw[i]>126)){return Empty();}}
-    const lines=raw.AsString().Split("\n");if(lines.Len()<3||lines.Len()>MaximumAssets+2||lines.Get(0)!="STATIC-MANIFEST/1"||lines.Get(lines.Len()-1)!=""){return Empty();}
+    const lines=raw.AsString().Split("\n");if(lines.Len()<3||lines.Len()>MaximumAssets+3||lines.Get(lines.Len()-1)!=""){return Empty();}
+    var first:int32=1;var version:int64=0;
+    if(lines.Get(0)=="STATIC-MANIFEST/2"){
+        if(lines.Len()<4||!lines.Get(1).StartsWith("version=")){return Empty();}const v=lines.Get(1);version=Count(v.Substr(8,(v.Len()-8) as int32));if(version<=0){return Empty();}first=2;
+    }else if(lines.Get(0)!="STATIC-MANIFEST/1"){return Empty();}
+    if(lines.Len()-first-1<1||lines.Len()-first-1>MaximumAssets){return Empty();}
     const assets:List<Asset> = List.New();
-    for i in 1..lines.Len()-1{
-        const line=lines.Get(i);if(!line.StartsWith("asset=")){return Empty();}const fields=line.Substr(6,(line.Len()-6) as int32).Split("|");if(fields.Len()!=5){return Empty();}
-        const uri=fields.Get(0);const identity=fields.Get(1);var gzip=fields.Get(2);const mode=fields.Get(3);const maximum=Count(fields.Get(4));
+    for i in first..lines.Len()-1{
+        const line=lines.Get(i);if(!line.StartsWith("asset=")){return Empty();}const fields=line.Substr(6,(line.Len()-6) as int32).Split("|");if(fields.Len()!=5&&fields.Len()!=6){return Empty();}
+        const uri=fields.Get(0);const identity=fields.Get(1);var gzip=fields.Get(2);const mode=fields.Get(3);const maximum=Count(fields.Get(4));var mediaType=DefaultMediaType;if(fields.Len()==6){mediaType=fields.Get(5);if(!MediaType(mediaType)){return Empty();}}
         if(!Uri(uri)||!Relative(identity)||maximum<=0||(mode!="bounded"&&mode!="stream")||(mode=="bounded"&&maximum>ranges.MaximumWindow)){return Empty();}
         if(gzip=="-"){gzip="";}else if(!Relative(gzip)||gzip.ToLower()==identity.ToLower()){return Empty();}
         for j in 0..assets.Len(){if(Conflicts(uri,assets.Get(j).uri)){return Empty();}}
-        assets.Push(new Asset{uri:uri,path:uri.AsBytes(),identity:identity,gzip:gzip,stream:mode=="stream",maximum:maximum});
+        assets.Push(new Asset{uri:uri,path:uri.AsBytes(),identity:identity,gzip:gzip,stream:mode=="stream",maximum:maximum,mediaType:mediaType});
     }
-    return new Catalog{valid:true,entries:assets};
+    return new Catalog{valid:true,version:version,entries:assets};
 }
