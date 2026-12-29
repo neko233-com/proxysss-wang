@@ -131,22 +131,33 @@ pub class Slot {
         if(clientReady>=16||originReady>=16){self.Fail(counters);return;}
         if(self.phase==1){if(originReady>0){self.Connect(now,counters);}return;}
         // Bounded fair order: send pending windows, then one receive by
-        // direction. A slow peer stops only its own source's reads.
+        // direction. A fresh successful read may attempt one nonblocking
+        // write directly without another readiness wake, only if this
+        // direction has not already attempted a write this step.
+        var attemptedUp=false;var attemptedDown=false;
         if(!self.upper.Empty()&&Writable(originReady)){
+            attemptedUp=true;
             const n=self.upper.Write(self.origin);if(n<=0&&n!=-1){self.Fail(counters);return;}
             if(n>0){counters.SentUp(n);self.Progress(now);}
         }
         if(!self.lower.Empty()&&Writable(clientReady)){
+            attemptedDown=true;
             const n=self.lower.Write(self.client);if(n<=0&&n!=-1){self.Fail(counters);return;}
             if(n>0){counters.SentDown(n);self.Progress(now);}
         }
         if(!self.clientEof&&self.upper.Empty()&&Readable(clientReady)){
             const n=self.upper.Read(self.client);if(n<-1){self.Fail(counters);return;}
-            if(n==0){self.clientEof=true;counters.CountEof();self.Progress(now);}else if(n>0){self.Progress(now);}
+            if(n==0){self.clientEof=true;counters.CountEof();self.Progress(now);}else if(n>0){
+                self.Progress(now);
+                if(!attemptedUp){const written=self.upper.Write(self.origin);if(written<=0&&written!=-1){self.Fail(counters);return;}if(written>0){counters.SentUp(written);self.Progress(now);}}
+            }
         }
         if(!self.originEof&&self.lower.Empty()&&Readable(originReady)){
             const n=self.lower.Read(self.origin);if(n<-1){self.Fail(counters);return;}
-            if(n==0){self.originEof=true;counters.CountEof();self.Progress(now);}else if(n>0){self.Progress(now);}
+            if(n==0){self.originEof=true;counters.CountEof();self.Progress(now);}else if(n>0){
+                self.Progress(now);
+                if(!attemptedDown){const written=self.lower.Write(self.client);if(written<=0&&written!=-1){self.Fail(counters);return;}if(written>0){counters.SentDown(written);self.Progress(now);}}
+            }
         }
         self.PropagateFin(now,counters);
     }

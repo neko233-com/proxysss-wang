@@ -482,3 +482,29 @@ Exact same frozen compiler `8bbba14a6e1e2ed504756dae44ea550ba337b57bc365a3e28360
 | Go R2 | 13 / 77 / 77 / 13 | 46,296 / 51,708 / 51,708 / 51,732 |
 
 Same-run baseline mean13,675 vs candidate15,683 (+14.7%), CPU77.5→63.2% (-18.4% relative), active P99 better both rounds. Mixed low-rate P99 (round1 improved, round2 worse), exact 320 messages each; all stalled 32MiB exact after release, zero errors/OOM, no safety stop, children/scratch removed. Candidate remains 57.2% below same-run Go mean36,647. Retain lower CPU/readiness correctness; performance gate still FAILED, no production or TLS throughput claim.
+
+## Persistent game TCP: bounded eager-send, matched A/B
+
+Baseline `6a480d2d729fcf31cf5f4a802e25267ef4fb3c47` versus `Tunnel.wang` candidate: after one successful nonblocking read, try one direct nonblocking send if that direction has not already attempted a write this step. Partial/AGAIN retains exact window for writable poll; no repeat send, bounded fairness, unchanged FIN after queued bytes, shared raw/WS duplex. Separate Mac native diagnostics with 32 live peers/1,000 exact 64-byte echo messages, metrics enabled only here: 2,059 polls, 2,031 ready steps, 1 deadline sweep, 64,000 bytes each direction, failures/timeouts0. Previous dispatch diagnostic was 4,047/4,032/1; expected two rather than four wakeups per ping observed. Mac real TCP 256KiB duplex, 2MiB pressure/FIN/idle/drain, independent peer .448ms; WS Origin allowlist, masked 128KiB/control/FIN, held handshake peer .293ms passed.
+
+Exact frozen compiler `470b497495508dcc820865a1717cbe7252c10cb27f90faa959711c1bb4c73370` unchanged before/after, local snapshot not source commit attestation. Baseline Linux x64 raw ELF `29410aab4ea275bf63ceab67f2d66cd3d9826605bfdb8f0ff904df03ccd1e97e`, candidate `98db68ad78c8532ddbbea20c774344634cbbfb73ff379781c72a285fb42cb4ba`, candidate WS `552ee159696e1aa92d5bcc7d698eb9b54c7ba69f139859f8298c21e12b8c644e`, baseline WS `d62cd5aa8638c2f6db6b5943c794bc3f0fccd63d15e3bc3d1cbb352e338bc4ef` built but not executed in this run. Identical mirrored Go→baseline→candidate→candidate→baseline→Go harness SHA `b2465f7b3fcba808981241de185ab98f2ca57ec66b7aab419e5eeda733738caa`, Go ELF `1940c704c4e1ce40e29bbca4a7dffe4c8d9379d79a1cf05f955c0d89d48ecc5b`. Two 8s rounds and 32MiB-per-slow-peer fixed-window exact pressure, 25 idle/2 stalled/4 low/1 active; Kiri x64 2CPU/384MiB/no network, unchanged safety. Both raw Linux half-close gates 256KiB reverse bytes and candidate WS 256KiB masked/close-FIN actual pass.
+
+| Mode/round | Active exact messages | Active msgs/s | Active P99 ms | Low exact msgs | Low P99 ms | Errors | CPU s (% one core) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 313,018 | 39,125 | .124 | 320 | .402 | 0 | 3.52 (44.0%) |
+| Baseline R1 | 147,998 | 18,499 | .229 | 320 | 6.326 | 0 | 4.93 (61.6%) |
+| Candidate R1 | 223,187 | 27,898 | .109 | 320 | .976 | 0 | 4.83 (60.4%) |
+| Candidate R2 | 223,628 | 27,951 | .090 | 320 | .306 | 0 | 4.90 (61.2%) |
+| Baseline R2 | 193,161 | 24,144 | .115 | 320 | .337 | 0 | 5.46 (68.2%) |
+| Go R2 | 340,489 | 42,556 | .067 | 320 | .281 | 0 | 3.60 (45.0%) |
+
+| Mode/round | FD before / sessions / peak / after | RSS KiB before / sessions / peak / after |
+|---|---|---|
+| Go R1 | 13 / 77 / 77 / 13 | 46,220 / 51,544 / 51,548 / 51,572 |
+| Baseline R1 | 10 / 74 / 74 / 10 | 9,684 / 9,720 / 9,720 / 9,716 |
+| Candidate R1 | 10 / 74 / 74 / 10 | 9,676 / 9,716 / 9,716 / 9,716 |
+| Candidate R2 | 10 / 74 / 74 / 10 | 9,676 / 9,716 / 9,716 / 9,716 |
+| Baseline R2 | 10 / 74 / 74 / 10 | 9,684 / 9,720 / 9,720 / 9,716 |
+| Go R2 | 13 / 77 / 77 / 13 | 46,296 / 51,596 / 51,596 / 51,604 |
+
+Exact same-run baseline mean21,322→candidate27,924 active msgs/s (+31.0%), CPU64.9→60.8%, active and low-rate P99 improved both rounds, zero errors/OOM, all pressure exact, all child FDs reclaimed. Same-run Go mean40,840, candidate remains 31.6% slower and ~1.37× child CPU; active performance gate remains FAILED despite meaningful improvement, no production/long-duration/TLS extrapolation. Owned scratch/process/container removed.
