@@ -31,6 +31,10 @@ pub class Window {
     count:int32;
     pub fn Empty()->bool{return self.offset==self.count;}
     pub fn Clear(){self.offset=0;self.count=0;}
+    pub fn Load(source:bytes,offset:int32,length:int32)->bool{
+        if(offset<0||length<0||length>WindowBytes||offset>source.Len()-length||!self.Empty()){return false;}
+        self.Clear();for i in 0..length{self.data[i]=source[offset+i];}self.count=length;return true;
+    }
     // Never overwrite unsent bytes; caller holds sole window ownership.
     pub fn Read(socket:int64)->int32{
         if(!self.Empty()){return -2;}
@@ -57,13 +61,16 @@ pub fn NewReadiness(records:int32)->Readiness{return new Readiness{data:Bytes.Ne
 fn Readable(mask:int32)->bool{return mask%2==1||mask>=4;}
 fn Writable(mask:int32)->bool{return mask%4>=2||mask>=4;}
 
-// 0 idle, 1 asynchronous connect, 2 duplex, 3 flush already queued bytes
-// after a peer EOF. Until native write-half-close exists, close both after
-// flushing existing windows; do not pretend FIN propagation/reverse EOF.
+// 0 idle, 1 asynchronous connect, 2 duplex. FIN is propagated to the
+// opposite write half only after that direction's queued bytes are sent.
 pub class Slot {
     client:int64;
     origin:int64;
     phase:int32;
+    clientEof:bool;
+    originEof:bool;
+    clientWriteClosed:bool;
+    originWriteClosed:bool;
     upper:Window;
     lower:Window;
     deadline:int64;
@@ -76,16 +83,26 @@ pub class Slot {
     pub fn Active()->bool{return self.phase!=0;}
     pub fn Deadline()->int64{return Math.Imin(self.deadline,self.lifetime);}
     pub fn Begin(client:int64,upstream:string,now:int64,idleMs:int64,maxMs:int64,counters:Counters){
-        self.client=client;self.upper.Clear();self.lower.Clear();self.idleMs=idleMs;self.lifetime=now+maxMs;self.deadline=now+100;
+        self.client=client;self.upper.Clear();self.lower.Clear();self.ResetHalves();self.idleMs=idleMs;self.lifetime=now+maxMs;self.deadline=now+100;
         Net.TcpSetNonblocking(client,true);self.origin=Net.TryTcpOpenStart(upstream,100);self.phase=1;
         counters.CountAccepted();
         if(self.origin<=0){self.Fail(counters);return;}
         self.Connect(now,counters);
     }
+    fn ResetHalves(){self.clientEof=false;self.originEof=false;self.clientWriteClosed=false;self.originWriteClosed=false;}
+    // Adopt verified upgrade sockets and preserve the bounded origin prefix.
+    // Caller owns the sockets until this returns true.
+    pub fn Adopt(client:int64,origin:int64,source:bytes,offset:int32,count:int32,now:int64,idleMs:int64,maxMs:int64,counters:Counters)->bool{
+        if(self.phase!=0||client<=0||origin<=0){return false;}
+        self.upper.Clear();self.lower.Clear();if(!self.lower.Load(source,offset,count)){return false;}
+        self.client=client;self.origin=origin;self.ResetHalves();self.idleMs=idleMs;self.lifetime=now+maxMs;self.deadline=now+idleMs;self.phase=2;
+        self.clientPoll=-1;self.originPoll=-1;self.clientInterest=-1;self.originInterest=-1;
+        counters.CountConnected();return true;
+    }
     pub fn Close(){
         if(self.client>0){Net.Close(self.client);self.client=-1;}
         if(self.origin>0){Net.Close(self.origin);self.origin=-1;}
-        self.upper.Clear();self.lower.Clear();self.phase=0;
+        self.upper.Clear();self.lower.Clear();self.ResetHalves();self.phase=0;
     }
     fn Fail(counters:Counters){counters.CountFailure();self.Close();}
     fn Connect(now:int64,counters:Counters){
@@ -96,9 +113,17 @@ pub class Slot {
         counters.CountConnected();
     }
     fn Progress(now:int64){if(self.phase==2){self.deadline=now+self.idleMs;}}
-    fn PeerEof(now:int64,counters:Counters){
-        counters.CountEof();
-        self.phase=3;self.deadline=Math.Imin(self.deadline,now+1000);
+    fn PropagateFin(now:int64,counters:Counters)->bool{
+        if(self.clientEof&&self.upper.Empty()&&!self.originWriteClosed){
+            if(Net.TryTcpShutdownWrite(self.origin)!=1){self.Fail(counters);return false;}
+            self.originWriteClosed=true;self.Progress(now);
+        }
+        if(self.originEof&&self.lower.Empty()&&!self.clientWriteClosed){
+            if(Net.TryTcpShutdownWrite(self.client)!=1){self.Fail(counters);return false;}
+            self.clientWriteClosed=true;self.Progress(now);
+        }
+        if(self.clientEof&&self.originEof&&self.clientWriteClosed&&self.originWriteClosed){self.Close();return false;}
+        return true;
     }
     pub fn Step(clientReady:int32,originReady:int32,now:int64,counters:Counters){
         if(self.phase==0){return;}
@@ -115,21 +140,21 @@ pub class Slot {
             const n=self.lower.Write(self.client);if(n<=0&&n!=-1){self.Fail(counters);return;}
             if(n>0){counters.SentDown(n);self.Progress(now);}
         }
-        if(self.phase==2&&self.upper.Empty()&&Readable(clientReady)){
+        if(!self.clientEof&&self.upper.Empty()&&Readable(clientReady)){
             const n=self.upper.Read(self.client);if(n<-1){self.Fail(counters);return;}
-            if(n==0){self.PeerEof(now,counters);}else if(n>0){self.Progress(now);}
+            if(n==0){self.clientEof=true;counters.CountEof();self.Progress(now);}else if(n>0){self.Progress(now);}
         }
-        if(self.phase==2&&self.lower.Empty()&&Readable(originReady)){
+        if(!self.originEof&&self.lower.Empty()&&Readable(originReady)){
             const n=self.lower.Read(self.origin);if(n<-1){self.Fail(counters);return;}
-            if(n==0){self.PeerEof(now,counters);}else if(n>0){self.Progress(now);}
+            if(n==0){self.originEof=true;counters.CountEof();self.Progress(now);}else if(n>0){self.Progress(now);}
         }
-        if(self.phase==3&&self.upper.Empty()&&self.lower.Empty()){self.Close();}
+        self.PropagateFin(now,counters);
     }
     pub fn Update(table:Readiness,index:int32){
         var ci:int32=0;var oi:int32=0;
         if(self.phase==1){oi=2;}
-        if(self.phase==2){if(self.upper.Empty()){ci=1;}if(self.lower.Empty()){oi=1;}}
-        if(self.phase==2||self.phase==3){if(!self.lower.Empty()){ci+=2;}if(!self.upper.Empty()){oi+=2;}}
+        if(self.phase==2){if(!self.clientEof&&self.upper.Empty()){ci=1;}if(!self.originEof&&self.lower.Empty()){oi=1;}}
+        if(self.phase==2){if(!self.lower.Empty()){ci+=2;}if(!self.upper.Empty()){oi+=2;}}
         // An inactive direction is not registered, avoiding repeated HUP
         // polling while its bounded window is blocked on the other endpoint.
         var ch:int64=0;var oh:int64=0;if(ci>0){ch=self.client;}if(oi>0){oh=self.origin;}
@@ -137,4 +162,4 @@ pub class Slot {
         if(oi!=self.originInterest||oh!=self.originPoll){table.Set(index+1,oh,oi);self.originInterest=oi;self.originPoll=oh;}
     }
 }
-pub fn NewSlot()->Slot{return new Slot{client:-1,origin:-1,phase:0,upper:NewWindow(),lower:NewWindow(),deadline:0,lifetime:0,idleMs:0,clientPoll:0,originPoll:0,clientInterest:0,originInterest:0};}
+pub fn NewSlot()->Slot{return new Slot{client:-1,origin:-1,phase:0,clientEof:false,originEof:false,clientWriteClosed:false,originWriteClosed:false,upper:NewWindow(),lower:NewWindow(),deadline:0,lifetime:0,idleMs:0,clientPoll:0,originPoll:0,clientInterest:0,originInterest:0};}

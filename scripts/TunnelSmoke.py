@@ -44,6 +44,20 @@ class Origin(socketserver.BaseRequestHandler):
                 started.set();self.request.sendall(slow);slow_done.set()
                 with lock:received.append(mode)
                 self.request.recv(1)
+            elif mode==b'F':
+                parts=[]
+                while True:
+                    b=self.request.recv(65536)
+                    if not b:break
+                    parts.append(b)
+                assert b''.join(parts)==duplex
+                self.request.sendall(duplex[::-1]);self.request.shutdown(socket.SHUT_WR)
+                with lock:received.append(mode)
+            elif mode==b'R':
+                self.request.sendall(echo);self.request.shutdown(socket.SHUT_WR)
+                assert exact(self.request,len(duplex))==duplex
+                assert self.request.recv(1)==b''
+                with lock:received.append(mode)
             elif mode==b'E':
                 assert exact(self.request,len(echo))==echo;self.request.sendall(echo)
                 with lock:received.append(mode)
@@ -100,6 +114,15 @@ def main():
                 assert elapsed<1.5 and not slow_done.is_set(),'independent peer blocked or pressure fixture released'
                 assert exact(c,len(slow))==slow
             assert slow_done.wait(1)
+            with connect(port) as c:
+                c.sendall(b'F'+duplex);c.shutdown(socket.SHUT_WR)
+                assert exact(c,len(duplex))==duplex[::-1] and c.recv(1)==b''
+            with connect(port) as c:
+                c.sendall(b'R');assert exact(c,len(echo))==echo and c.recv(1)==b''
+                c.sendall(duplex);c.shutdown(socket.SHUT_WR)
+            until=time.monotonic()+1
+            while b'R' not in received and time.monotonic()<until:time.sleep(.01)
+            assert b'F' in received and b'R' in received,received
             # Force a bounded drain while one raw peer remains open.
             with connect(port) as idle:
                 marker=Path(directory)/'stop.marker';marker.write_text('operator')
@@ -122,7 +145,7 @@ def main():
                 invalid=subprocess.run(base+flags,capture_output=True,timeout=3)
                 assert invalid.returncode==2,(flags,invalid.stdout)
             stop(child);reader.join(1);child=None
-        print('tunnel idle deadline and slot reuse, invalid public/config rejection; no half-close claim in this gate')
+        print('tunnel idle deadline and slot reuse, invalid public/config rejection; true client-first and origin-first FIN propagation, reverse completion')
     finally:
         stop(child)
         if reader:reader.join(1)
