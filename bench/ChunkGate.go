@@ -166,7 +166,7 @@ func (o *origin) handle(c net.Conn, id int) {
 			if e = put(c, []byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")); e != nil {
 				return
 			}
-			if e = fragments(c, []byte("2"), []byte("000\r"), []byte("\n"), payload[:prefixSize]); e != nil {
+			if e = fragments(c, []byte("2"), []byte("000;note=\"exact\"\r"), []byte("\n"), payload[:prefixSize]); e != nil {
 				return
 			}
 			select {
@@ -255,7 +255,7 @@ func upload(addr string, o *origin) error {
 		return e
 	}
 	defer c.Close()
-	if e = fragments(c, chunkHead("/chunk-upload", "", false), []byte("2"), []byte("000\r"), []byte("\n"), payload[:prefixSize]); e != nil {
+	if e = fragments(c, chunkHead("/chunk-upload", "", false), []byte("2"), []byte("000;note=\"exact\"\r"), []byte("\n"), payload[:prefixSize]); e != nil {
 		return e
 	}
 	select {
@@ -391,7 +391,7 @@ func waitOrigin(o *origin, path string) bool {
 }
 func bodyRejects(addr string, o *origin) error {
 	cases := []struct{ path, wire string }{
-		{"/bad-size", "G\r\n"}, {"/chunk-extension", "1;x=y\r\nx\r\n0\r\n\r\n"},
+		{"/bad-size", "G\r\n"}, {"/chunk-extension", "1;=y\r\nx\r\n0\r\n\r\n"},
 		{"/bad-delimiter", "1\r\nxX\n0\r\n\r\n"},
 		{"/chunk-trailer", "1\r\nx\r\n0\r\nX: forbidden\r\n\r\n"},
 		{"/chunk-over-cap", "4000001\r\n"},

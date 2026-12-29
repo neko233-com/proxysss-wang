@@ -270,3 +270,13 @@ docker --context kiri run --rm --pull=never --platform linux/amd64 --network non
 Mac native fixture separately checked compatible pool reuse and decoded aggregate metrics; those are not claimed as independently Kiri-tested by this chunk-only gate. No repeated old close throughput sweep, no production throughput or chunked parity beyond these strict supported semantics. Extensions/trailers intentionally unsupported.
 
 中文：Kiri 双向各 300 KiB 分块二进制体、前缀先到达、分裂边界、流水线尾部及异常回收通过。5 个歧义首部未触达上游；5 个后续非法分块均返回 400，因流式转发上游可能已见首部及少量数据，但全部未完成请求。晚期截断/非法 Trailer 关闭而不输出第二状态。超限只发送声明文本，未真的生成 64 MiB 数据。FD 及 RSS 稳定，串行模式明确拒绝分块。
+
+## Bounded chunk extensions and connection gauges: Kiri acceptance
+
+Source `de35979d37c738154dd65a5cee3193c7589ac858`; frozen Wang compiler SHA256 `dd31316fba78d8c990db11098b589ba6147e3691e6b8e23ffc1c981db18e0a22` (unchanged before/after), static Linux x64 ELF SHA256 `8abfd7be3fa3c59668a63d551311d26e8e8c54dab4ed4ca74aa475c58a3d4cd2`. The two updated Go fixture programs ran sequentially with the same cached Ubuntu24 amd64 image, 2 CPU, 384 MiB, network none, 128 PID cap and automatic cleanup. Use the commands above with the updated Go fixture sources.
+
+- ChunkGate: 307,200 decoded binary bytes each direction, valid quoted extension on split first chunk, early 4,096-byte prefixes, pipeline and keepalive; peer 1.050/.145 ms. Five invalid headers rejected before origin, five body cases rejected without complete origin (decoded partial 0/0/1/1/0). Late truncated/trailer responses closed without second status. FD 11→11, RSS 7,004→7,048 KiB, no cgroup OOM or memory events. Go parses decoded bytes, Mac socket smoke separately validates exact extension wire prefix.
+- PolicyGate: HEAD 429 no body, exact Retry-After: 1; five requests, three admitted, one limited, one rejected, two completed, one failure; exact request/response body totals 5/4 bytes, completed 2xx=2, active=0, peak=1, capacity=2. FD 11→11, RSS 6,204→6,248 KiB, zero cgroup memory events. Mac socket smoke separately observed two simultaneous occupied slots, active=peak=2.
+- No new throughput claim, no production ingress. Both gateway children stopped/reaped; owned scratch removed.
+
+中文：静态 Linux x64 的分块扩展、429 等待秒数和连接数指标已通过两组隔离用例；无 OOM、FD 回收。未重复旧吞吐基准，未验证非空 Trailer。

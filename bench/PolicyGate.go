@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -247,10 +246,8 @@ func run() error {
 		return e
 	}
 	retry := headers.Get("Retry-After")
-	if retry != "" {
-		if seconds, e := strconv.Atoi(retry); e != nil || seconds < 1 {
-			return fmt.Errorf("invalid numeric Retry-After: %q", retry)
-		}
+	if retry != "1" {
+		return fmt.Errorf("expected exact Retry-After: 1, got %q", retry)
 	}
 	fmt.Printf("policy_rate_limit head_status=429 no_body=true retry_after=%q\n", retry)
 	if got := o.snapshot(); len(got) != 1 || got[0].path != "/api/first" {
@@ -264,7 +261,7 @@ func run() error {
 	if _, e = request(addr, "/api/last", "POST", []byte("xy"), 200); e != nil {
 		return e
 	}
-	expected := map[string]string{"requests": "5", "admitted": "3", "limited": "1", "rejected": "1", "completed": "2", "failures": "1", "request_body_bytes": "5", "completed_response_body_bytes": "4", "status_2xx": "2", "status_3xx": "0", "status_4xx": "0", "status_5xx": "0"}
+	expected := map[string]string{"requests": "5", "admitted": "3", "limited": "1", "rejected": "1", "completed": "2", "failures": "1", "request_body_bytes": "5", "completed_response_body_bytes": "4", "status_2xx": "2", "status_3xx": "0", "status_4xx": "0", "status_5xx": "0", "active_connections": "0", "peak_connections": "1", "connection_capacity": "2"}
 	deadline := time.After(3 * time.Second)
 	var final string
 	for final == "" {
