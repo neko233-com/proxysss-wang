@@ -45,6 +45,21 @@ fn TargetValidation(){
 }
 
 @Test
+fn QueryPercentGrammar(){
+    const f=frames.New();const target="/api/v2?name=%E6%B5%8B%E8%AF%95&raw=%2f%25%3F%23%7E+ok";
+    Assert(Parse(f,"GET "+target+" HTTP/1.1\r\nHost: localhost",true,false));Assert(f.Matches(b"localhost",b"/api/v2"));Assert(!f.Matches(b"localhost",b"/api/v"));
+    Assert(f.Encode(true,b"127.0.0.1:80",b"\r\nX-Forwarded-Proto: http\r\n"));Assert(f.output.Slice(0,f.outLength).AsString().StartsWith("GET "+target+" HTTP/1.1\r\n"));
+    const bad:List<string> = List.New();bad.Push("/api?x=%");bad.Push("/api?x=%0");bad.Push("/api?x=%gg");bad.Push("/api?x=%0b");bad.Push("/api?x=%1F");bad.Push("/api?x=%7f");bad.Push("/api?x=%G0");bad.Push("/api?x=%0G");bad.Push("/api?x=%&q=1");bad.Push("/api?x=%25%");
+    bad.Push("/api%2fhidden?x=1");bad.Push("/api/%2E%2E/x?x=1");bad.Push("/api//hidden?x=1");bad.Push("/api/../hidden?x=1");
+    for i in 0..bad.Len(){Assert(frames.TargetPathEnd(bad.Get(i).AsBytes())<0);Assert(!Parse(f,"GET "+bad.Get(i)+" HTTP/1.1\r\nHost: localhost",true,false));}
+    // Every possible escaped byte: C0/DEL rejected, other valid hex octets
+    // kept opaque, not interpreted as a UTF-8 sequence or path separator.
+    const hex=b"0123456789ABCDEF";const probe=b"/api?x=%00";
+    for i in 0..256{probe[8]=hex[i/16];probe[9]=hex[i%16];if(i<32||i==127){AssertEq(frames.TargetPathEnd(probe),-1);}else{AssertEq(frames.TargetPathEnd(probe),4);}}
+    AssertEq(frames.TargetPathEnd(b"/api?"),4);AssertEq(frames.TargetPathEnd(b"/api?x=1?y=%2b"),4);
+}
+
+@Test
 fn PersistentConnectionHeader(){
     const frame=frames.New();
     Assert(Parse(frame,"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive, Foo",true,false));Assert(!frame.connectionClose);

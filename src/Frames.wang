@@ -260,13 +260,21 @@ fn FindKind(frame:Frame,start:int32,end:int32)->int32{
 }
 fn LineEnd(data:bytes,start:int32,end:int32)->int32{var i=start;while(i+1<end){if(data[i]==13 && data[i+1]==10){return i;}i+=1;}return -1;}
 pub fn HeadEnd(data:bytes,start:int32,count:int32)->int32{var i=Math.Imax(0,start) as int32;while(i+3<count){if(data[i]==13 && data[i+1]==10 && data[i+2]==13 && data[i+3]==10){return i;}i+=1;}return -1;}
+// Percent bytes in a query remain opaque on the wire; only syntax and
+// forbidden single-octet controls are checked. Never decode the route path.
+fn QueryHex(value:int32)->int32{
+    if(value>=48&&value<=57){return value-48;}const lower=Lower(value);if(lower>=97&&lower<=102){return lower-87;}return -1;
+}
 fn SafePath(data:bytes,start:int32,end:int32)->int32{
     if(end-start>4096||end<=start||data[start]!=47){return -1;}
     var query=end;var segment=start+1;
     for i in start..end{
         const c=data[i];if(c<33||c>126||c==35||c==92){return -1;}
         if(c==63 && query==end){query=i;}
-        if(i>=query){if(c==37 && i+2<end){const a=Lower(data[i+1]);const b=Lower(data[i+2]);if(a==48&&(b==48||b==97||b==100)){return -1;}}continue;}
+        if(i>=query){
+            if(c==37){if(i+2>=end){return -1;}const hi=QueryHex(data[i+1]);const lo=QueryHex(data[i+2]);if(hi<0||lo<0){return -1;}const decoded=hi*16+lo;if(decoded<32||decoded==127){return -1;}}
+            continue;
+        }
         if(!(AlphaNum(c)||c==45||c==46||c==47||c==95||c==126)){return -1;}
         if(c==47 && i>start){if(i==segment||(i==segment+1&&data[segment]==46)||(i==segment+2&&data[segment]==46&&data[segment+1]==46)){return -1;}segment=i+1;}
     }
