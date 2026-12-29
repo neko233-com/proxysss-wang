@@ -6,6 +6,7 @@
 | `Frame.CopyInput(source, offset, count)` | Copy only a bounded transport window into frame-owned input; used by opt-in TLS comparison lane. | 有界复制传输窗口到连接槽自有输入缓冲；用于可选 TLS 比较通道。 |
 | `Frame.Parse(end, request, headResponse)` | Validate ASCII metadata and framing in place. | 原地校验 ASCII 首部、边界与消息长度。 |
 | `Frames.ValidPath(path)` | Validate canonical ASCII path for route configuration. | 校验路由配置中的规范 ASCII 路径。 |
+| `--drain-file` / `--drain-ms` | Operator-only regular cwd marker; stop listener/new exchanges then complete active exchanges or cancel by absolute deadline. | 操作员工作目录普通文件触发；停止监听/新请求，已接纳请求截至绝对期限完成或取消。 |
 | `--route` (host/path/upstream) | Up to 8 fixed routes including default, exact host + longest path segment prefix; bounded separate origin pools, independent route rate/burst overrides. | 最多 8 条固定路由（含默认），精确 Host 与最长路径段匹配，独立有界上游连接池，各路由独立限流，可覆盖速率/突发容量。 |
 | `Frame.Matches(host, prefix)` | Match exact case-insensitive host and path segment boundary. | 匹配不区分大小写的 Host 与路径段边界。 |
 | `Frame.Encode(request, upstream, forwardedProto)` | Rewrite origin Host, strip hop and spoofable request identity headers, and retain end-to-end multiplicity. | 重写上游 Host，移除逐跳及不可信请求身份首部，保留端到端重复首部。 |

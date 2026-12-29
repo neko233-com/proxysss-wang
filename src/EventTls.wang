@@ -139,6 +139,11 @@ pub class TlsProvider implements transport.Provider {
     fn Interest(index:int32)->int32{return self.pipes.Get(index).interest;}
     fn Drive(index:int32)->bool{return self.pipes.Get(index).drive;}
     fn Drop(index:int32,notify:bool){self.pipes.Get(index).Drop(notify);}
+    fn Shutdown(){
+        for i in 0..self.pipes.Len(){self.pipes.Get(i).Drop(false);}
+        if(self.config>0){Net.TlsCloseConfig(self.config);self.config=-1;}
+        if(self.serverConfig>0){Net.TlsCloseConfig(self.serverConfig);self.serverConfig=-1;}
+    }
     fn WriteFrame(index:int32,frame:frames.Frame)->int32{
         const p=self.pipes.Get(index);
         if(frame.headSent<frame.outLength){

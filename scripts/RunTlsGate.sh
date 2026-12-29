@@ -16,7 +16,7 @@ export WANG_TLS_UNWIND_ARCHIVE="$(rustc --print target-libdir --target x86_64-un
 mkdir "$scratch/run"
 entry=src/MainTls.wang
 gateargs=()
-if [[ "${1:-}" == "--event" || "${1:-}" == "--dual" || "${1:-}" == "--listener" ]]; then entry=src/MainTlsEvent.wang; gateargs=("$1"); fi
+if [[ "${1:-}" == "--event" || "${1:-}" == "--dual" || "${1:-}" == "--listener" || "${1:-}" == "--drain" ]]; then entry=src/MainTlsEvent.wang; gateargs=("$1"); fi
 "$scratch/wang" build-bin "$entry" --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$scratch/run/gateway"
 file "$scratch/run/gateway/proxysss-wang"
 shasum -a 256 "$scratch/run/gateway/proxysss-wang" "$WANG_TLS_STATIC_ARCHIVE"
@@ -29,7 +29,7 @@ printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -set_serial 1 -days 1 -sha256 -extfile server.ext -out server.pem >/dev/null 2>&1
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -sha256 -subj '/CN=Ephemeral Wrong CA' \
  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout wrong.key -out wrong.pem >/dev/null 2>&1
-if [[ "${1:-}" == "--dual" || "${1:-}" == "--listener" ]]; then
+if [[ "${1:-}" == "--dual" || "${1:-}" == "--listener" || "${1:-}" == "--drain" ]]; then
  openssl x509 -in server.pem -outform DER -out server.der
  openssl pkcs8 -topk8 -nocrypt -in server.key -outform DER -out server-key.der
  chmod 600 server-key.der

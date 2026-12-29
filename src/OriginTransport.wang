@@ -17,6 +17,7 @@ pub interface Provider {
     fn Interest(index:int32)->int32;
     fn Drive(index:int32)->bool;
     fn Drop(index:int32,notify:bool);
+    fn Shutdown();
 }
 pub class Unavailable implements Provider {
     fn Configure(name:string,caPath:string,capacity:int32)->bool{return false;}
@@ -32,4 +33,5 @@ pub class Unavailable implements Provider {
     fn Interest(index:int32)->int32{return 0;}
     fn Drive(index:int32)->bool{return false;}
     fn Drop(index:int32,notify:bool){}
+    fn Shutdown(){}
 }

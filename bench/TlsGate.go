@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +96,7 @@ type child struct {
 var eventMode bool
 var dualMode bool
 var listenerOnly bool
+var drainMode bool
 
 func launch(binary, upstream, name, ca string) (*child, error) {
 	args := []string{"--upstream", upstream}
@@ -277,9 +279,215 @@ func runListenerOnly(binary string) error {
 	fmt.Println("TLS listener-only gate: DNS and IP SAN client verification, plain fixed origin binary payload and trusted HTTPS proto, no public bind, reject dual cap >8, permissive key permissions, missing key/flags")
 	return nil
 }
+func runDrain(binary string) error {
+	cert, e := tls.LoadX509KeyPair("server.pem", "server.key")
+	if e != nil {
+		return e
+	}
+	listener, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return e
+	}
+	defer listener.Close()
+	activeSeen := make(chan string, 4)
+	release := make(chan struct{})
+	hangRelease := make(chan struct{})
+	var requests atomic.Int32
+	peer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		activeSeen <- r.URL.Path
+		if r.URL.Path == "/active" {
+			<-release
+		} else {
+			<-hangRelease
+			return
+		}
+		w.Header().Set("Content-Length", "2")
+		_, _ = w.Write([]byte("ok"))
+	}), TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{"http/1.1"}}}
+	go peer.Serve(tls.NewListener(listener, peer.TLSConfig))
+	defer peer.Close()
+	for _, budget := range []string{"1500", "200"} {
+		dir, e := os.MkdirTemp("", "proxy-tls-drain-")
+		if e != nil {
+			return e
+		}
+		// Copy only disposable, owned fixture files from the read-only mount.
+		defer os.RemoveAll(dir)
+		for _, name := range []string{"ca.der", "server.der", "server-key.der"} {
+			b, e := os.ReadFile(name)
+			if e != nil {
+				return e
+			}
+			if e = os.WriteFile(filepath.Join(dir, name), b, 0600); e != nil {
+				return e
+			}
+		}
+		args := []string{"--upstream", listener.Addr().String(), "--slots", "4", "--tls-name", "localhost", "--tls-ca", "ca.der", "--tls-cert", "server.der", "--tls-key", "server-key.der", "--drain-file", "stop.marker", "--drain-ms", budget}
+		cmd := exec.Command(binary, args...)
+		cmd.Dir = dir
+		stdout, e := cmd.StdoutPipe()
+		if e != nil {
+			return e
+		}
+		stderr, e := cmd.StderrPipe()
+		if e != nil {
+			return e
+		}
+		if e = cmd.Start(); e != nil {
+			return e
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		defer cmd.Process.Kill()
+		ready := make(chan string, 1)
+		go func() {
+			r := bufio.NewReader(stdout)
+			line, _ := r.ReadString('\n')
+			ready <- strings.TrimSpace(line)
+			_, _ = io.Copy(io.Discard, r)
+		}()
+		lines := make(chan string, 16)
+		go func() {
+			r := bufio.NewScanner(stderr)
+			for r.Scan() {
+				lines <- r.Text()
+			}
+		}()
+		var addr string
+		select {
+		case x := <-ready:
+			if !strings.HasPrefix(x, "ready 127.0.0.1:") {
+				return fmt.Errorf("drain ready: %q", x)
+			}
+			addr = strings.TrimPrefix(x, "ready ")
+		case <-time.After(5 * time.Second):
+			return errors.New("drain startup timeout")
+		}
+		active, e := dialGateway(addr)
+		if e != nil {
+			return e
+		}
+		defer active.Close()
+		path := "/active"
+		if budget == "200" {
+			path = "/hang"
+		}
+		wire := "GET " + path + " HTTP/1.1\r\nHost: localhost\r\n\r\nGET /not-admitted HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+		if _, e = active.Write([]byte(wire)); e != nil {
+			return e
+		}
+		select {
+		case got := <-activeSeen:
+			if got != path {
+				return fmt.Errorf("unexpected request %s", got)
+			}
+		case <-time.After(2 * time.Second):
+			return errors.New("active origin request not seen")
+		}
+		var idle, silent net.Conn
+		if budget == "1500" {
+			idle, e = dialGateway(addr)
+			if e != nil {
+				return e
+			}
+			defer idle.Close()
+			silent, e = net.DialTimeout("tcp4", addr, time.Second)
+			if e != nil {
+				return e
+			}
+			defer silent.Close()
+		}
+		marker := filepath.Join(dir, "stop.marker")
+		if e = os.WriteFile(marker, []byte("operator"), 0600); e != nil {
+			return e
+		}
+		select {
+		case x := <-lines:
+			if x != "draining" {
+				return fmt.Errorf("drain event: %s", x)
+			}
+		case <-time.After(2 * time.Second):
+			return errors.New("drain not observed")
+		}
+		forbidden, e := net.DialTimeout("tcp4", addr, 300*time.Millisecond)
+		if e == nil {
+			_ = forbidden.Close()
+			return errors.New("listener still accepted after drain")
+		}
+		_ = active.SetDeadline(time.Now().Add(3 * time.Second))
+		if budget == "1500" {
+			_ = idle.SetDeadline(time.Now().Add(2 * time.Second))
+			one := make([]byte, 1)
+			n, e := idle.Read(one)
+			if n != 0 || !errors.Is(e, io.EOF) {
+				return fmt.Errorf("idle TLS not gracefully closed: %d %v", n, e)
+			}
+			_ = silent.SetDeadline(time.Now().Add(2 * time.Second))
+			n, e = silent.Read(one)
+			if n != 0 || !errors.Is(e, io.EOF) {
+				return fmt.Errorf("silent TLS not closed: %d %v", n, e)
+			}
+			close(release)
+			r := bufio.NewReader(active)
+			resp, e := http.ReadResponse(r, &http.Request{Method: "GET"})
+			if e != nil {
+				return e
+			}
+			data, e := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if e != nil || resp.StatusCode != 200 || !resp.Close || !bytes.Equal(data, []byte("ok")) {
+				return errors.New("active TLS drain response invalid")
+			}
+			_, e = r.ReadByte()
+			if !errors.Is(e, io.EOF) {
+				return fmt.Errorf("active TLS close_notify missing: %v", e)
+			}
+		} else {
+			// Forced cap cancels transport; no plaintext or partial response.
+			b, e := io.ReadAll(io.LimitReader(active, 1024))
+			if len(b) != 0 {
+				return fmt.Errorf("forced TLS drain emitted %d bytes (%v)", len(b), e)
+			}
+			close(hangRelease)
+		}
+		want := "drain complete forced=0"
+		if budget == "200" {
+			want = "drain complete forced=1"
+		}
+		select {
+		case x := <-lines:
+			if x != want {
+				return fmt.Errorf("drain completion: %s", x)
+			}
+		case <-time.After(2 * time.Second):
+			return errors.New("drain receipt missing")
+		}
+		select {
+		case e := <-done:
+			if e != nil {
+				return e
+			}
+		case <-time.After(2 * time.Second):
+			return errors.New("drain process did not exit")
+		}
+		markerBytes, e := os.ReadFile(marker)
+		if e != nil || string(markerBytes) != "operator" {
+			return errors.New("operator marker changed")
+		}
+	}
+	if requests.Load() != 2 {
+		return fmt.Errorf("unexpected admitted origin count %d", requests.Load())
+	}
+	fmt.Println("dual TLS drain: listener closed, authenticated idle/active close_notify, silent handshake cancelled, no FIFO tail admission, forced deadline cancels stalled peer, two clean exits and operator marker retained")
+	return nil
+}
 func run(binary string) error {
 	if listenerOnly {
 		return runListenerOnly(binary)
+	}
+	if drainMode {
+		return runDrain(binary)
 	}
 	cert, e := tls.LoadX509KeyPair("server.pem", "server.key")
 	if e != nil {
@@ -614,6 +822,11 @@ func main() {
 		eventMode = true
 		dualMode = true
 		listenerOnly = true
+	}
+	if len(os.Args) == 3 && os.Args[2] == "--drain" {
+		eventMode = true
+		dualMode = true
+		drainMode = true
 	}
 	if len(os.Args) == 3 && os.Args[2] == "--dual" {
 		eventMode = true
