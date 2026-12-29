@@ -189,7 +189,7 @@ Actual native client/origin socket fixture passed RFC handshake, early origin fr
 
 中文：独立固定 WebSocket 网关，严格校验升级握手和后端 101/摘要/子协议，拒绝歧义和未协商扩展；已验证升级后透明二进制双向、控制/分片/关闭序列、FIN 与慢握手隔离。仍仅回环、固定上游，可选精确 Origin 白名单（默认无白名单时委托后端，启用后默认拒绝缺失；原生客户端可显式放行缺失），鉴权仍由可信后端处理，非独立 WebSocket 帧解析器或公网 WSS。
 
-**Persistent game transport performance caveat:** real static Linux x64 half-close and WS functional gates passed. The matched 32 persistent-connection raw TCP test (25 idle, 4 fixed low-rate, 2 stalled, 1 active 64-byte roundtrip) had zero errors but mean active throughput Wang 6,041 vs minimal Go 37,849 messages/s (-84%), Wang ~96–98% one-core CPU vs Go ~44–46%. This is a failed performance gate, not a winner claim; prior HTTP connection-close results do not apply. See [exact receipt](bench/README.md). Ownership-safe persistent readiness registration is the next priority.
+**Persistent game transport performance caveat:** real static Linux x64 half-close and WS functional gates passed. The matched 32 persistent-connection raw TCP test (25 idle, 4 fixed low-rate, 2 stalled, 1 active 64-byte roundtrip) had zero errors but mean active throughput Wang 6,041 vs minimal Go 37,849 messages/s (-84%), Wang ~96–98% one-core CPU vs Go ~44–46%. This is a failed performance gate, not a winner claim; prior HTTP connection-close results do not apply. See [exact receipts](bench/README.md). Later matched retained prior-compiler early-ready-record scan candidate regressed8% (rejected); baseline34,543 vs Go34,251 mean (Go varied 29.7k/38.8k), baseline higher child CPU61.56% vs43.43% and scoped lower RSS9.7 vs51.6MiB. This isolated short old-artifact sample is not current production parity; profile meaningful I/O/CPU overhead before further changes.
 
 ## Fixed WSS ingress / WSS 游戏网关
 
