@@ -8,9 +8,9 @@ fn Decimal(b:bytes,start:int32,end:int32)->int64{
     var n:int64=0;for i in start..end{const digit=b[i]-48;if(digit<0||digit>9||n>(MaximumValue-digit)/10){return -1;}n=n*10+digit;}
     return n;
 }
-pub fn Resolve(value:string,size:int64,head:bool)->Selection{
+fn ResolveInternal(value:string,size:int64,head:bool,bounded:bool)->Selection{
     if(size<0){return Select(500,0,0);}
-    if(value==""){if(!head&&size>MaximumWindow){return Select(413,0,0);}return Select(200,0,size);}
+    if(value==""){if(bounded&&!head&&size>MaximumWindow){return Select(413,0,0);}return Select(200,0,size);}
     const b=value.AsBytes();if(!value.StartsWith("bytes=")||b.Len()<7||b.Len()>45){return Select(400,0,0);}
     var dash:int32=-1;for i in 6..b.Len(){if(b[i]==45){if(dash>=0){return Select(400,0,0);}dash=i;}else if(b[i]<48||b[i]>57){return Select(400,0,0);}}
     if(dash<0||(dash==6&&dash==b.Len()-1)){return Select(400,0,0);}
@@ -23,6 +23,9 @@ pub fn Resolve(value:string,size:int64,head:bool)->Selection{
         if(dash==b.Len()-1){end=size-1;}else{end=Decimal(b,dash+1,b.Len()as int32);if(end<0||end<start){return Select(400,0,0);}end=Math.Imin(end,size-1);}
         if(start>=size){return Select(416,0,0);}
     }
-    const count=end-start+1;if(!head&&count>MaximumWindow){return Select(413,0,0);}
+    const count=end-start+1;if(bounded&&!head&&count>MaximumWindow){return Select(413,0,0);}
     return Select(206,start,count);
 }
+
+pub fn Resolve(value:string,size:int64,head:bool)->Selection{return ResolveInternal(value,size,head,true);}
+pub fn ResolveStream(value:string,size:int64,head:bool)->Selection{return ResolveInternal(value,size,head,false);}

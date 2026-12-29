@@ -1,0 +1,40 @@
+// Held regular raw descriptor: one bounded reusable response window, never
+// overwrite pending bytes and never reopen a request-derived path.
+const Window:int64=65536;
+pub class Reader{
+    handle:int64;size:int64;offset:int64;remaining:int64;data:bytes;at:int32;sent:int64;
+    pub fn Valid()->bool{return self.handle>0;}
+    pub fn Close()->bool{
+        if(self.handle<=0){return true;}const id=self.handle;self.handle=0;self.data=Bytes.New(0);
+        const result=Sys.FsCloseByteReader(id);return Result.IsOk(result)&&Result.UnwrapOr(result,false);
+    }
+    pub fn Begin(offset:int64,count:int64)->bool{
+        if(!self.Valid()||offset<0||count<0||offset>self.size||count>self.size-offset){return false;}
+        self.offset=offset;self.remaining=count;self.sent=0;self.at=0;self.data=Bytes.New(0);return true;
+    }
+    pub fn GzipMagic()->bool{
+        if(!self.Valid()){return false;}const result=Sys.FsReadByteReaderRange(self.handle,0,3);if(!Result.IsOk(result)){return false;}
+        const b=Result.UnwrapOr(result,b"");return b.Len()==3&&b[0]==31&&b[1]==139&&b[2]==8;
+    }
+    // 1 pending window, 0 complete, -2 I/O error, -3 short/late truncation.
+    pub fn Load()->int32{
+        if(!self.Valid()){return -2;}if(self.at<self.data.Len()){return 1;}if(self.remaining==0){return 0;}
+        const amount=Math.Imin(Window,self.remaining);const range=Sys.FsReadByteReaderRange(self.handle,self.offset,amount);
+        if(!Result.IsOk(range)){return -2;}const owned=Result.UnwrapOr(range,b"");if(owned.Len()!=amount){return -3;}
+        self.data=owned;self.at=0;self.offset+=amount;self.remaining-=amount;return 1;
+    }
+    // Only after a nonblocking positive socket write do we advance the
+    // pending window. Total int64 count is local accepted bytes, not delivery.
+    pub fn Send(socket:int64)->int32{
+        if(!self.Valid()||self.at>=self.data.Len()){return -2;}const n=Net.TryTcpSendWindow(socket,self.data,self.at,self.data.Len()-self.at);
+        if(n>0){self.at+=n;self.sent+=n;}return n;
+    }
+}
+pub fn Empty()->Reader{return new Reader{handle:0,size:0,offset:0,remaining:0,data:Bytes.New(0),at:0,sent:0};}
+pub fn Open(path:string)->Reader{
+    const result=Sys.FsOpenByteReader(path);if(!Result.IsOk(result)){return Empty();}
+    const id=Result.UnwrapOr(result,0 as int64);if(id<=0){return Empty();}
+    const sizeResult=Sys.FsByteReaderSize(id);if(!Result.IsOk(sizeResult)){Sys.FsCloseByteReader(id);return Empty();}
+    const size=Result.UnwrapOr(sizeResult,-1 as int64);if(size<0){Sys.FsCloseByteReader(id);return Empty();}
+    return new Reader{handle:id,size:size,offset:0,remaining:0,data:Bytes.New(0),at:0,sent:0};
+}

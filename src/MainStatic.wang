@@ -5,6 +5,7 @@ import "ContentEncoding.wang" as encoding;
 import "StaticValidators.wang" as validators;
 import "StaticReload.wang" as reload;
 import "ConfigReport.wang" as configReport;
+import "StaticStream.wang" as streams;
 fn Lower(b:bytes,start:int32,end:int32)->string{const out=Bytes.New(end-start);for i in start..end{var c=b[i];if(c>=65&&c<=90){c+=32;}out[i-start]=c;}return out.AsString();}
 class Request{status:int32;head:bool;rangeValue:string;encodingValue:string;noneMatch:string;ifRange:string;}
 fn Policy(f:frames.Frame,host:bytes)->Request{
@@ -76,9 +77,9 @@ class ReloadState{
 class Observer{
     enabled:bool;nextId:int64;state:string;stateAt:int64;
     fn Id()->int64{if(!self.enabled||self.nextId==9223372036854775807){return 0;}self.nextId+=1;return self.nextId;}
-    fn Outcome(id:int64,status:int32,reason:string,elapsed:int64,bodyBytes:int32){
+    fn Outcome(id:int64,status:int32,reason:string,elapsed:int64,bodyBytes:int64){
         if(!self.enabled||id<=0){return;}
-        const record=Json.Object();Json.Set(record,"kind",Json.FromString("request_outcome"));Json.Set(record,"id",Json.FromI64(id));Json.Set(record,"status",Json.FromI64(status as int64));Json.Set(record,"reason",Json.FromString(reason));Json.Set(record,"elapsed_ms",Json.FromI64(Math.Imax(0,elapsed)));Json.Set(record,"body_bytes_sent",Json.FromI64(bodyBytes as int64));Sys.OsStdioWrite("stderr",Json.Stringify(record)+"\n");
+        const record=Json.Object();Json.Set(record,"kind",Json.FromString("request_outcome"));Json.Set(record,"id",Json.FromI64(id));Json.Set(record,"status",Json.FromI64(status as int64));Json.Set(record,"reason",Json.FromString(reason));Json.Set(record,"elapsed_ms",Json.FromI64(Math.Imax(0,elapsed)));Json.Set(record,"body_bytes_sent",Json.FromI64(bodyBytes));Sys.OsStdioWrite("stderr",Json.Stringify(record)+"\n");
     }
     fn Readiness(state:string,active:int32,now:int64,force:bool){
         if(!self.enabled){return;}if(!force&&state==self.state&&now<self.stateAt+1000){return;}
@@ -87,9 +88,11 @@ class Observer{
     }
 }
 class Slot{
-    socket:int64;frame:frames.Frame;header:bytes;body:bytes;at:int32;bodyAt:int32;phase:int32;deadline:int64;id:int64;started:int64;status:int32;
-    fn Close(observer:Observer,now:int64,reason:string){if(self.socket>0){Net.Close(self.socket);observer.Outcome(self.id,self.status,reason,now-self.started,self.bodyAt);}self.socket=-1;self.phase=0;self.header=Bytes.New(0);self.body=Bytes.New(0);self.id=0;}
-    fn Begin(socket:int64,now:int64,observer:Observer){self.socket=socket;self.id=observer.Id();self.started=now;self.status=0;self.bodyAt=0;Net.TcpSetNonblocking(socket,true);self.frame.StartRead(true,false);self.phase=1;self.deadline=now+2500;}
+    socket:int64;frame:frames.Frame;header:bytes;body:bytes;at:int32;bodyAt:int32;phase:int32;deadline:int64;id:int64;started:int64;status:int32;reader:streams.Reader;streaming:bool;streamIdle:int64;streamAbsolute:int64;
+    fn Close(observer:Observer,now:int64,reason:string){if(self.socket>0){Net.Close(self.socket);var total=self.bodyAt as int64;var why=reason;
+        if(self.streaming){total=self.reader.sent;if(!self.reader.Close()&&why=="completed"){why="asset_close_error";}}
+        observer.Outcome(self.id,self.status,why,now-self.started,total);}self.streaming=false;self.socket=-1;self.phase=0;self.header=Bytes.New(0);self.body=Bytes.New(0);self.id=0;}
+    fn Begin(socket:int64,now:int64,observer:Observer){self.socket=socket;self.id=observer.Id();self.started=now;self.status=0;self.bodyAt=0;self.streaming=false;Net.TcpSetNonblocking(socket,true);self.frame.StartRead(true,false);self.phase=1;self.deadline=now+2500;}
     fn Reply(status:int32,count:int64,start:int64,size:int64,head:bool,body:bytes,now:int64,gzip:bool,tag:string){
         var extra="";if(status==206){extra="Content-Range: bytes "+ToString(start)+"-"+ToString(start+count-1)+"/"+ToString(size)+"\r\n";}
         if(status==416){extra="Content-Range: bytes */"+ToString(size)+"\r\n";}
@@ -101,7 +104,7 @@ class Slot{
         self.header=("HTTP/1.1 "+ToString(status)+" "+Reason(status)+"\r\n"+length+"Accept-Ranges: "+accept+"\r\nVary: Accept-Encoding\r\nCache-Control: "+cache+"\r\nX-Content-Type-Options: nosniff\r\n"+mime+extra+"Connection: close\r\n\r\n").AsBytes();
         self.status=status;self.body=Bytes.New(0);if(!head&&body.Len()>0){self.body=body.Slice(0,body.Len()as int32);}self.at=0;self.bodyAt=0;self.phase=2;self.deadline=now+2500;
     }
-    fn Prepare(host:bytes,path:string,gzipPath:string,snapshot:Snapshots,now:int64){
+    fn Prepare(host:bytes,path:string,gzipPath:string,snapshot:Snapshots,streamOn:bool,idleMs:int64,maxMs:int64,now:int64){
         const req=Policy(self.frame,host);if(req.status!=200){self.Reply(req.status,0,0,0,true,Bytes.New(0),now,false,"");return;}
         if(!snapshot.enabled&&(req.noneMatch!=""||req.ifRange!="")){self.Reply(400,0,0,0,true,Bytes.New(0),now,false,"");return;}
         if(snapshot.enabled&&req.rangeValue!=""&&!validators.IfRange(req.ifRange,snapshot.identity.tag)){req.rangeValue="";}
@@ -118,6 +121,17 @@ class Slot{
             return;
         }
         var selected=path;if(choice.gzip){selected=gzipPath;}
+        if(streamOn){
+            const reader=streams.Open(selected);
+            if(!reader.Valid()){self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
+            if(choice.gzip&&!reader.GzipMagic()){reader.Close();self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
+            const size=reader.size;const selectedRange=ranges.ResolveStream(req.rangeValue,size,req.head);
+            if(selectedRange.status!=200&&selectedRange.status!=206){reader.Close();self.Reply(selectedRange.status,0,0,size,true,Bytes.New(0),now,false,"");return;}
+            if(req.head){if(!reader.Close()){self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}self.Reply(selectedRange.status,selectedRange.count,selectedRange.offset,size,true,Bytes.New(0),now,choice.gzip,"");return;}
+            if(!reader.Begin(selectedRange.offset,selectedRange.count)){reader.Close();self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
+            self.Reply(selectedRange.status,selectedRange.count,selectedRange.offset,size,false,Bytes.New(0),now,choice.gzip,"");
+            self.reader=reader;self.streaming=true;self.streamIdle=idleMs;self.streamAbsolute=now+maxMs;self.deadline=Math.Imin(now+idleMs,self.streamAbsolute);return;
+        }
         const meta=FileStat(selected);if(!FileValid(meta)){self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
         const data=Json.Get(meta,"value");const size=Json.AsI64(Json.Get(data,"size"));const modified=Json.AsI64(Json.Get(data,"modified"));
         const r=ranges.Resolve(req.rangeValue,size,req.head);
@@ -129,16 +143,21 @@ class Slot{
         if(owned.Len()!=r.count||!FileValid(next)||Json.AsI64(Json.Get(Json.Get(next,"value"),"size"))!=size||Json.AsI64(Json.Get(Json.Get(next,"value"),"modified"))!=modified){self.Reply(503,0,0,0,true,Bytes.New(0),now,false,"");return;}
         self.Reply(r.status,r.count,r.offset,size,false,owned,now,choice.gzip,"");
     }
-    fn Step(host:bytes,path:string,gzipPath:string,snapshot:Snapshots,observer:Observer,now:int64){
-        if(self.phase==0){return;}if(now>=self.deadline){var reason="write_timeout";if(self.phase==1){reason="header_timeout";}self.Close(observer,now,reason);return;}
+    fn Step(host:bytes,path:string,gzipPath:string,snapshot:Snapshots,streamOn:bool,idleMs:int64,maxMs:int64,observer:Observer,now:int64){
+        if(self.phase==0){return;}if(now>=self.deadline){var reason="write_timeout";if(self.phase==1){reason="header_timeout";}else if(self.streaming&&now>=self.streamAbsolute){reason="stream_lifetime";}self.Close(observer,now,reason);return;}
         if(self.phase==1){
             const read=Net.TryTcpRecvInto(self.socket,self.frame.data,self.frame.used,frames.MaximumHeader+4-self.frame.used);
             if(read==-1){return;}if(read<=0){var reason="read_error";if(read==0){reason="client_close";}self.Close(observer,now,reason);return;}self.frame.used+=read;
             const end=frames.HeadEnd(self.frame.data,0,self.frame.used);if(end<0){if(self.frame.used>=frames.MaximumHeader+4){self.Reply(400,0,0,0,true,Bytes.New(0),now,false,"");}return;}
             if(!self.frame.Parse(end,true,false)){self.Reply(400,0,0,0,true,Bytes.New(0),now,false,"");return;}
-            self.Prepare(host,path,gzipPath,snapshot,now);return;
+            self.Prepare(host,path,gzipPath,snapshot,streamOn,idleMs,maxMs,now);return;
         }
-        if(self.at<self.header.Len()){const n=Net.TryTcpSendWindow(self.socket,self.header,self.at,self.header.Len()-self.at);if(n==-1){return;}if(n<=0){self.Close(observer,now,"send_error");return;}self.at+=n;return;}
+        if(self.at<self.header.Len()){const n=Net.TryTcpSendWindow(self.socket,self.header,self.at,self.header.Len()-self.at);if(n==-1){return;}if(n<=0){self.Close(observer,now,"send_error");return;}self.at+=n;if(self.streaming){self.deadline=Math.Imin(now+self.streamIdle,self.streamAbsolute);}return;}
+        if(self.streaming){
+            const loaded=self.reader.Load();if(loaded<0){var reason="asset_read_error";if(loaded==-3){reason="asset_truncated";}self.Close(observer,now,reason);return;}
+            if(loaded==0){self.Close(observer,now,"completed");return;}
+            const n=self.reader.Send(self.socket);if(n==-1){return;}if(n<=0){self.Close(observer,now,"send_error");return;}self.deadline=Math.Imin(now+self.streamIdle,self.streamAbsolute);return;
+        }
         if(self.bodyAt<self.body.Len()){const n=Net.TryTcpSendWindow(self.socket,self.body,self.bodyAt,Math.Imin(65536,self.body.Len()-self.bodyAt)as int32);if(n==-1){return;}if(n<=0){self.Close(observer,now,"send_error");return;}self.bodyAt+=n;return;}
         self.Close(observer,now,"completed");
     }
@@ -153,15 +172,19 @@ fn MarkerName(name:string)->bool{
 fn DrainMs(value:string)->int64{
     if(value.Len()<3||value.Len()>5){return -1;}const b=value.AsBytes();var n:int64=0;for i in 0..b.Len(){if(b[i]<48||b[i]>57){return -1;}n=n*10+b[i]-48;}if(n<100||n>30000){return -1;}return n;
 }
+fn Duration(value:string,minimum:int64,maximum:int64)->int64{if(value.Len()<1||value.Len()>8){return -1;}const b=value.AsBytes();var n:int64=0;for i in 0..b.Len(){if(b[i]<48||b[i]>57){return -1;}n=n*10+b[i]-48;}if(n<minimum||n>maximum){return -1;}return n;}
 fn StaticFail(check:bool,reason:string){if(check){configReport.Fail(reason);}else{Sys.OsStdioWrite("stderr",reason+"\n");os.exit(2);}}
 fn main(){
     const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var base:int32=0;if(check){base=1;}
-    if((args.Len()-base<2||args.Len()-base>12)||!ValidBind(args.Get(base))||!ValidFile(args.Get(base+1))||!FileValid(FileStat(args.Get(base+1)))){StaticFail(check,"require loopback bind and operator regular cwd basename");return;}
+    if((args.Len()-base<2||args.Len()-base>17)||!ValidBind(args.Get(base))||!ValidFile(args.Get(base+1))||!FileValid(FileStat(args.Get(base+1)))){StaticFail(check,"require loopback bind and operator regular cwd basename");return;}
     const listen=args.Get(base);const identity=args.Get(base+1);
-    var gzipPath="";var enableSnapshot=false;var observe=false;var marker="";var reloadFile="";var drainMs:int64=3000;var drainExplicit=false;var at:int32=base+2;
+    var gzipPath="";var enableSnapshot=false;var streamOn=false;var idleMs:int64=2500;var maxMs:int64=3600000;var idleExplicit=false;var maxExplicit=false;var observe=false;var marker="";var reloadFile="";var drainMs:int64=3000;var drainExplicit=false;var at:int32=base+2;
     while(at<args.Len()){
         const option=args.Get(at);at+=1;
         if(option=="--snapshot"&&!enableSnapshot){enableSnapshot=true;}
+        else if(option=="--stream"&&!streamOn){streamOn=true;}
+        else if(option=="--stream-idle-ms"&&!idleExplicit&&at<args.Len()){idleMs=Duration(args.Get(at),100,60000);at+=1;idleExplicit=true;if(idleMs<0){StaticFail(check,"invalid stream idle deadline");return;}}
+        else if(option=="--stream-max-ms"&&!maxExplicit&&at<args.Len()){maxMs=Duration(args.Get(at),1000,86400000);at+=1;maxExplicit=true;if(maxMs<0){StaticFail(check,"invalid stream lifetime");return;}}
         else if(option=="--observe"&&!observe){observe=true;}
         else if(option=="--reload-file"&&reloadFile==""&&at<args.Len()){reloadFile=args.Get(at);at+=1;if(!MarkerName(reloadFile)){StaticFail(check,"invalid reload basename");return;}}
         else if(option=="--drain-file"&&marker==""&&at<args.Len()){marker=args.Get(at);at+=1;if(!MarkerName(marker)){StaticFail(check,"invalid drain basename");return;}}
@@ -171,15 +194,20 @@ fn main(){
             const prefix=Sys.FsReadByteRange(gzipPath,0,3);if(!Result.IsOk(prefix)){StaticFail(check,"invalid gzip file access");return;}const b=Result.UnwrapOr(prefix,b"");if(b.Len()!=3||b[0]!=31||b[1]!=139||b[2]!=8){StaticFail(check,"invalid gzip magic");return;}
         }else{StaticFail(check,"unknown or duplicate static option");return;}
     }
-    if((drainExplicit&&marker=="")||(marker!=""&&(marker==identity||marker==gzipPath))||(reloadFile!=""&&(!enableSnapshot||reloadFile==identity||reloadFile==gzipPath||reloadFile==marker))){StaticFail(check,"invalid static option combination");return;}
+    if((streamOn&&enableSnapshot)||(!streamOn&&(idleExplicit||maxExplicit))||(drainExplicit&&marker=="")||(marker!=""&&(marker==identity||marker==gzipPath))||(reloadFile!=""&&(!enableSnapshot||reloadFile==identity||reloadFile==gzipPath||reloadFile==marker))){StaticFail(check,"invalid static option combination");return;}
     var snapshot=new Snapshots{enabled:enableSnapshot,identity:EmptyCapture(),gzip:EmptyCapture(),version:0,gzipPath:gzipPath};
     if(enableSnapshot){
         snapshot.identity=CaptureFile(identity,false);if(!snapshot.identity.ok){StaticFail(check,"snapshot requires bounded stable identity bytes");return;}
         if(gzipPath!=""){snapshot.gzip=CaptureFile(gzipPath,true);if(!snapshot.gzip.ok){StaticFail(check,"snapshot requires bounded stable gzip bytes");return;}}
     }
     if(check){
-        if(!enableSnapshot&&!Accessible(identity)){StaticFail(check,"static identity access unavailable");return;}
-        const report=configReport.Begin("static");Json.Set(report,"slots",Json.FromI64(4));Json.Set(report,"maximum_body_bytes",Json.FromI64(ranges.MaximumWindow));Json.Set(report,"snapshot",Json.FromBool(enableSnapshot));Json.Set(report,"snapshot_verified",Json.FromBool(enableSnapshot));Json.Set(report,"gzip_variant",Json.FromBool(gzipPath!=""));Json.Set(report,"observe",Json.FromBool(observe));Json.Set(report,"drain",Json.FromBool(marker!=""));Json.Set(report,"would_drain_immediately",Json.FromBool(marker!=""&&!configReport.Absent(marker)));
+        if(!enableSnapshot&&!streamOn&&!Accessible(identity)){StaticFail(check,"static identity access unavailable");return;}
+        const report=configReport.Begin("static");Json.Set(report,"slots",Json.FromI64(4));Json.Set(report,"streaming",Json.FromBool(streamOn));if(!streamOn){Json.Set(report,"maximum_body_bytes",Json.FromI64(ranges.MaximumWindow));}Json.Set(report,"snapshot",Json.FromBool(enableSnapshot));Json.Set(report,"snapshot_verified",Json.FromBool(enableSnapshot));Json.Set(report,"gzip_variant",Json.FromBool(gzipPath!=""));Json.Set(report,"observe",Json.FromBool(observe));Json.Set(report,"drain",Json.FromBool(marker!=""));Json.Set(report,"would_drain_immediately",Json.FromBool(marker!=""&&!configReport.Absent(marker)));
+        if(streamOn){
+            const reader=streams.Open(identity);if(!reader.Valid()){StaticFail(check,"held identity open failed");return;}if(!reader.Close()){StaticFail(check,"held identity close failed");return;}
+            if(gzipPath!=""){const gzip=streams.Open(gzipPath);if(!gzip.Valid()){StaticFail(check,"held gzip open failed");return;}const magic=gzip.GzipMagic();const closed=gzip.Close();if(!magic||!closed){StaticFail(check,"held gzip check failed");return;}}
+            Json.Set(report,"held_reader_verified",Json.FromBool(true));Json.Set(report,"stream_window_bytes",Json.FromI64(65536));Json.Set(report,"stream_idle_ms",Json.FromI64(idleMs));Json.Set(report,"stream_max_ms",Json.FromI64(maxMs));
+        }
         var reloadStatus="not_configured";if(reloadFile!=""){
             if(configReport.Absent(reloadFile)){reloadStatus="absent";}else{
                 const candidateState=new ReloadState{lastDigest:"",fault:"",quiet:true};const candidate=candidateState.Poll(reloadFile,marker,snapshot.version);
@@ -191,7 +219,7 @@ fn main(){
     }
     const listener=Net.TcpListen(listen);if(listener<=0){os.exit(2);}Net.TcpSetNonblocking(listener,true);
     const host=Net.LocalAddr(listener);Sys.OsStdioWrite("stdout","ready "+host+"\n");
-    const slots:List<Slot> =List.New();for i in 0..4{slots.Push(new Slot{socket:-1,frame:frames.NewHeaderOnly(),header:Bytes.New(0),body:Bytes.New(0),at:0,bodyAt:0,phase:0,deadline:0,id:0,started:0,status:0});}
+    const slots:List<Slot> =List.New();for i in 0..4{slots.Push(new Slot{socket:-1,frame:frames.NewHeaderOnly(),header:Bytes.New(0),body:Bytes.New(0),at:0,bodyAt:0,phase:0,deadline:0,id:0,started:0,status:0,reader:streams.Empty(),streaming:false,streamIdle:0,streamAbsolute:0});}
     const hostBytes=host.AsBytes();const observer=new Observer{enabled:observe,nextId:0,state:"",stateAt:0};var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextHealth:int64=0;var available=true;var nextReload:int64=0;const reloadState=new ReloadState{lastDigest:"",fault:"",quiet:false};
     while(true){
         const now=Time.NowUs()/1000;
@@ -208,7 +236,7 @@ fn main(){
         if(!draining&&reloadFile!=""&&now>=nextReload){const candidate=reloadState.Poll(reloadFile,marker,snapshot.version);if(candidate.enabled){snapshot=candidate;gzipPath=snapshot.gzipPath;}nextReload=now+500;}
         var active:int32=0;
         for i in 0..4{
-            const s=slots.Get(i);if(s.phase==0){if(!draining){const c=Net.TcpAccept(listener);if(c>0){s.Begin(c,now,observer);}}}else{s.Step(hostBytes,identity,gzipPath,snapshot,observer,now);}
+            const s=slots.Get(i);if(s.phase==0){if(!draining){const c=Net.TcpAccept(listener);if(c>0){s.Begin(c,now,observer);}}}else{s.Step(hostBytes,identity,gzipPath,snapshot,streamOn,idleMs,maxMs,observer,now);}
             if(s.phase!=0){active+=1;}
         }
         if(draining&&active==0){observer.Readiness("stopped",0,now,true);Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
