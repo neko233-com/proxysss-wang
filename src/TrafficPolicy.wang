@@ -42,6 +42,13 @@ pub class RoutePolicy {
     status4xx:int64;
     status5xx:int64;
     invalidMetrics:int64;
+    latency1:int64;
+    latency10:int64;
+    latency50:int64;
+    latency250:int64;
+    latency1000:int64;
+    latencySlow:int64;
+    admittedTimeouts:int64;
 
     pub fn Valid()->bool { return self.valid; }
     pub fn Disabled()->bool { return self.valid && self.disabled; }
@@ -141,6 +148,26 @@ pub class RoutePolicy {
     pub fn RecordFailure() {
         self.failures=SaturatingAdd(self.failures,1);
     }
+    // Noncumulative latency buckets measure admission to fully sent response.
+    // Call only once for an admitted completed response. No time-series retention.
+    pub fn RecordCompletionLatency(elapsedMs:int64)->bool {
+        if(elapsedMs<0){self.invalidMetrics=SaturatingAdd(self.invalidMetrics,1);return false;}
+        if(elapsedMs<=1){self.latency1=SaturatingAdd(self.latency1,1);}
+        else if(elapsedMs<=10){self.latency10=SaturatingAdd(self.latency10,1);}
+        else if(elapsedMs<=50){self.latency50=SaturatingAdd(self.latency50,1);}
+        else if(elapsedMs<=250){self.latency250=SaturatingAdd(self.latency250,1);}
+        else if(elapsedMs<=1000){self.latency1000=SaturatingAdd(self.latency1000,1);}
+        else{self.latencySlow=SaturatingAdd(self.latencySlow,1);}
+        return true;
+    }
+    pub fn RecordAdmittedTimeout(){self.admittedTimeouts=SaturatingAdd(self.admittedTimeouts,1);}
+    pub fn Latency1Count()->int64{return self.latency1;}
+    pub fn Latency10Count()->int64{return self.latency10;}
+    pub fn Latency50Count()->int64{return self.latency50;}
+    pub fn Latency250Count()->int64{return self.latency250;}
+    pub fn Latency1000Count()->int64{return self.latency1000;}
+    pub fn LatencySlowCount()->int64{return self.latencySlow;}
+    pub fn AdmittedTimeoutCount()->int64{return self.admittedTimeouts;}
     // All counters saturate independently at signed 64-bit maximum. Counters
     // record calls at single-owner lifecycle points, not concurrent snapshots.
     pub fn RequestCount()->int64 { return self.requests; }
@@ -188,6 +215,7 @@ pub fn NewRoutePolicy(rateMilliPerSecond:int64,burst:int64,startMs:int64)->Route
         capacityMicro:capacity,availableMicro:capacity,lastMs:start,
         lastDecision:0,retryAfterMs:-1,requests:0,admitted:0,limited:0,rejected:0,
         clockErrors:0,policyErrors:0,requestBytes:0,responses:0,failures:0,responseBytes:0,
-        status2xx:0,status3xx:0,status4xx:0,status5xx:0,invalidMetrics:0
+        status2xx:0,status3xx:0,status4xx:0,status5xx:0,invalidMetrics:0,
+        latency1:0,latency10:0,latency50:0,latency250:0,latency1000:0,latencySlow:0,admittedTimeouts:0
     };
 }

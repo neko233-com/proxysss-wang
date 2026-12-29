@@ -157,3 +157,18 @@ fn IndependentFixedRoutesDoNotShareCapacity() {
     Assert(a.Complete(200,4));
     AssertEq(b.ResponseCount(),0);
 }
+
+@Test
+fn CompletionLatencyBucketsAndTimeouts(){
+    const p=traffic.NewRoutePolicy(0,0,0);
+    Assert(!p.RecordCompletionLatency(-1));
+    Assert(p.RecordCompletionLatency(0));Assert(p.RecordCompletionLatency(1));
+    Assert(p.RecordCompletionLatency(2));Assert(p.RecordCompletionLatency(10));
+    Assert(p.RecordCompletionLatency(11));Assert(p.RecordCompletionLatency(50));
+    Assert(p.RecordCompletionLatency(51));Assert(p.RecordCompletionLatency(250));
+    Assert(p.RecordCompletionLatency(251));Assert(p.RecordCompletionLatency(1000));
+    Assert(p.RecordCompletionLatency(1001));Assert(p.RecordCompletionLatency(9223372036854775807));
+    AssertEq(p.Latency1Count(),2);AssertEq(p.Latency10Count(),2);AssertEq(p.Latency50Count(),2);
+    AssertEq(p.Latency250Count(),2);AssertEq(p.Latency1000Count(),2);AssertEq(p.LatencySlowCount(),2);
+    p.RecordAdmittedTimeout();AssertEq(p.AdmittedTimeoutCount(),1);AssertEq(p.InvalidMetricCount(),1);
+}

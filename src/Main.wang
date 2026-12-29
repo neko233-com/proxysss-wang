@@ -76,7 +76,7 @@ class Gateway {
     unavailableHead:bytes;
     fn EmitMetrics(active:int32,peak:int32,capacity:int32){
         const p=self.policy;
-        Sys.OsStdioWrite("stderr","metrics requests="+ToString(p.RequestCount())+" admitted="+ToString(p.AdmittedCount())+" limited="+ToString(p.RateLimitedCount())+" rejected="+ToString(p.RejectedCount())+" completed="+ToString(p.ResponseCount())+" failures="+ToString(p.FailureCount())+" request_body_bytes="+ToString(p.RequestByteCount())+" completed_response_body_bytes="+ToString(p.ResponseByteCount())+" status_2xx="+ToString(p.Response2xxCount())+" status_3xx="+ToString(p.Response3xxCount())+" status_4xx="+ToString(p.Response4xxCount())+" status_5xx="+ToString(p.Response5xxCount())+" active_connections="+ToString(active)+" peak_connections="+ToString(peak)+" connection_capacity="+ToString(capacity)+"\n");
+        Sys.OsStdioWrite("stderr","metrics requests="+ToString(p.RequestCount())+" admitted="+ToString(p.AdmittedCount())+" limited="+ToString(p.RateLimitedCount())+" rejected="+ToString(p.RejectedCount())+" completed="+ToString(p.ResponseCount())+" failures="+ToString(p.FailureCount())+" request_body_bytes="+ToString(p.RequestByteCount())+" completed_response_body_bytes="+ToString(p.ResponseByteCount())+" status_2xx="+ToString(p.Response2xxCount())+" status_3xx="+ToString(p.Response3xxCount())+" status_4xx="+ToString(p.Response4xxCount())+" status_5xx="+ToString(p.Response5xxCount())+" latency_ms_0_1="+ToString(p.Latency1Count())+" latency_ms_2_10="+ToString(p.Latency10Count())+" latency_ms_11_50="+ToString(p.Latency50Count())+" latency_ms_51_250="+ToString(p.Latency250Count())+" latency_ms_251_1000="+ToString(p.Latency1000Count())+" latency_ms_over_1000="+ToString(p.LatencySlowCount())+" admitted_timeouts="+ToString(p.AdmittedTimeoutCount())+" active_connections="+ToString(active)+" peak_connections="+ToString(peak)+" connection_capacity="+ToString(capacity)+"\n");
     }
 }
 // Explicit serial comparison lane; no hidden change to baseline semantics.
@@ -129,6 +129,7 @@ class Slot {
     requestRemaining:int32;
     responseRemaining:int32;
     admitted:bool;
+    admittedAt:int64;
     responseStatus:int32;
     responseBytes:int64;
     persistent:bool;
@@ -200,7 +201,7 @@ class Slot {
     }
     fn CompleteResponse(config:Gateway,now:int64){
         self.ReleaseOrigin(config,now);
-        if(self.admitted){config.policy.Complete(self.responseStatus,self.responseBytes);self.admitted=false;}
+        if(self.admitted){config.policy.Complete(self.responseStatus,self.responseBytes);config.policy.RecordCompletionLatency(now-self.admittedAt);self.admitted=false;}
         if(!self.persistent){self.Finish(config);return;}
         if(!self.frame.ResumeRequest(self.carry,self.carryLength)){self.Finish(config);return;}
         self.buffered=self.carryLength>0;self.carryLength=0;self.phase=1;self.deadline=now+frames.Timeout;
@@ -214,7 +215,7 @@ class Slot {
     }
     fn Step(config:Gateway,now:int64)->bool{
         if(self.phase==0){return false;}
-        if(now>=self.deadline){if(self.phase==1){if(self.frame.used==0){self.Finish(config);}else{self.head=self.frame.head;self.Error(config,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config);}else{self.Error(config,502,now);}return true;}
+        if(now>=self.deadline){if(self.admitted){config.policy.RecordAdmittedTimeout();}if(self.phase==1){if(self.frame.used==0){self.Finish(config);}else{self.head=self.frame.head;self.Error(config,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config);}else{self.Error(config,502,now);}return true;}
         if(self.phase==1){
             self.buffered=false;
             const result=self.frame.ReadStep(self.client);if(result==-1){return false;}
@@ -234,7 +235,7 @@ class Slot {
             }
             if(config.policyOn){
                 if(!config.policy.Admit(now)){if(config.policy.LastDecision()==traffic.RateLimited){self.Error(config,429,now);}else{self.Error(config,503,now);}return true;}
-                self.admitted=true;config.policy.RecordRequestBytes(prefix as int64);
+                self.admitted=true;self.admittedAt=now;config.policy.RecordRequestBytes(prefix as int64);
             }
             if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[self.frame.bodyOffset+prefix+i];}}else{self.carryLength=0;}
             self.frame.bodyLength=prefix;
@@ -324,7 +325,7 @@ class Slot {
     }
 }
 fn Run(listener:int64,config:Gateway,capacity:int32,bound:string){
-    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,admitted:false,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}
+    const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{frame:frames.New(),relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0});}
     const table=new Readiness{data:Bytes.New((capacity+1)*16)};
     const window=table.data;
     Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;var peak:int32=0;var nextMetrics=Time.NowUs()/1000+config.metricsMs;
