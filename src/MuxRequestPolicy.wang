@@ -1,0 +1,63 @@
+// Shared application policy for H2/H3 bounded metadata TLVs emitted by the
+// already validated mature protocol engines. Reject before any origin open.
+import "Frames.wang" as frames;
+const MaximumMetadata:int32=16384;
+const MaximumFields:int32=128;
+pub fn SpoofHeader(key:string)->bool{
+    return key=="host"||key=="forwarded"||key.StartsWith("x-forwarded-")||key=="x-real-ip"||key=="true-client-ip"||key=="cf-connecting-ip"||key=="proxy"||key=="via"||key=="x-original-url"||key=="x-rewrite-url"||key=="x-http-method-override"||key=="x-method-override"||key=="x-http-method"||key=="proxy-authorization"||key=="proxy-authenticate";
+}
+fn FieldName(key:bytes)->bool{
+    if(key.Len()<1||key.Len()>128){return false;}
+    for i in 0..key.Len(){const c=key[i];if(c==58&&i==0){continue;}if(!((c>=97&&c<=122)||(c>=48&&c<=57)||c==33||c==35||c==36||c==37||c==38||c==39||c==42||c==43||c==45||c==46||c==94||c==95||c==96||c==124||c==126)){return false;}}
+    return true;
+}
+fn ValueValid(event:bytes,start:int32,end:int32)->bool{
+    for i in start..end{const c=event[i];if((c<32&&c!=9)||c==127){return false;}}return true;
+}
+fn ForbiddenTrailer(key:string)->bool{
+    return key.StartsWith(":")||SpoofHeader(key)||key.StartsWith("proxy-")||key.StartsWith("if-")||(key.StartsWith("content-")&&key!="content-digest")||key=="connection"||key=="keep-alive"||key=="transfer-encoding"||key=="upgrade"||key=="te"||key=="trailer"||key=="authorization"||key=="www-authenticate"||key=="authentication-info"||key=="cookie"||key=="set-cookie"||key=="set-cookie2"||key=="expect"||key=="range"||key=="cache-control"||key=="location"||key=="retry-after"||key=="vary";
+}
+// Valid ordinary end-to-end trailer TLVs pass unchanged. Sensitive control
+// fields and duplicate singleton digest/gRPC fields reject before relay;
+// other repeated application metadata is preserved in wire order, not merged.
+pub fn TrailersAllowed(event:bytes,length:int32,headerOffset:int32)->bool{
+    if((headerOffset!=16&&headerOffset!=32)||length<2||length>MaximumMetadata||event.Len()<headerOffset+length){return false;}
+    const count=event[headerOffset]*256+event[headerOffset+1];if(count>MaximumFields){return false;}
+    const end=headerOffset+length;var p=headerOffset+2;var content=false;var representation=false;var status=false;var message=false;var details=false;
+    for i in 0..count{
+        if(p+4>end){return false;}const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;
+        if(a<1||a>128||b>8192||p+a+b>end||!ValueValid(event,p+a,p+a+b)){return false;}
+        const raw=event.Slice(p,p+a);if(!FieldName(raw)){return false;}const key=raw.AsString();if(ForbiddenTrailer(key)){return false;}
+        if(key=="content-digest"){if(content){return false;}content=true;}else if(key=="repr-digest"){if(representation){return false;}representation=true;}else if(key=="grpc-status"){if(status){return false;}status=true;}else if(key=="grpc-message"){if(message){return false;}message=true;}else if(key=="grpc-status-details-bin"){if(details){return false;}details=true;}
+        p+=a+b;
+    }
+    return p==end;
+}
+pub fn Rewrite(event:bytes,length:int32,headerOffset:int32,authority:string,origin:string)->bytes{
+    if((headerOffset!=16&&headerOffset!=32)||length<2||length>MaximumMetadata||event.Len()<headerOffset+length||authority==""||origin==""){return Bytes.New(0);}
+    const end=headerOffset+length;const n=event[headerOffset]*256+event[headerOffset+1];if(n<4||n>MaximumFields){return Bytes.New(0);}
+    var p=headerOffset+2;var method=false;var scheme=false;var path=false;var seenAuthority=false;var ordinary=false;const newHost=origin.AsBytes();var size=length;
+    for i in 0..n{
+        if(p+4>end){return Bytes.New(0);}const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;
+        if(a<1||a>128||b>8192||p+a+b>end||!ValueValid(event,p+a,p+a+b)){return Bytes.New(0);}const rawKey=event.Slice(p,p+a);if(!FieldName(rawKey)){return Bytes.New(0);}const key=rawKey.AsString();const valueStart=p+a;
+        if(key.StartsWith(":")){
+            if(ordinary){return Bytes.New(0);}
+            if(key==":authority"){if(seenAuthority||event.Slice(valueStart,valueStart+b).AsString()!=authority){return Bytes.New(0);}seenAuthority=true;size+=newHost.Len()-b;}
+            else if(key==":path"){if(path||frames.TargetPathEnd(event.Slice(valueStart,valueStart+b))<0){return Bytes.New(0);}path=true;}
+            else if(key==":method"){const value=event.Slice(valueStart,valueStart+b).AsString();if(method||!(value=="GET"||value=="HEAD"||value=="POST")){return Bytes.New(0);}method=true;}
+            else if(key==":scheme"){const value=event.Slice(valueStart,valueStart+b).AsString();if(scheme||(value!="https"&&(headerOffset==32||value!="http"))){return Bytes.New(0);}scheme=true;}
+            else{return Bytes.New(0);}
+        }else{ordinary=true;if(SpoofHeader(key)){return Bytes.New(0);}}
+        p+=a+b;
+    }
+    if(p!=end||!seenAuthority||!path||!method||!scheme||size<2||size>MaximumMetadata){return Bytes.New(0);}
+    const out=Bytes.New(size);out[0]=event[headerOffset];out[1]=event[headerOffset+1];p=headerOffset+2;var q:int32=2;
+    for i in 0..n{
+        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;const key=event.Slice(p,p+a).AsString();var valueLen=b;if(key==":authority"){valueLen=newHost.Len();}
+        out[q]=a/256;out[q+1]=a%256;out[q+2]=valueLen/256;out[q+3]=valueLen%256;q+=4;
+        for j in 0..a{out[q+j]=event[p+j];}q+=a;p+=a;
+        if(key==":authority"){for j in 0..valueLen{out[q+j]=newHost[j];}}
+        else{for j in 0..b{out[q+j]=event[p+j];}}q+=valueLen;p+=b;
+    }
+    return out;
+}

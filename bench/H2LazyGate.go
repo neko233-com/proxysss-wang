@@ -111,15 +111,62 @@ func run(bin string, secure bool) error {
 	l := &countedListener{Listener: raw}
 	defer l.Close()
 	var requests, bad atomic.Int32
+	prefixSeen := make(chan struct{}, 1)
+	requestReset := make(chan error, 1)
+	releaseResponse := make(chan struct{})
 	server := &http.Server{Protocols: protocols(secure), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.Host != l.Addr().String() || r.Method != "GET" || r.ProtoMajor != 2 || (secure && (r.TLS == nil || r.TLS.NegotiatedProtocol != "h2")) {
+		if r.Host != l.Addr().String() || r.ProtoMajor != 2 || (secure && (r.TLS == nil || r.TLS.NegotiatedProtocol != "h2")) {
 			bad.Add(1)
 		}
-		if r.URL.Path != "/valid" {
+		switch r.URL.Path {
+		case "/valid":
+			if r.Method != "GET" || r.URL.RawQuery != "x=%E6%B5%8B%2f%25" {
+				bad.Add(1)
+			}
+			fmt.Fprint(w, "ok")
+		case "/late-request":
+			if r.Method != "POST" {
+				bad.Add(1)
+			}
+			prefix := make([]byte, 3)
+			_, e := io.ReadFull(r.Body, prefix)
+			if e != nil || string(prefix) != "abc" {
+				requestReset <- fmt.Errorf("prior request bytes %q %v", prefix, e)
+				return
+			}
+			prefixSeen <- struct{}{}
+			_, e = io.ReadAll(io.LimitReader(r.Body, 64))
+			if e == nil || r.Trailer.Get("X-Real-IP") != "" {
+				requestReset <- fmt.Errorf("late request not reset or spoof trailer reached origin: %v", e)
+				return
+			}
+			requestReset <- nil
+		case "/late-response":
+			w.Header().Set("Trailer", "X-Original-URL")
+			w.WriteHeader(200)
+			fmt.Fprint(w, "abc")
+			w.(http.Flusher).Flush()
+			select {
+			case <-releaseResponse:
+				w.Header().Set("X-Original-URL", "/spoof")
+			case <-ctx.Done():
+			}
+		case "/digest":
+			b, e := io.ReadAll(io.LimitReader(r.Body, 64))
+			if r.Method != "POST" || e != nil || string(b) != "abc" || r.Trailer.Get("Content-Digest") != "sha-256=:YWJj:" {
+				bad.Add(1)
+				http.Error(w, "bad digest fixture", 400)
+				return
+			}
+			w.Header().Set("Trailer", "Repr-Digest")
+			w.WriteHeader(200)
+			fmt.Fprint(w, "xyz")
+			w.Header().Set("Repr-Digest", "sha-256=:eHl6:")
+		default:
 			bad.Add(1)
+			http.Error(w, "unexpected", 400)
 		}
-		fmt.Fprint(w, "ok")
 	})}
 	defer server.Close()
 	go func() {
@@ -190,25 +237,36 @@ func run(bin string, secure bool) error {
 		return fmt.Errorf("idle origin TCP accepts=%d", l.accepts.Load())
 	}
 	c := &http.Client{Transport: tr}
-	for i := 0; i < 5; i++ {
-		method, path, want, body := "GET", "/valid", 400, ""
-		if i == 1 {
-			method = "PUT"
-		}
-		if i == 3 || i == 4 {
+	type policyCase struct {
+		method, path, host, header string
+		valid                      bool
+	}
+	cases := []policyCase{{"GET", "/valid", "wrong.invalid", "", false}, {"PUT", "/valid", "", "", false}}
+	for _, header := range []string{"X-Forwarded-Host", "X-Real-IP", "True-Client-IP", "CF-Connecting-IP", "Proxy", "Via", "X-Original-URL", "X-Rewrite-URL", "X-HTTP-Method-Override", "X-Method-Override", "X-HTTP-Method"} {
+		cases = append(cases, policyCase{"GET", "/valid", "", header, false})
+	}
+	for _, path := range []string{"/api%2fhidden", "/api/%2e%2e/other", "/api/../other", "/api//other", "/api?x=%GG", "/api?x=%0b", "/api?x=%7F"} {
+		cases = append(cases, policyCase{"GET", path, "", "", false})
+	}
+	denied := len(cases)
+	cases = append(cases, policyCase{"GET", "/valid?x=%E6%B5%8B%2f%25", "", "", true}, policyCase{"GET", "/valid?x=%E6%B5%8B%2f%25", "", "", true})
+	for i, test := range cases {
+		want, body := 400, ""
+		if test.valid {
 			want = 200
 			body = "ok"
 		}
-		r, e := http.NewRequestWithContext(ctx, method, scheme+"://"+addr+path, nil)
+		r, e := http.NewRequestWithContext(ctx, test.method, scheme+"://"+addr+test.path, nil)
 		if e != nil {
 			return e
 		}
-		if i == 0 {
-			r.Host = "wrong.invalid"
+		if test.host != "" {
+			r.Host = test.host
 		}
-		if i == 2 {
-			r.Header.Set("X-Forwarded-Host", "spoofed.invalid")
+		if test.header != "" {
+			r.Header.Set(test.header, "spoofed.invalid")
 		}
+
 		resp, e := c.Do(r)
 		if e != nil {
 			return fmt.Errorf("case %d: %w", i, e)
@@ -218,14 +276,111 @@ func run(bin string, secure bool) error {
 		if e != nil || resp.StatusCode != want || string(b) != body {
 			return fmt.Errorf("case %d status=%d body=%q %v", i, resp.StatusCode, b, e)
 		}
-		if i < 3 && l.accepts.Load() != 0 {
+		if i < denied && l.accepts.Load() != 0 {
 			return fmt.Errorf("invalid case %d origin TCP accepts=%d", i, l.accepts.Load())
 		}
 	}
 	if l.accepts.Load() != 1 || requests.Load() != 2 || bad.Load() != 0 {
 		return fmt.Errorf("origin count accepts=%d requests=%d bad=%d", l.accepts.Load(), requests.Load(), bad.Load())
 	}
-	fmt.Printf("H2 lazy secure=%v PASS idle handshake + 3 invalid=zero TCP; 2 valid=one origin, no replay\n", secure)
+	fmt.Printf("H2 lazy secure=%v PASS idle handshake + %d invalid=zero TCP; 2 exact query valid=one origin, no replay\n", secure, denied)
+	// Data must reach the origin before the forbidden request trailer. Its
+	// refusal is a stream reset, not a second HTTP status or a replay.
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	req, e := http.NewRequestWithContext(ctx, "POST", scheme+"://"+addr+"/late-request", pr)
+	if e != nil {
+		return e
+	}
+	req.Trailer = http.Header{"X-Real-Ip": nil}
+	clientReset := make(chan error, 1)
+	go func() {
+		res, e := c.Do(req)
+		if res != nil {
+			res.Body.Close()
+			clientReset <- nil
+			return
+		}
+		clientReset <- e
+	}()
+	written := make(chan error, 1)
+	go func() { _, e := pw.Write([]byte("abc")); written <- e }()
+	select {
+	case e = <-written:
+		if e != nil {
+			return e
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-prefixSeen:
+	case e = <-requestReset:
+		return fmt.Errorf("prefix not observed: %v", e)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	req.Trailer.Set("X-Real-IP", "spoofed")
+	pw.Close()
+	select {
+	case e = <-clientReset:
+		if e == nil || !strings.Contains(e.Error(), "CANCEL") {
+			return fmt.Errorf("late request did not return stream CANCEL: %v", e)
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case e = <-requestReset:
+		if e != nil {
+			return e
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// Opposite direction: one verified response prefix, then forbidden trailer
+	// leads to stream reset and cannot expose a spoof value to the client.
+	r, e := http.NewRequestWithContext(ctx, "GET", scheme+"://"+addr+"/late-response", nil)
+	if e != nil {
+		return e
+	}
+	resp, e := c.Do(r)
+	if e != nil {
+		return e
+	}
+	defer resp.Body.Close()
+	b := make([]byte, 3)
+	_, e = io.ReadFull(resp.Body, b)
+	if e != nil || resp.StatusCode != 200 || string(b) != "abc" {
+		return fmt.Errorf("prior response prefix %q %v", b, e)
+	}
+	close(releaseResponse)
+	_, e = io.ReadAll(io.LimitReader(resp.Body, 64))
+	if e == nil || !strings.Contains(e.Error(), "CANCEL") || resp.Trailer.Get("X-Original-URL") != "" {
+		return fmt.Errorf("late response not reset or spoof trailer delivered %v", e)
+	}
+	// Same connection survives; valid ordinary digest trailer bytes cross
+	// both directions unchanged, with no claim of digest verification.
+	r, e = http.NewRequestWithContext(ctx, "POST", scheme+"://"+addr+"/digest", strings.NewReader("abc"))
+	if e != nil {
+		return e
+	}
+	r.ContentLength = -1
+	r.Trailer = http.Header{"Content-Digest": []string{"sha-256=:YWJj:"}}
+	resp, e = c.Do(r)
+	if e != nil {
+		return e
+	}
+	b2, e := io.ReadAll(io.LimitReader(resp.Body, 64))
+	resp.Body.Close()
+	if e != nil || resp.StatusCode != 200 || string(b2) != "xyz" || resp.Trailer.Get("Repr-Digest") != "sha-256=:eHl6:" {
+		return fmt.Errorf("digest relay status=%d body=%q error=%v trailer=%q", resp.StatusCode, b2, e, resp.Trailer.Get("Repr-Digest"))
+	}
+	if l.accepts.Load() != 1 || requests.Load() != 5 || bad.Load() != 0 {
+		return fmt.Errorf("late stream recovery accepts=%d requests=%d bad=%d", l.accepts.Load(), requests.Load(), bad.Load())
+	}
+	fmt.Printf("H2 late trailers secure=%v PASS prior bytes both ways, spoof reset/no replay, exact digest trailers and surviving origin connection\n", secure)
 	return nil
 }
 func main() {

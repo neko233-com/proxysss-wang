@@ -1,4 +1,5 @@
 // Fixed-route H2 protocol termination; transport provider is explicit; no arbitrary target or replay.
+import "MuxRequestPolicy.wang" as requestPolicy;
 const Chunk:int32=16384;
 const QueueBytes:int32=98304;
 pub fn DrainNameValid(name:string)->bool{
@@ -21,32 +22,7 @@ fn BadRequest(link:int64,id:int32){
 }
 fn U32(b:bytes,p:int32)->int32{return b[p]*16777216+b[p+1]*65536+b[p+2]*256+b[p+3];}
 
-fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{
-    // Header block already parsed by h2. Preserve exact raw values; replace
-    // only :authority. Reject ambiguous alternative target/forwarding fields.
-    if(length<2){return Bytes.New(0);}
-    const n=event[16]*256+event[17];var p:int32=18;var method="";var path="";var seenAuthority=false;const newHost=origin.AsBytes();var size=length;
-    for i in 0..n{
-        if(p+4>length+16){return Bytes.New(0);}
-        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;if(p+a+b>length+16){return Bytes.New(0);}
-        const key=event.Slice(p,p+a).AsString();const valueStart=p+a;
-        if(key==":authority"){if(event.Slice(valueStart,valueStart+b).AsString()!=authority){return Bytes.New(0);}seenAuthority=true;size+=newHost.Len()-b;}
-        if(key==":path"){path=event.Slice(valueStart,valueStart+b).AsString();}
-        if(key==":method"){method=event.Slice(valueStart,valueStart+b).AsString();}
-        if(key=="host"||key=="forwarded"||key.StartsWith("x-forwarded-")||key=="proxy-authorization"){return Bytes.New(0);}
-        p+=a+b;
-    }
-    if(p!=length+16||!seenAuthority||!path.StartsWith("/")||path.StartsWith("//")||path.Contains("\\")||path.Contains("#")||!(method=="GET"||method=="HEAD"||method=="POST")||size<2||size>Chunk){return Bytes.New(0);}
-    const out=Bytes.New(size);out[0]=event[16];out[1]=event[17];p=18;var q:int32=2;
-    for i in 0..n{
-        const a=event[p]*256+event[p+1];const b=event[p+2]*256+event[p+3];p+=4;
-        const key=event.Slice(p,p+a).AsString();var valueLen=b;if(key==":authority"){valueLen=newHost.Len();}
-        out[q]=a/256;out[q+1]=a%256;out[q+2]=valueLen/256;out[q+3]=valueLen%256;q+=4;
-        for j in 0..a{out[q+j]=event[p+j];}q+=a;p+=a;
-        if(key==":authority"){for j in 0..valueLen{out[q+j]=newHost[j];}}
-        else{for j in 0..b{out[q+j]=event[p+j];}}q+=valueLen;p+=b;
-    }return out;
-}
+fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{return requestPolicy.Rewrite(event,length,16,authority,origin);}
 pub interface Provider{
     fn Begin(index:int32,socket:int64,server:bool)->int64;
     fn Pump(index:int32,allowRead:bool)->int32;
@@ -173,6 +149,11 @@ class Connection{
             if(kind==5&&dir.ended){continue;}
             if(kind==3&&link.length==0){continue;}
             if((kind==2&&!down)||kind==3||kind==4||kind==5){
+                // The mature engine delivered valid H2 trailer framing; this is
+                // application policy cancellation, not a wire protocol error.
+                // CANCEL confines refusal to this stream (PROTOCOL_ERROR also
+                // causes standard Go clients to retire an otherwise healthy conn).
+                if(kind==4&&!requestPolicy.TrailersAllowed(link.event,link.length,16)){self.Reject(index,8);continue;}
                 if(kind==2&&(link.code<0||link.code>1)){self.Reject(index,1);continue;}
                 if(!dir.Add(kind,link.event.Slice(16,16+link.length),kind==2&&link.code==1)){self.Reject(index,11);}
             }else{self.Reject(index,1);}
