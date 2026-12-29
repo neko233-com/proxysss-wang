@@ -456,3 +456,29 @@ Native lifetime-safe I/O pins and cached mode landed in Wang `d666c803cba8803b88
 All rounds fully drained 32MiB/slow peer after measurement and reclaimed sessions with zero errors/zero cgroup memory events. Scratch and children removed. **New baseline**, not causal comparison to prior poll-only fixture; original compilers were cleaned and host/load also changed. Wang mean active 15,552 vs Go 33,727 msgs/s (53.9% below), CPU79.1% vs44.1%, FD 74→10 (no transient duplicate observation), low latency comparable in this sample, peak RSS 9,724 vs 51,688KiB. Persistent active throughput remains a failed gate; no production, TLS or long-duration extrapolation. Use revised exact fixture for any subsequent reactor/slot-scan optimisation.
 
 中文：原 8MiB 慢端负载被缓冲提前吸收，拒绝该轮数据。改用 32MiB 逐块复用 64KiB 内存、保持全部压力检测和精确释放验证；本次 Wang 15,552/s vs Go 33,727/s（慢53.9%）、CPU79.1% vs44.1%、零错误/OOM。新基线不能与旧负载作因果对比；长期游戏连接性能仍未达标。
+
+## Persistent game TCP: readiness-first slot dispatch, matched A/B
+
+Baseline proxy `809e6ab18722bead4e72f53e5c291b542714bce3` versus candidate only changes in `MainTunnel.wang`: maintain active count, conservative minimum-deadline lower bound, sweep only when due, read readiness before object lookup, update interest only after state change, one poll timestamp and unchanged rotating order. Candidate Mac functional TunnelSmoke passed 256 KiB duplex, 2 MiB stalled exact, independent peer .593ms, idle/reuse, marker forced drain, both true half-close directions. Separate native diagnostic (metrics enabled, not in timed A/B) with 32 live peers and 1,000 active 64-byte pings: poll calls4,047, ready steps4,032, deadline sweeps1, accepted/connected32, 64,000 bytes each way, no failures/timeouts. Approximately four polls per ping remains; next consider bounded immediate opportunistic send after successful read and compare.
+
+Exact same frozen compiler `8bbba14a6e1e2ed504756dae44ea550ba337b57bc365a3e28360531df67b84ce` before/after (local compiler snapshot, no exact compiler source-commit attestation); Linux x64 raw baseline ELF `048286f053dbbdc95f04c9a4788dd3e81f4916c346694edd73c317154a0819cc`, candidate `b94d879ed8862957be8bbfaad92e3ead7dad986f03afd172880d1c5340a53f3c`, unchanged WS ELF `ce68016a7564cbfd7fb1b93496bfafe1d9d5c2171acb056b72bc1d9757ddf9da`. Go harness unchanged measured workload, optional third baseline binary argument to mirror Go→baseline→candidate→candidate→baseline→Go. Harness source SHA `b2465f7b3fcba808981241de185ab98f2ca57ec66b7aab419e5eeda733738caa`, Go ELF `1940c704c4e1ce40e29bbca4a7dffe4c8d9379d79a1cf05f955c0d89d48ecc5b`. Same 32MiB streaming pressure guard, 25 idle+2 stalled+4 low+1 active, 0.5s warmup, 8s measure; Kiri static x64 Linux 2 CPU/384 MiB, isolated network, same cgroup safety. Both raw ELF half-close gates 256 KiB reverse exact and WS gate 256KiB exact pass.
+
+| Mode/round | Active exact messages | Active msgs/s | Active P99 ms | Low exact msgs | Low P99 ms | Errors | CPU s (% one core) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 282,059 | 35,253 | .102 | 320 | 3.972 | 0 | 3.50 (43.7%) |
+| Baseline R1 | 118,308 | 14,788 | .210 | 320 | 1.775 | 0 | 6.58 (82.2%) |
+| Candidate R1 | 125,594 | 15,697 | .176 | 320 | 1.564 | 0 | 5.18 (64.7%) |
+| Candidate R2 | 125,360 | 15,669 | .234 | 320 | .927 | 0 | 4.94 (61.7%) |
+| Baseline R2 | 100,503 | 12,562 | .279 | 320 | .535 | 0 | 5.82 (72.7%) |
+| Go R2 | 304,441 | 38,041 | .151 | 320 | .948 | 0 | 3.48 (43.5%) |
+
+| Mode/round | FD before / sessions / peak / after | RSS KiB before / sessions / peak / after |
+|---|---|---|
+| Go R1 | 13 / 77 / 77 / 13 | 46,364 / 51,548 / 51,552 / 51,572 |
+| Baseline R1 | 10 / 74 / 74 / 10 | 9,704 / 9,724 / 9,724 / 9,720 |
+| Candidate R1 | 10 / 74 / 74 / 10 | 9,688 / 9,724 / 9,724 / 9,720 |
+| Candidate R2 | 10 / 74 / 74 / 10 | 9,684 / 9,720 / 9,720 / 9,716 |
+| Baseline R2 | 10 / 74 / 74 / 10 | 9,704 / 9,724 / 9,724 / 9,720 |
+| Go R2 | 13 / 77 / 77 / 13 | 46,296 / 51,708 / 51,708 / 51,732 |
+
+Same-run baseline mean13,675 vs candidate15,683 (+14.7%), CPU77.5→63.2% (-18.4% relative), active P99 better both rounds. Mixed low-rate P99 (round1 improved, round2 worse), exact 320 messages each; all stalled 32MiB exact after release, zero errors/OOM, no safety stop, children/scratch removed. Candidate remains 57.2% below same-run Go mean36,647. Retain lower CPU/readiness correctness; performance gate still FAILED, no production or TLS throughput claim.

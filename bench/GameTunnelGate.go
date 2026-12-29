@@ -766,7 +766,7 @@ func wsGate(binaryPath string) error {
 	fmt.Println("Linux WebSocket: verified 101/accept/subprotocol, early frame, masked 256 KiB binary exact both directions, close/FIN")
 	return nil
 }
-func run(tunnelPath, wsPath string) error {
+func run(tunnelPath, wsPath, baselinePath string) error {
 	o, e := startOrigin()
 	if e != nil {
 		return e
@@ -777,6 +777,14 @@ func run(tunnelPath, wsPath string) error {
 	}
 	if !waitFor(func() bool { return o.live.Load() == 0 }, time.Second) {
 		return errors.New("half-close origin not reclaimed")
+	}
+	if baselinePath != "" {
+		if e = halfGate(baselinePath, o); e != nil {
+			return e
+		}
+		if !waitFor(func() bool { return o.live.Load() == 0 }, time.Second) {
+			return errors.New("baseline half-close origin not reclaimed")
+		}
 	}
 	if e = wsGate(wsPath); e != nil {
 		return e
@@ -794,8 +802,18 @@ func run(tunnelPath, wsPath string) error {
 		if round == 2 {
 			order = []string{"wang", "go"}
 		}
+		if baselinePath != "" {
+			order = []string{"go", "baseline", "candidate"}
+			if round == 2 {
+				order = []string{"candidate", "baseline", "go"}
+			}
+		}
 		for _, mode := range order {
-			if e = measure(tunnelPath, mode, round, o, hz); e != nil {
+			path := tunnelPath
+			if mode == "baseline" {
+				path = baselinePath
+			}
+			if e = measure(path, mode, round, o, hz); e != nil {
 				return e
 			}
 		}
@@ -807,9 +825,11 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "reference" {
 		e = reference(os.Args[2])
 	} else if len(os.Args) == 3 {
-		e = run(os.Args[1], os.Args[2])
+		e = run(os.Args[1], os.Args[2], "")
+	} else if len(os.Args) == 4 {
+		e = run(os.Args[1], os.Args[2], os.Args[3])
 	} else {
-		e = errors.New("usage: GameTunnelGate tunnel websocket")
+		e = errors.New("usage: GameTunnelGate tunnel websocket [baseline-tunnel]")
 	}
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)

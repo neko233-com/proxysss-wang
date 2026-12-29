@@ -23,6 +23,8 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
     const table=tunnel.NewReadiness(capacity*2+1);const counters=tunnel.NewCounters();
     Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
     var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
+    var active:int32=0;var deadlineBound:int64=Time.NowUs()/1000+1000;
+    var polls:int64=0;var readySteps:int64=0;var deadlineSweeps:int64=0;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
         const tick=Time.NowUs()/1000;
@@ -38,30 +40,53 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
             var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.Active()){forced+=1;slot.Close();}}
             counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
         }
-        var active:int32=0;var nearest=tick+1000;
-        for i in 0..capacity{
-            const slot=slots.Get(i);if(slot.Active()){if(tick>=slot.Deadline()){slot.Step(0,0,tick,counters);}if(slot.Active()){active+=1;nearest=Math.Imin(nearest,slot.Deadline());}}
-            slot.Update(table,i*2+1);
+        // deadlineBound is a conservative lower bound on all active deadlines.
+        // Progress may move a deadline later; a due sweep recomputes it. New
+        // slots and changed deadlines can only lower this bound until then.
+        if(tick>=deadlineBound){
+            deadlineBound=tick+1000;
+            if(metricsMs>0){deadlineSweeps+=1;}
+            for i in 0..capacity{
+                const slot=slots.Get(i);
+                if(slot.Active()){
+                    if(tick>=slot.Deadline()){
+                        slot.Step(0,0,tick,counters);slot.Update(table,i*2+1);
+                        if(!slot.Active()){active-=1;}
+                    }
+                    if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}
+                }
+            }
         }
-        counters.Peak(active);
+        var nearest=deadlineBound;
         if(draining&&active==0){counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
         if(draining){nearest=Math.Imin(nearest,drainDeadline);}else if(drainFile!=""){nearest=Math.Imin(nearest,nextDrain);}
-        if(metricsMs>0){if(tick>=nextMetrics){counters.Emit(active,capacity);nextMetrics=tick+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        if(metricsMs>0){if(tick>=nextMetrics){counters.Emit(active,capacity);Sys.OsStdioWrite("stderr","tunnel_dispatch polls="+ToString(polls)+" ready_steps="+ToString(readySteps)+" deadline_sweeps="+ToString(deadlineSweeps)+"\n");nextMetrics=tick+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         const free=active<capacity;
         if(!draining&&free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
+        if(metricsMs>0){polls+=1;}
         if(Net.TcpPoll(table.data,0,capacity*2+1,wait)<0){
             for i in 0..capacity{slots.Get(i).Close();}if(!draining){Net.Close(listener);}Fail("readiness wait failed");return;
         }
+        const now=Time.NowUs()/1000;
         for j in 0..capacity{
-            const i=(cursor+j)%capacity;const slot=slots.Get(i);
-            if(slot.Active()){const now=Time.NowUs()/1000;const cr=table.Ready(i*2+1);const or=table.Ready(i*2+2);if(cr>0||or>0||now>=slot.Deadline()){slot.Step(cr,or,now,counters);}}
+            const i=(cursor+j)%capacity;const cr=table.Ready(i*2+1);const or=table.Ready(i*2+2);
+            // Read caller-owned readiness first: idle slots do not require
+            // object dispatch, deadline queries or interest recomputation.
+            if(cr>0||or>0){
+                const slot=slots.Get(i);
+                if(slot.Active()){
+                    if(metricsMs>0){readySteps+=1;}
+                    slot.Step(cr,or,now,counters);slot.Update(table,i*2+1);
+                    if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}else{active-=1;}
+                }
+            }
         }
         cursor=(cursor+1)%capacity;const lr=table.Ready(0);
         if(!draining&&lr>=4){for i in 0..capacity{slots.Get(i).Close();}Net.Close(listener);Fail("listener readiness failed");return;}
         if(!draining&&lr>0){
             var accepted:int32=0;
-            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(!slot.Active()){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,upstream,Time.NowUs()/1000,idleMs,maxMs,counters);accepted+=1;}}}
+            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(!slot.Active()){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,upstream,Time.NowUs()/1000,idleMs,maxMs,counters);accepted+=1;slot.Update(table,((cursor+j)%capacity)*2+1);if(slot.Active()){active+=1;counters.Peak(active);deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}}}}
         }
     }
 }
