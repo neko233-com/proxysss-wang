@@ -434,3 +434,25 @@ Compared with the **previous separate run**, Wang active mean rose 6,041→10,78
 **Active-lane performance remains a failed gate.** Poll pins and O(1)-expected handle registry eliminate major descriptor churn; next inspect hot native send/recv per-call F_DUPFD/CLOEXEC, fcntl/close, and/or persistent reactor, preserving lifetime/concurrent close semantics. Same workload must be rerun; no production, TLS or long-duration inference.
 
 中文：轮询固定句柄生命周期优化后，同一测试的 Wang 活跃消息约 10,784/s（旧独立轮次 6,041/s，+78.5%）、平均单核 CPU 69.7%、FD 峰值 75（旧 136），但同轮 Go 27,680/s，仍慢 61.0%，低频 P99 变差。零错误/OOM，仅功能通过，性能未达标；下一步消除收发热路径重复句柄开销并实测。
+
+## Persistent game TCP: I/O pins and corrected pressure baseline
+
+Native lifetime-safe I/O pins and cached mode landed in Wang `d666c803cba8803b88c4eccec25976c33a546127`. First attempt (compiler `f357d6bdbc2a4a239dd5f9a2a29427c78f11f39cef2708dd34ddd5ea8b55b787`, tunnel ELF `409001c5162e6d8d2bf4165d1a00bd7a0145a0d73fc06186ad56ddcd59ea8f65`, WS ELF `398933dc6e7ada03e1200ca600cffa6080b86387f027a28fe8c84dfe4a4edb15`, original harness) passed both Linux functional gates but was **invalidated** when a slow producer finished before measurement ended. No QPS sample accepted. Socket buffering can absorb the smaller original 8 MiB transfer; merely having a client not reading does not prove upstream pressure. Revised harness sends 32 MiB/slow peer from a fixed 64 KiB repeated pattern (not body-sized allocation), rejects a completed producer before or during measurement, then drains and checks every byte. Two slow peers, 25 idle, four 10 Hz and one active; unchanged 2×8s with warmup, alternating Go→Wang then Wang→Go; same Kiri Linux x64 2CPU/384MiB/no network, 300MiB safety stop. Source and independently built Go fixture SHA256 `f9520fbd55079b2bc0ce1aedbf1515086cca470c4350172a8d961709d4d65af8` / `59ffd06e125dc0f9bc3fc920eb6b6cccd55812c9438c8f1ef453b15f029e4bcb`. Proxy checkout `0f36ccffefc925d0ff370e8b7a39f572c91296ca` (new optional WS Origin policy, raw tunnel unchanged), frozen Wang compiler `2f49b095d9f22f33926c3fd56b46dfb2e5528105f13a586db1c8db1e2528f180`, unchanged before/after; compiler includes I/O semantics and subsequent stdlib changes, source checkout observed at `387881dbf15322390ac0aea72633241239616ef6` with unrelated concurrent uncommitted edits, not an attestation of compiler exact source commit. Static ELF tunnel `1a600e97eb3dff07f5a46ff48a9e7ef6705bc56492d09d5e794b5a31c745f395`, WS `19cf5a23bdc12c892df2fcf45be79073a6ed5cdd430e93aad785eb2e133b31cf`. Functional Linux TCP reverse 256KiB after each FIN and independent WS masked 256KiB/101/accept/early frame/close passed.
+
+| Mode/round | Active exact messages | Active msgs/s | Active P99 ms | Low exact messages | Low P99 ms | Errors | Child CPU s (% one core) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Go R1 | 312,186 | 39,022 | .078 | 320 | .548 | 0 | 3.64 (45.5%) |
+| Wang R1 | 136,678 | 17,084 | .208 | 320 | .447 | 0 | 6.66 (83.2%) |
+| Wang R2 | 112,184 | 14,021 | .244 | 320 | .315 | 0 | 6.00 (75.0%) |
+| Go R2 | 227,478 | 28,432 | .146 | 320 | .367 | 0 | 3.41 (42.6%) |
+
+| Mode/round | FD before / sessions / peak / after | RSS KiB before / sessions / peak / after |
+|---|---|---|
+| Go R1 | 13 / 77 / 77 / 13 | 46,312 / 51,608 / 51,608 / 51,616 |
+| Wang R1 | 10 / 74 / 74 / 10 | 9,704 / 9,724 / 9,724 / 9,720 |
+| Wang R2 | 10 / 74 / 74 / 10 | 9,708 / 9,724 / 9,724 / 9,720 |
+| Go R2 | 13 / 77 / 77 / 13 | 46,292 / 51,688 / 51,688 / 51,692 |
+
+All rounds fully drained 32MiB/slow peer after measurement and reclaimed sessions with zero errors/zero cgroup memory events. Scratch and children removed. **New baseline**, not causal comparison to prior poll-only fixture; original compilers were cleaned and host/load also changed. Wang mean active 15,552 vs Go 33,727 msgs/s (53.9% below), CPU79.1% vs44.1%, FD 74→10 (no transient duplicate observation), low latency comparable in this sample, peak RSS 9,724 vs 51,688KiB. Persistent active throughput remains a failed gate; no production, TLS or long-duration extrapolation. Use revised exact fixture for any subsequent reactor/slot-scan optimisation.
+
+中文：原 8MiB 慢端负载被缓冲提前吸收，拒绝该轮数据。改用 32MiB 逐块复用 64KiB 内存、保持全部压力检测和精确释放验证；本次 Wang 15,552/s vs Go 33,727/s（慢53.9%）、CPU79.1% vs44.1%、零错误/OOM。新基线不能与旧负载作因果对比；长期游戏连接性能仍未达标。

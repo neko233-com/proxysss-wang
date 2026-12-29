@@ -32,7 +32,7 @@ const window = 65536
 var message = bytes.Repeat([]byte{0, 255, 128, 42}, 16)
 var duplex = bytes.Repeat([]byte{0, 255, 128, 42}, 65536)    // 256 KiB
 var slowWindow = bytes.Repeat([]byte{7, 0, 255, 128}, 16384) // 64 KiB fixed
-const slowChunks = 128                                       // 8 MiB bounded transfer, no body-sized allocation
+const slowChunks = 512                                       // 32 MiB bounded transfer, no body-sized allocation
 type readerOnly struct{ io.Reader }
 type writerOnly struct{ io.Writer }
 
@@ -480,7 +480,7 @@ func measure(binary, mode string, round int, o *origin, hz float64) error {
 		}
 	}
 	if o.slowDone.Load() != slowBase {
-		return errors.New("slow fixture did not create pressure")
+		return fmt.Errorf("%s R%d: slow fixture did not create pressure", mode, round)
 	}
 	var halt atomic.Bool
 	warm := phase(conns[31], conns[27:31], 500*time.Millisecond, &halt)
@@ -533,7 +533,7 @@ func measure(binary, mode string, round int, o *origin, hz float64) error {
 	result.CPUSeconds = float64(afterTicks-beforeTicks) / hz
 	result.CPUPercent = result.CPUSeconds / result.Seconds * 100
 	if o.slowDone.Load() != slowBase {
-		return errors.New("slow peer pressure released during measurement")
+		return fmt.Errorf("%s R%d: slow peer pressure released during measurement (completed %d of 2)", mode, round, o.slowDone.Load()-slowBase)
 	}
 	if halt.Load() || result.Errors != 0 || result.LowMessages < 300 || result.ActiveMessages == 0 {
 		return fmt.Errorf("invalid message gate: %+v", result)
