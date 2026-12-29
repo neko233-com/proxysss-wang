@@ -43,6 +43,10 @@ pub fn Parent(left:string,right:string)->string{
 pub fn Commit(g:Geometry,treeRoot:string)->string{
     if(!GeometryValid(g)||!ValidHex(treeRoot)){return "";}return Crypto.Sha256Hex("02"+NumberHex(g.size,8)+NumberHex(Chunk,4)+NumberHex(g.leaves,8)+treeRoot);
 }
+pub fn Header(g:Geometry,root:string)->bytes{
+    if(!GeometryValid(g)||!ValidHex(root)){return b"";}
+    return Crypto.HexDecodeBytes("57414d524b303031"+NumberHex(g.size,8)+NumberHex(Chunk,4)+"00000000"+NumberHex(g.leaves,8)+root);
+}
 pub fn HeaderValid(g:Geometry,header:bytes,expectedRoot:string,sidecarSize:int64,rootNode:bytes)->bool{
     if(!GeometryValid(g)||header.Len()!=HeaderBytes||sidecarSize!=g.sidecarBytes||rootNode.Len()!=32||!ValidHex(expectedRoot)){return false;}
     if(header.Slice(0,8).AsString()!="WAMRK001"||ReadBe(header,8,8)!=g.size||ReadBe(header,16,4)!=Chunk||ReadBe(header,20,4)!=0||ReadBe(header,24,8)!=g.leaves){return false;}

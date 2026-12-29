@@ -1,4 +1,5 @@
 import "../src/AssetMerklePolicy.wang" as merkle;
+import "../src/AssetMerkleTool.wang" as tool;
 fn Proof(a:string,b:string)->List<string>{const result:List<string> = List.New();result.Push(a);result.Push(b);return result;}
 fn Hex(text:string)->bytes{const raw=text.AsBytes();const out=Bytes.New(raw.Len()/2);const digits=b"0123456789abcdef";for i in 0..out.Len(){var hi:int32=-1;var lo:int32=-1;for j in 0..16{if(raw[i*2]==digits[j]){hi=j;}if(raw[i*2+1]==digits[j]){lo=j;}}Assert(hi>=0&&lo>=0);out[i]=hi*16+lo;}return out;}
 @Test
@@ -11,11 +12,19 @@ fn IndependentMerkleVectors(){
     Assert(merkle.Verify(g,0,first,Proof(h1,right),root));Assert(merkle.Verify(g,1,second,Proof(h0,right),root));Assert(merkle.Verify(g,2,tail,Proof(pad,left),root));Assert(!merkle.Verify(g,3,b"",Proof(h2,left),root));
     Assert(!merkle.Verify(g,1,first,Proof(h0,right),root));Assert(!merkle.Verify(g,0,first,Proof(h2,right),root));Assert(!merkle.Verify(g,2,tail,Proof(left,pad),root));Assert(!merkle.Verify(g,2,tail.Slice(0,6),Proof(pad,left),root));
     first[0]=1;Assert(!merkle.Verify(g,0,first,Proof(h1,right),root));Assert(!merkle.Verify(g,2,tail,Proof(pad,left),tree));Assert(!merkle.Verify(g,2,tail,Proof(pad.ToUpper(),left),root));
-    const header=Hex("57414d524b30303100000000000200070001000000000000000000000000000396766308e6a0e788e7a1a6a9eeda72cc38ff65bfb456efd06382a3f2e504e1fe");const rawTree=Hex(tree);Assert(merkle.HeaderValid(g,header,root,288,rawTree));Assert(!merkle.HeaderValid(g,header,root,287,rawTree));header[20]=1;Assert(!merkle.HeaderValid(g,header,root,288,rawTree));
+    const header=Hex("57414d524b30303100000000000200070001000000000000000000000000000396766308e6a0e788e7a1a6a9eeda72cc38ff65bfb456efd06382a3f2e504e1fe");const rawTree=Hex(tree);AssertEq(Crypto.HexEncode(merkle.Header(g,root)),Crypto.HexEncode(header));Assert(merkle.HeaderValid(g,header,root,288,rawTree));Assert(!merkle.HeaderValid(g,header,root,287,rawTree));header[20]=1;Assert(!merkle.HeaderValid(g,header,root,288,rawTree));
 }
 @Test
 fn BoundedGeometryAndEmpty(){
     const g=merkle.Shape(131079);AssertEq(merkle.ProofOffset(g,0,0),192);AssertEq(merkle.ProofOffset(g,0,1),128);AssertEq(merkle.ProofOffset(g,2,0),256);AssertEq(merkle.ProofOffset(g,2,1),96);AssertEq(merkle.ProofOffset(g,2,2),-1);
     const empty=merkle.Shape(0);const proof:List<string> = List.New();Assert(empty.valid);AssertEq(empty.sidecarBytes,96);Assert(merkle.Verify(empty,0,b"",proof,"03cdbdc77dda36315700a9115a629c342c5c9c38f08a2be590b8dfd4275c7c27"));Assert(!merkle.Verify(empty,0,b"x",proof,"03cdbdc77dda36315700a9115a629c342c5c9c38f08a2be590b8dfd4275c7c27"));
     const max=merkle.Shape(9223372036854775807 as int64);Assert(max.valid);AssertEq(max.depth,47);AssertEq(max.leaves,140737488355328 as int64);AssertEq(max.sidecarBytes,9007199254741024 as int64);AssertEq(merkle.ChunkLength(max,max.leaves-1),65535);AssertEq(merkle.NodeOffset(max,max.nodes),max.sidecarBytes-32);AssertEq(merkle.NodeOffset(max,max.nodes+1),-1);Assert(!merkle.Shape(-1).valid);
+}
+
+@Test
+fn ToolBoundedOwnershipAndGeometry(){
+    const bound=merkle.Shape(tool.MaximumAsset);Assert(bound.valid);AssertEq(bound.leaves,1024);AssertEq(bound.sidecarBytes,tool.MaximumSidecar);
+    const above=merkle.Shape(tool.MaximumAsset+1);Assert(above.valid);Assert(above.sidecarBytes>tool.MaximumSidecar);
+    Assert(!tool.Generate(1,tool.MaximumAsset+1).valid);Assert(!tool.Generate(0,0).valid);Assert(!tool.Generate(1,-1).valid);
+    AssertEq(merkle.Header(bound,"bad").Len(),0);
 }
