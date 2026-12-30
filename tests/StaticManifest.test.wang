@@ -1,12 +1,12 @@
-import "../src/StaticManifest.wang" as manifests;
-import "../src/Frames.wang" as frames;
-fn Catalog(rows:string)->manifests.Catalog{return manifests.Parse(("STATIC-MANIFEST/1\n"+rows).AsBytes());}
+import "../src/StaticManifest.wang" as Manifests;
+import "../src/Frames.wang" as Frames;
+fn Catalog(rows:string)->Manifests.Catalog{return Manifests.Parse(("STATIC-MANIFEST/1\n"+rows).AsBytes());}
 @Test
 fn ExactManifestSelection(){
     const c=Catalog("asset=/assets/abc|maps/world.bin|maps/world.gz|stream|9223372036854775807\nasset=/assets/abcd|maps/world.bin|-|bounded|1048576\n");
     Assert(c.valid);AssertEq(c.entries.Len(),2);Assert(c.HasStream());AssertEq(c.entries.Get(0).maximum,9223372036854775807 as int64);AssertEq(c.entries.Get(1).identity,"maps/world.bin");
     Assert(c.Controls("catalog.txt","stop.marker"));Assert(!c.Controls("maps/WORLD.BIN","stop.marker"));
-    const f=frames.New();Assert(f.ParseBytes(b"GET /assets/abc HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),0);
+    const f=Frames.New();Assert(f.ParseBytes(b"GET /assets/abc HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),0);
     Assert(f.ParseBytes(b"GET /assets/abcd HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),1);AssertEq(c.Find(f,b"other"),-1);
     Assert(f.ParseBytes(b"GET /assets/abc?x=1 HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),-1);
     Assert(f.ParseBytes(b"GET /assets/abc/child HTTP/1.1\r\nHost: localhost\r\n\r\n",true,false));AssertEq(c.Find(f,b"localhost"),-1);
@@ -26,11 +26,11 @@ fn RejectManifestAmbiguity(){
 fn VersionedDescriptor(){
     const row="asset=/a|A.bin|-|bounded|9\n";
     const v1=Catalog(row);Assert(v1.valid);AssertEq(v1.version,0);
-    const v2=manifests.Parse(("STATIC-MANIFEST/2\nversion=7\n"+row).AsBytes());Assert(v2.valid);AssertEq(v2.version,7);
-    const high=manifests.Parse(("STATIC-MANIFEST/2\nversion=9223372036854775807\n"+row).AsBytes());Assert(high.valid);AssertEq(high.version,9223372036854775807 as int64);
+    const v2=Manifests.Parse(("STATIC-MANIFEST/2\nversion=7\n"+row).AsBytes());Assert(v2.valid);AssertEq(v2.version,7);
+    const high=Manifests.Parse(("STATIC-MANIFEST/2\nversion=9223372036854775807\n"+row).AsBytes());Assert(high.valid);AssertEq(high.version,9223372036854775807 as int64);
     const values:List<string> = List.New();values.Push("0");values.Push("-1");values.Push("01");values.Push("9223372036854775808");values.Push("1x");values.Push("");
-    for i in 0..values.Len(){Assert(!manifests.Parse(("STATIC-MANIFEST/2\nversion="+values.Get(i)+"\n"+row).AsBytes()).valid);}
-    Assert(!manifests.Parse(("STATIC-MANIFEST/2\n"+row).AsBytes()).valid);Assert(!manifests.Parse(("STATIC-MANIFEST/2\nversion=2\nversion=3\n"+row).AsBytes()).valid);Assert(!manifests.Parse(b"STATIC-MANIFEST/2\nversion=2\n").valid);
+    for i in 0..values.Len(){Assert(!Manifests.Parse(("STATIC-MANIFEST/2\nversion="+values.Get(i)+"\n"+row).AsBytes()).valid);}
+    Assert(!Manifests.Parse(("STATIC-MANIFEST/2\n"+row).AsBytes()).valid);Assert(!Manifests.Parse(("STATIC-MANIFEST/2\nversion=2\nversion=3\n"+row).AsBytes()).valid);Assert(!Manifests.Parse(b"STATIC-MANIFEST/2\nversion=2\n").valid);
 }
 
 @Test

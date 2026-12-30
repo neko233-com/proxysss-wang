@@ -1,6 +1,6 @@
 // Shared application policy for H2/H3 bounded metadata TLVs emitted by the
 // already validated mature protocol engines. Reject before any origin open.
-import "Frames.wang" as frames;
+import "Frames.wang" as Frames;
 const MaximumMetadata:int32=16384;
 const MaximumFields:int32=128;
 pub fn SpoofHeader(key:string)->bool{
@@ -43,7 +43,7 @@ pub fn Rewrite(event:bytes,length:int32,headerOffset:int32,authority:string,orig
         if(key.StartsWith(":")){
             if(ordinary){return Bytes.New(0);}
             if(key==":authority"){if(seenAuthority||event.Slice(valueStart,valueStart+b).AsString()!=authority){return Bytes.New(0);}seenAuthority=true;size+=newHost.Len()-b;}
-            else if(key==":path"){if(path||frames.TargetPathEnd(event.Slice(valueStart,valueStart+b))<0){return Bytes.New(0);}path=true;}
+            else if(key==":path"){if(path||Frames.TargetPathEnd(event.Slice(valueStart,valueStart+b))<0){return Bytes.New(0);}path=true;}
             else if(key==":method"){const value=event.Slice(valueStart,valueStart+b).AsString();if(method||!(value=="GET"||value=="HEAD"||value=="POST")){return Bytes.New(0);}method=true;}
             else if(key==":scheme"){const value=event.Slice(valueStart,valueStart+b).AsString();if(scheme||(value!="https"&&(headerOffset==32||value!="http"))){return Bytes.New(0);}scheme=true;}
             else{return Bytes.New(0);}

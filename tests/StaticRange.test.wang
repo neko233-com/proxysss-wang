@@ -1,6 +1,6 @@
-import "../src/StaticRange.wang" as range;
+import "../src/StaticRange.wang" as Range;
 fn Match(value:string,size:int64,head:bool,status:int32,offset:int64,count:int64){
-    const r=range.Resolve(value,size,head);AssertEq(r.status,status);AssertEq(r.offset,offset);AssertEq(r.count,count);
+    const r=Range.Resolve(value,size,head);AssertEq(r.status,status);AssertEq(r.offset,offset);AssertEq(r.count,count);
 }
 @Test
 fn BoundedExactAndSuffix(){

@@ -1,6 +1,6 @@
 // Native exact TLS1.3 ALPN H2 pipe, bounded windows. No plaintext fallback.
-import "TlsFiles.wang" as tlsFiles;
-import "H2Gateway.wang" as h2;
+import "TlsFiles.wang" as TlsFiles;
+import "H2Gateway.wang" as H2;
 const Window:int32=16384;
 class Pipe{
     socket:int64;session:int64;cipherIn:bytes;cipherOut:bytes;plain:bytes;
@@ -44,7 +44,7 @@ class Pipe{
     }
 }
 fn NewPipe()->Pipe{return new Pipe{socket:-1,session:-1,cipherIn:Bytes.New(Window),cipherOut:Bytes.New(Window),plain:Bytes.New(Window),iStart:0,iEnd:0,oStart:0,oEnd:0,rawEof:false,failed:false,notifying:false};}
-pub class SecureProvider implements h2.Provider{
+pub class SecureProvider implements H2.Provider{
     pipes:List<Pipe>;serverConfig:int64;clientConfig:int64;name:string;
     fn Begin(index:int32,socket:int64,server:bool)->int64{
         const p=self.pipes.Get(index);var config=self.clientConfig;if(server){config=self.serverConfig;}
@@ -55,7 +55,7 @@ pub class SecureProvider implements h2.Provider{
     fn Flushed(index:int32)->bool{return self.pipes.Get(index).Flushed();}
     fn Notify(index:int32)->int32{return self.pipes.Get(index).Notify();}
     fn Ready(index:int32)->bool{return self.pipes.Get(index).Ready();}
-    fn Read(index:int32,target:h2.Link)->int32{
+    fn Read(index:int32,target:H2.Link)->int32{
         const p=self.pipes.Get(index);if(!p.Ready()){return -2;}
         const n=Net.TlsRead(p.session,p.plain,0,Window);if(n>0&&!target.AcceptInput(p.plain,n)){return -2;}return n;
     }
@@ -71,14 +71,14 @@ fn EmptyProvider(name:string)->SecureProvider{
 }
 pub fn NewFromFiles(certPath:string,keyPath:string,caPath:string,name:string)->SecureProvider{
     const provider=EmptyProvider(name);
-    const caResult=tlsFiles.Public(caPath);if(!Result.IsOk(caResult)){return provider;}
-    const certResult=tlsFiles.Public(certPath);if(!Result.IsOk(certResult)){return provider;}
+    const caResult=TlsFiles.Public(caPath);if(!Result.IsOk(caResult)){return provider;}
+    const certResult=TlsFiles.Public(certPath);if(!Result.IsOk(certResult)){return provider;}
     const ca=Result.UnwrapOr(caResult,b"");const cert=Result.UnwrapOr(certResult,b"");
     const client=Net.TlsH2ClientConfig(ca);if(client<=0){return provider;}
     // Validate configured DNS/IP SNI syntax locally, no origin connection.
     const probe=Net.TlsOpenClient(client,name);
     if(probe<=0){Net.TlsCloseConfig(client);return provider;}Net.TlsCloseSession(probe);
-    const keyResult=tlsFiles.Private(keyPath);
+    const keyResult=TlsFiles.Private(keyPath);
     if(!Result.IsOk(keyResult)){Net.TlsCloseConfig(client);return provider;}
     const key=Result.UnwrapOr(keyResult,b"");
     const server=Net.TlsH2ServerConfig(cert,key);

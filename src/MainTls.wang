@@ -1,12 +1,12 @@
 // Separate, opt-in Linux x64 static native verified-upstream comparison lane.
 // The default event gateway remains built from Main.wang without TLS archives.
-import "TlsFiles.wang" as tlsFiles;
-import os;
-import "Frames.wang" as frames;
-import "UpstreamTls.wang" as tls;
+import "TlsFiles.wang" as TlsFiles;
+import OperatingSystem;
+import "Frames.wang" as Frames;
+import "UpstreamTls.wang" as Tls;
 @Version("1")
 
-fn Fail(message:string){Io.Println("proxysss-wang-tls: "+message);os.exit(2);}
+fn Fail(message:string){Io.Println("proxysss-wang-tls: "+message);OperatingSystem.exit(2);}
 fn Port(endpoint:string,listen:bool)->int32{
     if(!endpoint.StartsWith("127.0.0.1:")){return -1;}
     const suffix=endpoint.Substr(10,(endpoint.Len()-10) as int32);
@@ -29,20 +29,20 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
     if(!head){response+=reason;}return response.AsBytes();
 }
 fn Reply(conn:int64,status:string,reason:string,head:bool){
-    frames.ReplySerial(conn,Failure(status,reason,head),Time.NowUs()/1000+frames.Timeout);
+    Frames.ReplySerial(conn,Failure(status,reason,head),Time.NowUs()/1000+Frames.Timeout);
 }
-fn ReadResponse(pipe:tls.Pipe,frame:frames.Frame,head:bool,deadline:int64)->bool{
+fn ReadResponse(pipe:Tls.Pipe,frame:Frames.Frame,head:bool,deadline:int64)->bool{
     var used:int32=0;var parsed=false;
     while(Time.NowUs()/1000<deadline){
-        var allowed=frames.MaximumHeader+4-used;
+        var allowed=Frames.MaximumHeader+4-used;
         if(parsed){allowed=frame.bodyOffset+frame.bodyLength-used;}
         if(allowed<=0){return false;}
         const before=used;const n=pipe.Read(allowed,deadline);
         if(n<=0||!frame.CopyInput(pipe.plain,used,n)){return false;}used+=n;
         if(!parsed){
-            const end=frames.HeadEnd(frame.data,before-3,used);
+            const end=Frames.HeadEnd(frame.data,before-3,used);
             if(end>=0){
-                if(!frame.Parse(end,false,head)||frame.chunked||frame.bodyLength>frames.MaximumBody){return false;}
+                if(!frame.Parse(end,false,head)||frame.chunked||frame.bodyLength>Frames.MaximumBody){return false;}
                 parsed=true;
             }
         }
@@ -50,14 +50,14 @@ fn ReadResponse(pipe:tls.Pipe,frame:frames.Frame,head:bool,deadline:int64)->bool
     }
     return false;
 }
-fn Serve(conn:int64,config:int64,upstream:string,upstreamBytes:bytes,name:string,host:bytes,path:bytes,frame:frames.Frame,pipe:tls.Pipe){
-    if(!frame.ReadSerial(conn,true,false,Time.NowUs()/1000+frames.Timeout)){Reply(conn,"400","Bad Request",frame.head);return;}
+fn Serve(conn:int64,config:int64,upstream:string,upstreamBytes:bytes,name:string,host:bytes,path:bytes,frame:Frames.Frame,pipe:Tls.Pipe){
+    if(!frame.ReadSerial(conn,true,false,Time.NowUs()/1000+Frames.Timeout)){Reply(conn,"400","Bad Request",frame.head);return;}
     const head=frame.head;
     if(!frame.Matches(host,path)){Reply(conn,"404","Not Found",head);return;}
     const origin=Net.TryTcpOpen(upstream,1000);
     if(origin<=0){Reply(conn,"502","Bad Gateway",head);return;}
     Net.TcpSetNonblocking(origin,true);
-    const deadline=Time.NowUs()/1000+frames.Timeout;
+    const deadline=Time.NowUs()/1000+Frames.Timeout;
     var ok=pipe.Begin(origin,config,name);
     if(ok){ok=pipe.Handshake(deadline);}
     if(ok){ok=frame.Encode(true,upstreamBytes,b"\r\nX-Forwarded-Proto: http\r\n");}
@@ -66,10 +66,10 @@ fn Serve(conn:int64,config:int64,upstream:string,upstreamBytes:bytes,name:string
     if(ok){ok=ReadResponse(pipe,frame,head,deadline);}
     pipe.Drop(ok,deadline);Net.Close(origin);
     if(!ok){Reply(conn,"502","Bad Gateway",head);return;}
-    frame.WriteSerial(conn,false,upstreamBytes,b"",Time.NowUs()/1000+frames.Timeout);
+    frame.WriteSerial(conn,false,upstreamBytes,b"",Time.NowUs()/1000+Frames.Timeout);
 }
 fn main(){
-    const args=os.args();var listen="127.0.0.1:0";var upstream="";var name="";var caPath="";var host="localhost";var path="/";
+    const args=OperatingSystem.args();var listen="127.0.0.1:0";var upstream="";var name="";var caPath="";var host="localhost";var path="/";
     var i:int32=0;
     while(i<args.Len()){
         const key=args.Get(i);if(i+1>=args.Len()){Fail("missing flag value");return;}
@@ -80,8 +80,8 @@ fn main(){
         else{Fail("unknown option");return;}i+=1;
     }
     const lp=Port(listen,true);const up=Port(upstream,false);
-    if(lp<0||up<1||lp==up||!HostValid(name.ToLower())||name.Contains(":")||caPath.Len()<1||!HostValid(host)||!frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){Fail("require fixed loopback and explicit TLS name/CA DER");return;}
-    const caResult=tlsFiles.Public(caPath);
+    if(lp<0||up<1||lp==up||!HostValid(name.ToLower())||name.Contains(":")||caPath.Len()<1||!HostValid(host)||!Frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){Fail("require fixed loopback and explicit TLS name/CA DER");return;}
+    const caResult=TlsFiles.Public(caPath);
     if(!Result.IsOk(caResult)){Fail("invalid bounded CA DER file");return;}
     const ca=Result.UnwrapOr(caResult,b"");
     const config=Net.TlsClientConfig(ca);
@@ -90,7 +90,7 @@ fn main(){
     const opened=Net.TryTcpListen(listen);if(!Result.IsOk(opened)){Net.TlsCloseConfig(config);Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
     const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){Net.TlsCloseConfig(config);Fail("TCP listener unavailable");return;}const bound=Net.LocalAddr(listener);
     if(bound==upstream){Net.Close(listener);Net.TlsCloseConfig(config);Fail("self upstream");return;}
-    const frame=frames.New();const pipe=tls.New();const endpoint=upstream.AsBytes();const hostBytes=host.AsBytes();const pathBytes=path.AsBytes();
+    const frame=Frames.New();const pipe=Tls.New();const endpoint=upstream.AsBytes();const hostBytes=host.AsBytes();const pathBytes=path.AsBytes();
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
         const conn=Net.TcpAccept(listener);

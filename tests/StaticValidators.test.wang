@@ -1,15 +1,15 @@
-import "../src/StaticValidators.wang" as validator;
+import "../src/StaticValidators.wang" as Validator;
 @Test
 fn StrongBinaryTags(){
-    AssertEq(validator.Tag(b"abc",false),"\"sha256-identity-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"");
-    AssertEq(validator.Tag(b"abc",true),"\"sha256-gzip-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"");
+    AssertEq(Validator.Tag(b"abc",false),"\"sha256-identity-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"");
+    AssertEq(Validator.Tag(b"abc",true),"\"sha256-gzip-ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"");
 }
 @Test
 fn WeakListWildcardAndMalformed(){
-    const tag="\"a\"";AssertEq(validator.NoneMatch("*",tag),1);AssertEq(validator.NoneMatch("W/\"a\"",tag),1);AssertEq(validator.NoneMatch("\"other\", W/\"a\"",tag),1);AssertEq(validator.NoneMatch("\"other\"",tag),0);
-    AssertEq(validator.NoneMatch("\"a\",",tag),-1);AssertEq(validator.NoneMatch("*, \"a\"",tag),-1);AssertEq(validator.NoneMatch("w/\"a\"",tag),-1);AssertEq(validator.NoneMatch("\"a\" \"b\"",tag),-1);AssertEq(validator.NoneMatch("\"bad space\"",tag),-1);
+    const tag="\"a\"";AssertEq(Validator.NoneMatch("*",tag),1);AssertEq(Validator.NoneMatch("W/\"a\"",tag),1);AssertEq(Validator.NoneMatch("\"other\", W/\"a\"",tag),1);AssertEq(Validator.NoneMatch("\"other\"",tag),0);
+    AssertEq(Validator.NoneMatch("\"a\",",tag),-1);AssertEq(Validator.NoneMatch("*, \"a\"",tag),-1);AssertEq(Validator.NoneMatch("w/\"a\"",tag),-1);AssertEq(Validator.NoneMatch("\"a\" \"b\"",tag),-1);AssertEq(Validator.NoneMatch("\"bad space\"",tag),-1);
 }
 @Test
 fn StrongIfRangeOnly(){
-    const tag="\"a\"";Assert(validator.IfRange("",tag));Assert(validator.IfRange(tag,tag));Assert(!validator.IfRange("W/\"a\"",tag));Assert(!validator.IfRange("\"b\"",tag));Assert(!validator.IfRange("Wed, 21 Oct 2015 07:28:00 GMT",tag));
+    const tag="\"a\"";Assert(Validator.IfRange("",tag));Assert(Validator.IfRange(tag,tag));Assert(!Validator.IfRange("W/\"a\"",tag));Assert(!Validator.IfRange("\"b\"",tag));Assert(!Validator.IfRange("Wed, 21 Oct 2015 07:28:00 GMT",tag));
 }

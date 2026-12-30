@@ -1,15 +1,15 @@
 // Shared exact fixed route and read-only configuration for both TCP drivers.
-import os;
-import "Tunnel.wang" as tunnel;
-import "ConfigReport.wang" as configReport;
+import OperatingSystem;
+import "Tunnel.wang" as Tunnel;
+import "ConfigReport.wang" as ConfigReport;
 pub class Launch {
     listener:int64;bound:string;upstream:string;capacity:int32;
     idleMs:int64;maxMs:int64;metricsMs:int64;drainFile:string;drainMs:int64;
 }
 fn Empty()->Launch{return new Launch{listener:0,bound:"",upstream:"",capacity:0,idleMs:0,maxMs:0,metricsMs:0,drainFile:"",drainMs:0};}
 @Version("1")
-pub fn Fail(message:string){Io.Println("proxysss-wang-tunnel: "+message);os.exit(2);}
-fn ConfigFail(check:bool,message:string){if(check){configReport.Fail(message);}else{Fail(message);}}
+pub fn Fail(message:string){Io.Println("proxysss-wang-tunnel: "+message);OperatingSystem.exit(2);}
+fn ConfigFail(check:bool,message:string){if(check){ConfigReport.Fail(message);}else{Fail(message);}}
 fn Decimal(text:string,max:int64)->int64{
     if(text.Len()<1||text.Len()>10){return -1;}const raw=text.AsBytes();var value:int64=0;
     for i in 0..raw.Len(){if(raw[i]<48||raw[i]>57){return -1;}value=value*10+raw[i]-48;if(value>max){return -1;}}
@@ -26,7 +26,7 @@ fn DrainNameValid(name:string)->bool{
     return true;
 }
 pub fn Prepare(persistent:bool)->Launch{
-    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var slots:int32=32;var idleMs:int64=30000;var maxMs:int64=300000;var metricsMs:int64=0;var drainFile="";var drainMs:int64=3000;var drainExplicit=false;
+    const args=OperatingSystem.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var slots:int32=32;var idleMs:int64=30000;var maxMs:int64=300000;var metricsMs:int64=0;var drainFile="";var drainMs:int64=3000;var drainExplicit=false;
     var i:int32=0;if(check){i=1;}if(args.Len()-i>16){ConfigFail(check,"too many TCP tunnel options");return Empty();}const seen:List<string> = List.New();
     while(i<args.Len()){
         const key=args.Get(i);i+=1;if(i>=args.Len()){ConfigFail(check,"missing option value");return Empty();}const value=args.Get(i);i+=1;
@@ -42,13 +42,13 @@ pub fn Prepare(persistent:bool)->Launch{
     if(lp<0||up<1||lp==up){ConfigFail(check,"explicit fixed loopback upstream required; no self route");return Empty();}
     if(drainFile!=""){
         if(!DrainNameValid(drainFile)){ConfigFail(check,"drain file must be simple cwd filename");return Empty();}
-        if(!configReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent");return Empty();}
+        if(!ConfigReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent");return Empty();}
     }else if(drainExplicit){ConfigFail(check,"drain deadline requires marker");return Empty();}
     if(check){
-        const report=configReport.Begin("tcp_tunnel");Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(tunnel.WindowBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"half_close",Json.FromBool(true));Json.Set(report,"automatic_retry",Json.FromBool(false));if(persistent){
-            var backend="unsupported";const platform=os.platform();if(platform=="linux"){backend="epoll";}else if(platform=="macos"){backend="kqueue";}
+        const report=ConfigReport.Begin("tcp_tunnel");Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(Tunnel.WindowBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"half_close",Json.FromBool(true));Json.Set(report,"automatic_retry",Json.FromBool(false));if(persistent){
+            var backend="unsupported";const platform=OperatingSystem.platform();if(platform=="linux"){backend="epoll";}else if(platform=="macos"){backend="kqueue";}
             Json.Set(report,"readiness_backend",Json.FromString(backend));Json.Set(report,"readiness_verified",Json.FromBool(false));
-        }configReport.Emit(report);return Empty();
+        }ConfigReport.Emit(report);return Empty();
     }
     listen="127.0.0.1:"+ToString(lp);upstream="127.0.0.1:"+ToString(up);
     const opened=Net.TryTcpListen(listen);if(!Result.IsOk(opened)){Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return Empty();}

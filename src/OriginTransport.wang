@@ -1,7 +1,7 @@
 // A compile-unit seam: the plain executable imports no TLS primitives.
 // The TLS provider is passed explicitly, never stored in an interface field.
-import "Frames.wang" as frames;
-import "Chunks.wang" as chunks;
+import "Frames.wang" as Frames;
+import "Chunks.wang" as Chunks;
 @Version("1")
 pub interface Provider {
     fn Configure(name:string,caPath:string,capacity:int32)->bool;
@@ -11,11 +11,11 @@ pub interface Provider {
     fn BeginRoute(index:int32,socket:int64,routeIndex:int32)->bool;
     fn BeginServer(index:int32,socket:int64)->bool;
     fn Handshake(index:int32)->int32;
-    fn WriteFrame(index:int32,frame:frames.Frame)->int32;
-    fn ReadFrame(index:int32,frame:frames.Frame)->int32;
-    fn ReadChunk(index:int32,frame:frames.Frame,remaining:int32)->int32;
-    fn WriteRelay(index:int32,relay:chunks.Relay)->int32;
-    fn ReadRelay(index:int32,relay:chunks.Relay)->int32;
+    fn WriteFrame(index:int32,frame:Frames.Frame)->int32;
+    fn ReadFrame(index:int32,frame:Frames.Frame)->int32;
+    fn ReadChunk(index:int32,frame:Frames.Frame,remaining:int32)->int32;
+    fn WriteRelay(index:int32,relay:Chunks.Relay)->int32;
+    fn ReadRelay(index:int32,relay:Chunks.Relay)->int32;
     fn Interest(index:int32)->int32;
     fn Drive(index:int32)->bool;
     fn Drop(index:int32,notify:bool);
@@ -29,11 +29,11 @@ pub class Unavailable implements Provider {
     fn BeginRoute(index:int32,socket:int64,routeIndex:int32)->bool{return false;}
     fn BeginServer(index:int32,socket:int64)->bool{return false;}
     fn Handshake(index:int32)->int32{return -2;}
-    fn WriteFrame(index:int32,frame:frames.Frame)->int32{return -2;}
-    fn ReadFrame(index:int32,frame:frames.Frame)->int32{return -2;}
-    fn ReadChunk(index:int32,frame:frames.Frame,remaining:int32)->int32{return -2;}
-    fn WriteRelay(index:int32,relay:chunks.Relay)->int32{return -2;}
-    fn ReadRelay(index:int32,relay:chunks.Relay)->int32{return -2;}
+    fn WriteFrame(index:int32,frame:Frames.Frame)->int32{return -2;}
+    fn ReadFrame(index:int32,frame:Frames.Frame)->int32{return -2;}
+    fn ReadChunk(index:int32,frame:Frames.Frame,remaining:int32)->int32{return -2;}
+    fn WriteRelay(index:int32,relay:Chunks.Relay)->int32{return -2;}
+    fn ReadRelay(index:int32,relay:Chunks.Relay)->int32{return -2;}
     fn Interest(index:int32)->int32{return 0;}
     fn Drive(index:int32)->bool{return false;}
     fn Drop(index:int32,notify:bool){}

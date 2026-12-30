@@ -1,4 +1,4 @@
-import "Trailers.wang" as trailers;
+import "Trailers.wang" as Trailers;
 @Version("1")
 
 pub const MaximumHeader:int32=16384;
@@ -56,7 +56,7 @@ pub class Frame {
             var a=start;var b=stop;while(a<b&&(data[a]==32||data[a]==9)){a+=1;}while(b>a&&(data[b-1]==32||data[b-1]==9)){b-=1;}
             if(b<=a||b-a>128){return false;}for j in a..b{if(!Token(data[j])){return false;}}
             if(Equal(data,a,b,self.closeToken,true)){self.connectionClose=true;}
-            const kind=FindKind(self,a,b);if(kind==1||kind==2||kind==3||kind==4||kind==8||kind==9||(self.trailerMask>0&&trailers.Has(self.trailerMask,trailers.Kind(data,a,b)))){return false;}
+            const kind=FindKind(self,a,b);if(kind==1||kind==2||kind==3||kind==4||kind==8||kind==9||(self.trailerMask>0&&Trailers.Has(self.trailerMask,Trailers.Kind(data,a,b)))){return false;}
             // This fixed security gateway intentionally does not honor arbitrary
             // nominated end-to-end fields. Otherwise either peer can silently
             // remove auth, cache or representation policy (including custom
@@ -95,7 +95,7 @@ pub class Frame {
             const kind=FindKind(self,position,colon);if(kind==3){return false;}
             const h=self.headers.Get(self.count);h.start=position;h.end=stop;h.colon=colon;h.valueStart=a;h.valueEnd=b;h.kind=kind;h.skip=kind==4||kind==5||(request&&(kind==1||kind==6));
             if(kind==1){if(self.hostIndex>=0||a==b){return false;}self.hostIndex=self.count;}
-            if(kind==9){if(self.trailerMask!=0){return false;}self.trailerMask=trailers.Declaration(data,a,b);if(self.trailerMask<=0){return false;}}
+            if(kind==9){if(self.trailerMask!=0){return false;}self.trailerMask=Trailers.Declaration(data,a,b);if(self.trailerMask<=0){return false;}}
             if(kind==8){if(hasTransfer||!Equal(data,a,b,self.chunkToken,true)){return false;}hasTransfer=true;self.chunked=true;}
             if(kind==2){
                 if(hasLength||a==b||b-a>10){return false;}hasLength=true;
@@ -110,7 +110,7 @@ pub class Frame {
             if(self.status==204&&hasLength){return false;}if(self.status==205&&(!hasLength||self.length!=0)){return false;}
             if(!headResponse&&self.status!=204&&self.status!=304&&!hasLength&&!hasTransfer){return false;}
         }
-        for i in 0..self.count{const h=self.headers.Get(i);if(self.trailerMask>0&&trailers.Has(self.trailerMask,trailers.Kind(data,h.start,h.colon))){return false;}if(h.kind==4&&!self.ConnectionOptions(h)){return false;}}
+        for i in 0..self.count{const h=self.headers.Get(i);if(self.trailerMask>0&&Trailers.Has(self.trailerMask,Trailers.Kind(data,h.start,h.colon))){return false;}if(h.kind==4&&!self.ConnectionOptions(h)){return false;}}
         self.bodyOffset=end+4;self.bodyLength=self.length;if(!request&&(headResponse||self.status==204||self.status==304)){self.bodyLength=0;}
         return true;
     }

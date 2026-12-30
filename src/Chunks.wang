@@ -1,4 +1,4 @@
-import "Trailers.wang" as trailers;
+import "Trailers.wang" as Trailers;
 @Version("1")
 
 // Strict HTTP/1.1 chunk framing with bounded ASCII chunk extensions.
@@ -81,7 +81,7 @@ pub class Relay {
         if(digits==0||!Extensions(self.data,position,cursor)){return -2;}
         if(value==0){
             // Validate the entire trailer section before sending the terminal.
-            const terminal=trailers.Terminal(self.data,cursor+2,self.end,self.trailerMask);
+            const terminal=Trailers.Terminal(self.data,cursor+2,self.end,self.trailerMask);
             if(terminal==-1){return 0;}if(terminal==-2){return -2;}
             if(self.end-terminal>ReadAhead||(!self.allowSurplus&&self.end!=terminal)){return -2;}
             return self.Stage(terminal-self.start,DonePhase,0);

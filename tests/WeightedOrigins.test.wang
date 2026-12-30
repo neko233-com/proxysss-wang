@@ -1,27 +1,27 @@
-import "../src/WeightedOrigins.wang" as weighted;
-import "../src/OriginHealth.wang" as health;
+import "../src/WeightedOrigins.wang" as Weighted;
+import "../src/OriginHealth.wang" as Health;
 fn Weights(a:int32,b:int32)->List<int32>{const v:List<int32> = List.New();v.Push(a);v.Push(b);return v;}
 @Test
 fn SmoothExactRatioAndStableTie(){
-    const w=weighted.New(Weights(3,1));Assert(w.Valid());
+    const w=Weighted.New(Weights(3,1));Assert(w.Valid());
     var a:int32=0;var b:int32=0;
     for i in 0..20{const index=w.Choose(3);if(index==0){a+=1;}else{AssertEq(index,1);b+=1;}if(i%4==2){AssertEq(index,1);}else{AssertEq(index,0);}}
     AssertEq(a,15);AssertEq(b,5);
-    const tie=weighted.New(Weights(1,1));AssertEq(tie.Choose(3),0);AssertEq(tie.Choose(3),1);
+    const tie=Weighted.New(Weights(1,1));AssertEq(tie.Choose(3),0);AssertEq(tie.Choose(3),1);
 }
 @Test
 fn EligibilityTransitionsResetAndNeverSelectBlocked(){
-    const w=weighted.New(Weights(3,1));
+    const w=Weighted.New(Weights(3,1));
     AssertEq(w.Choose(3),0);AssertEq(w.Choose(2),1);AssertEq(w.Choose(2),1);
     AssertEq(w.Choose(0),-1);Assert(w.Observe(3));AssertEq(w.Choose(3),0);
     AssertEq(w.Choose(3),0);AssertEq(w.Choose(3),1);
     AssertEq(w.Choose(1),0);AssertEq(w.Choose(1),0);
     Assert(!w.Observe(4));AssertEq(w.Choose(4),-1);
-    Assert(!weighted.New(Weights(0,1)).Valid());Assert(!weighted.New(Weights(1,101)).Valid());
+    Assert(!Weighted.New(Weights(0,1)).Valid());Assert(!Weighted.New(Weights(1,101)).Valid());
 }
 @Test
 fn HealthInspectionDoesNotReserveProbe(){
-    const p=health.New(1,100,0);const token=p.Allow(0);p.Failure(token,0);
+    const p=Health.New(1,100,0);const token=p.Allow(0);p.Failure(token,0);
     Assert(!p.Available(99));Assert(p.Available(100));Assert(p.Available(100));
     const probe=p.Allow(100);Assert(probe>0);Assert(!p.Available(100));p.Success(probe,100);Assert(p.Available(100));
     Assert(!p.Available(99));

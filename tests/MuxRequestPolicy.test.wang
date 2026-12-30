@@ -1,4 +1,4 @@
-import "../src/MuxRequestPolicy.wang" as policy;
+import "../src/MuxRequestPolicy.wang" as Policy;
 fn Pack(rows:List<string>,offset:int32)->bytes{
     var size:int32=offset+2;for i in 0..rows.Len(){const fields=rows.Get(i).Split("|");size+=4+fields.Get(0).Len()+fields.Get(1).Len();}
     const out=Bytes.New(size);out[offset]=rows.Len()/256;out[offset+1]=rows.Len()%256;var p:int32=offset+2;
@@ -6,7 +6,7 @@ fn Pack(rows:List<string>,offset:int32)->bytes{
     return out;
 }
 fn Rows(path:string,scheme:string,extra:string)->List<string>{const r:List<string> = List.New();r.Push(":method|GET");r.Push(":scheme|"+scheme);r.Push(":authority|localhost:9000");r.Push(":path|"+path);if(extra!=""){r.Push(extra);}return r;}
-fn Apply(path:string,scheme:string,extra:string,offset:int32)->bytes{const raw=Pack(Rows(path,scheme,extra),offset);return policy.Rewrite(raw,raw.Len()-offset,offset,"localhost:9000","127.0.0.1:8000");}
+fn Apply(path:string,scheme:string,extra:string,offset:int32)->bytes{const raw=Pack(Rows(path,scheme,extra),offset);return Policy.Rewrite(raw,raw.Len()-offset,offset,"localhost:9000","127.0.0.1:8000");}
 @Test
 fn ExactCanonicalMetadata(){
     const target="/api/v2?name=%E6%B5%8B%E8%AF%95&x=%2f%25";
@@ -20,17 +20,17 @@ fn RejectAmbiguityAndSpoof(){
     for i in 0..badPaths.Len(){AssertEq(Apply(badPaths.Get(i),"https","",16).Len(),0);AssertEq(Apply(badPaths.Get(i),"https","",32).Len(),0);}
     for i in 0..badHeaders.Len(){AssertEq(Apply("/ok","https",badHeaders.Get(i)+"|spoof",16).Len(),0);AssertEq(Apply("/ok","https",badHeaders.Get(i)+"|spoof",32).Len(),0);}
     AssertEq(Apply("/ok","https",":authority|localhost:9000",16).Len(),0);AssertEq(Apply("/ok","https",":protocol|websocket",32).Len(),0);
-    const raw=Pack(Rows("/ok","https",""),16);AssertEq(policy.Rewrite(raw,raw.Len()-17,16,"localhost:9000","127.0.0.1:8000").Len(),0);AssertEq(policy.Rewrite(raw,raw.Len()-16,16,"wrong","127.0.0.1:8000").Len(),0);
+    const raw=Pack(Rows("/ok","https",""),16);AssertEq(Policy.Rewrite(raw,raw.Len()-17,16,"localhost:9000","127.0.0.1:8000").Len(),0);AssertEq(Policy.Rewrite(raw,raw.Len()-16,16,"wrong","127.0.0.1:8000").Len(),0);
 }
 
 @Test
 fn LateTrailerPolicy(){
     const valid:List<string> = List.New();valid.Push("content-digest|sha-256=:YWJj:");valid.Push("repr-digest|sha-256=:eHl6:");valid.Push("grpc-status|0");valid.Push("grpc-message|done");valid.Push("grpc-status-details-bin|YWJj");valid.Push("x-client-proof|one");valid.Push("x-client-proof|two");
     const bad:List<string> = List.New();bad.Push(":path");bad.Push("host");bad.Push("x-real-ip");bad.Push("x-forwarded-host");bad.Push("x-original-url");bad.Push("x-http-method-override");bad.Push("authorization");bad.Push("cookie");bad.Push("set-cookie");bad.Push("proxy-authenticate");bad.Push("www-authenticate");bad.Push("authentication-info");bad.Push("connection");bad.Push("transfer-encoding");bad.Push("te");bad.Push("trailer");bad.Push("content-length");bad.Push("content-type");bad.Push("content-encoding");bad.Push("content-range");bad.Push("content-disposition");bad.Push("range");bad.Push("if-match");bad.Push("expect");bad.Push("cache-control");bad.Push("location");bad.Push("retry-after");bad.Push("vary");
-    for offset in 16..33{if(offset!=16&&offset!=32){continue;}const good=Pack(valid,offset);Assert(policy.TrailersAllowed(good,good.Len()-offset,offset));Assert(!policy.TrailersAllowed(good,good.Len()-offset-1,offset));
-        const empty:List<string> = List.New();const noFields=Pack(empty,offset);Assert(policy.TrailersAllowed(noFields,2,offset));
-        for i in 0..bad.Len(){const rows:List<string> = List.New();rows.Push(bad.Get(i)+"|spoof");const raw=Pack(rows,offset);Assert(!policy.TrailersAllowed(raw,raw.Len()-offset,offset));}
-        for i in 0..5{const duplicate:List<string> = List.New();duplicate.Push(valid.Get(i));duplicate.Push(valid.Get(i));const raw=Pack(duplicate,offset);Assert(!policy.TrailersAllowed(raw,raw.Len()-offset,offset));}
-        const malformed:List<string> = List.New();malformed.Push("x-proof|bad\rvalue");const control=Pack(malformed,offset);Assert(!policy.TrailersAllowed(control,control.Len()-offset,offset));
+    for offset in 16..33{if(offset!=16&&offset!=32){continue;}const good=Pack(valid,offset);Assert(Policy.TrailersAllowed(good,good.Len()-offset,offset));Assert(!Policy.TrailersAllowed(good,good.Len()-offset-1,offset));
+        const empty:List<string> = List.New();const noFields=Pack(empty,offset);Assert(Policy.TrailersAllowed(noFields,2,offset));
+        for i in 0..bad.Len(){const rows:List<string> = List.New();rows.Push(bad.Get(i)+"|spoof");const raw=Pack(rows,offset);Assert(!Policy.TrailersAllowed(raw,raw.Len()-offset,offset));}
+        for i in 0..5{const duplicate:List<string> = List.New();duplicate.Push(valid.Get(i));duplicate.Push(valid.Get(i));const raw=Pack(duplicate,offset);Assert(!Policy.TrailersAllowed(raw,raw.Len()-offset,offset));}
+        const malformed:List<string> = List.New();malformed.Push("x-proof|bad\rvalue");const control=Pack(malformed,offset);Assert(!Policy.TrailersAllowed(control,control.Len()-offset,offset));
     }
 }

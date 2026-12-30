@@ -1,20 +1,20 @@
 // Separate opt-in WSS ingress, fixed plaintext WebSocket origin.
-import "Tunnel.wang" as tunnel;
-import "WebSocketGateway.wang" as ws;
-import "WssGateway.wang" as wss;
-import "EventTls.wang" as tls;
-import "WebSocketConfig.wang" as launch;
-fn Fail(message:string){launch.Fail(true,message);}
-fn Run(listener:int64,bound:string,config:ws.Config,provider:tls.TlsProvider,capacity:int32,metricsMs:int64,drainFile:string,drainMs:int64){
-    const slots:List<wss.Slot> = List.New();for i in 0..capacity{slots.Push(wss.NewSlot());}
-    const table=tunnel.NewReadiness(capacity*2+1);const counters=tunnel.NewCounters();
+import "Tunnel.wang" as Tunnel;
+import "WebSocketGateway.wang" as Ws;
+import "WssGateway.wang" as Wss;
+import "EventTls.wang" as Tls;
+import "WebSocketConfig.wang" as Launch;
+fn Fail(message:string){Launch.Fail(true,message);}
+fn Run(listener:int64,bound:string,config:Ws.Config,provider:Tls.TlsProvider,capacity:int32,metricsMs:int64,drainFile:string,drainMs:int64){
+    const slots:List<Wss.Slot> = List.New();for i in 0..capacity{slots.Push(Wss.NewSlot());}
+    const table=Tunnel.NewReadiness(capacity*2+1);const counters=Tunnel.NewCounters();
     Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
     var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
     Sys.OsStdioWrite("stdout","ready "+bound+"\n");
     while(true){
         const tick=Time.NowUs()/1000;
         if(!draining&&drainFile!=""&&tick>=nextDrain){
-            const state=launch.MarkerStatus(drainFile);
+            const state=Launch.MarkerStatus(drainFile);
             if(state!=0){
                 if(state==2){Sys.OsStdioWrite("stderr","drain marker invalid; fail closed\n");}
                 draining=true;drainDeadline=tick+drainMs;table.Set(0,0,0);listenerEnabled=false;Net.Close(listener);for i in 0..capacity{slots.Get(i).BeginDrain();}Sys.OsStdioWrite("stderr","draining\n");
@@ -52,8 +52,8 @@ fn Run(listener:int64,bound:string,config:ws.Config,provider:tls.TlsProvider,cap
     }
 }
 fn main(){
-    const config=launch.Parse(true);if(config.slots<=0){return;}
-    const provider=tls.New();
+    const config=Launch.Parse(true);if(config.slots<=0){return;}
+    const provider=Tls.New();
     if(config.upstreamCa!=""||config.upstreamName!=""){
         if(!provider.Configure(config.upstreamName,config.upstreamCa,config.slots)){provider.Shutdown();Fail("invalid configured TLS origin trust");return;}
     }
@@ -61,6 +61,6 @@ fn main(){
     const opened=Net.TryTcpListen(config.listen);if(!Result.IsOk(opened)){provider.Shutdown();Fail("TCP listener bind failed: "+Result.ErrorOr(opened,"IoError"));return;}
     const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){provider.Shutdown();Fail("TCP listener unavailable");return;}const bound=Net.LocalAddr(listener);
     if(bound==config.upstream){Net.Close(listener);provider.Shutdown();Fail("self route");return;}
-    const settings=new ws.Config{host:config.host,path:config.path,upstream:config.upstream,idleMs:config.idleMs,maxMs:config.maxMs,origins:config.origins,allowMissingOrigin:config.allowMissingOrigin};
+    const settings=new Ws.Config{host:config.host,path:config.path,upstream:config.upstream,idleMs:config.idleMs,maxMs:config.maxMs,origins:config.origins,allowMissingOrigin:config.allowMissingOrigin};
     Run(listener,bound,settings,provider,config.slots,config.metricsMs,config.drainFile,config.drainMs);
 }

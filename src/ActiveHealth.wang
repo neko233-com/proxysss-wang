@@ -1,12 +1,12 @@
 // Fixed-route active HEAD probe, independent from user slots and passive
 // health tokens. No application request, pool, body, retry or dynamic target.
-import "Frames.wang" as frames;
+import "Frames.wang" as Frames;
 @Version("1")
 const MaxCount:int64=9223372036854775807;
 fn Count(n:int64)->int64{if(n<MaxCount){return n+1;}return n;}
 fn Deadline(now:int64,interval:int64)->int64{if(now>MaxCount-interval){return MaxCount;}return now+interval;}
 pub class Probe {
-    upstream:string;request:bytes;frame:frames.Frame;interval:int64;
+    upstream:string;request:bytes;frame:Frames.Frame;interval:int64;
     socket:int64;phase:int32;sent:int32;deadline:int64;due:int64;healthy:bool;epoch:int64;
     started:int64;succeeded:int64;failed:int64;
     pub fn Healthy()->bool{return self.healthy;}
@@ -56,5 +56,5 @@ pub fn New(upstream:string,host:string,path:string,interval:int64,now:int64)->Pr
     // The caller validates canonical fixed loopback endpoint, Host, safe
     // exact path and interval. Host rewrite mirrors application routing.
     const wire=("HEAD "+path+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+host+"\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n").AsBytes();
-    return new Probe{upstream:upstream,request:wire,frame:frames.NewHeaderOnly(),interval:interval,socket:-1,phase:0,sent:0,deadline:0,due:now,healthy:false,epoch:1,started:0,succeeded:0,failed:0};
+    return new Probe{upstream:upstream,request:wire,frame:Frames.NewHeaderOnly(),interval:interval,socket:-1,phase:0,sent:0,deadline:0,due:now,healthy:false,epoch:1,started:0,succeeded:0,failed:0};
 }

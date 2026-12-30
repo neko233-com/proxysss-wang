@@ -1,5 +1,5 @@
 // Fixed-route H2 protocol termination; transport provider is explicit; no arbitrary target or replay.
-import "MuxRequestPolicy.wang" as requestPolicy;
+import "MuxRequestPolicy.wang" as RequestPolicy;
 const Chunk:int32=16384;
 const QueueBytes:int32=98304;
 pub fn DrainNameValid(name:string)->bool{
@@ -22,7 +22,7 @@ fn BadRequest(link:int64,id:int32){
 }
 fn U32(b:bytes,p:int32)->int32{return b[p]*16777216+b[p+1]*65536+b[p+2]*256+b[p+3];}
 
-fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{return requestPolicy.Rewrite(event,length,16,authority,origin);}
+fn Metadata(event:bytes,length:int32,authority:string,origin:string)->bytes{return RequestPolicy.Rewrite(event,length,16,authority,origin);}
 pub interface Provider{
     fn Begin(index:int32,socket:int64,server:bool)->int64;
     fn Pump(index:int32,allowRead:bool)->int32;
@@ -153,7 +153,7 @@ class Connection{
                 // application policy cancellation, not a wire protocol error.
                 // CANCEL confines refusal to this stream (PROTOCOL_ERROR also
                 // causes standard Go clients to retire an otherwise healthy conn).
-                if(kind==4&&!requestPolicy.TrailersAllowed(link.event,link.length,16)){self.Reject(index,8);continue;}
+                if(kind==4&&!RequestPolicy.TrailersAllowed(link.event,link.length,16)){self.Reject(index,8);continue;}
                 if(kind==2&&(link.code<0||link.code>1)){self.Reject(index,1);continue;}
                 if(!dir.Add(kind,link.event.Slice(16,16+link.length),kind==2&&link.code==1)){self.Reject(index,11);}
             }else{self.Reject(index,1);}

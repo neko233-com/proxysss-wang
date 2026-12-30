@@ -1,38 +1,38 @@
 // Bounded operator tooling. No writes, no implicit trust, no networking.
-import "AssetMerklePolicy.wang" as merkle;
+import "AssetMerklePolicy.wang" as Merkle;
 pub const MaximumAsset:int64=67108864;
 pub const MaximumSidecar:int64=65568;
 pub class Generated{valid:bool;size:int64;root:string;sidecar:bytes;}
 fn Failed()->Generated{return new Generated{valid:false,size:0,root:"",sidecar:Bytes.New(0)};}
 pub fn Generate(handle:int64,size:int64)->Generated{
     if(handle<=0||size<0||size>MaximumAsset){return Failed();}
-    const g=merkle.Shape(size);if(!g.valid||g.sidecarBytes>MaximumSidecar){return Failed();}
+    const g=Merkle.Shape(size);if(!g.valid||g.sidecarBytes>MaximumSidecar){return Failed();}
     const sidecar=Bytes.New(g.sidecarBytes);
     for index in 0..g.padded{
         var chunk=b"";
         if(index<g.leaves){
-            const count=merkle.ChunkLength(g,index);if(count<0){return Failed();}
-            const r=Sys.FsReadByteReaderRange(handle,index*merkle.Chunk,count);if(!Result.IsOk(r)){return Failed();}
+            const count=Merkle.ChunkLength(g,index);if(count<0){return Failed();}
+            const r=Sys.FsReadByteReaderRange(handle,index*Merkle.Chunk,count);if(!Result.IsOk(r)){return Failed();}
             chunk=Result.UnwrapOr(r,b"");if(chunk.Len()!=count){return Failed();}
         }
-        const hash=Crypto.HexDecodeBytes(merkle.Leaf(index,chunk));if(hash.Len()!=32){return Failed();}
-        const at=merkle.NodeOffset(g,g.padded+index);if(at<0||at>sidecar.Len()-32){return Failed();}
+        const hash=Crypto.HexDecodeBytes(Merkle.Leaf(index,chunk));if(hash.Len()!=32){return Failed();}
+        const at=Merkle.NodeOffset(g,g.padded+index);if(at<0||at>sidecar.Len()-32){return Failed();}
         for byteIndex in 0..32{sidecar[at+byteIndex]=hash[byteIndex];}
     }
     var node=g.padded-1;
     while(node>0){
-        const left=merkle.NodeOffset(g,node*2);const right=merkle.NodeOffset(g,node*2+1);const at=merkle.NodeOffset(g,node);
+        const left=Merkle.NodeOffset(g,node*2);const right=Merkle.NodeOffset(g,node*2+1);const at=Merkle.NodeOffset(g,node);
         if(left<0||right<0||at<0||left>sidecar.Len()-32||right>sidecar.Len()-32||at>sidecar.Len()-32){return Failed();}
-        const digest=Crypto.HexDecodeBytes(merkle.Parent(Crypto.HexEncode(sidecar.Slice(left as int32,(left+32) as int32)),Crypto.HexEncode(sidecar.Slice(right as int32,(right+32) as int32))));
+        const digest=Crypto.HexDecodeBytes(Merkle.Parent(Crypto.HexEncode(sidecar.Slice(left as int32,(left+32) as int32)),Crypto.HexEncode(sidecar.Slice(right as int32,(right+32) as int32))));
         if(digest.Len()!=32){return Failed();}for byteIndex in 0..32{sidecar[at+byteIndex]=digest[byteIndex];}node-=1;
     }
-    const root=merkle.Commit(g,Crypto.HexEncode(sidecar.Slice(64,96)));const header=merkle.Header(g,root);
+    const root=Merkle.Commit(g,Crypto.HexEncode(sidecar.Slice(64,96)));const header=Merkle.Header(g,root);
     if(header.Len()!=64){return Failed();}for i in 0..64{sidecar[i]=header[i];}
     return new Generated{valid:true,size:size,root:root,sidecar:sidecar};
 }
 pub fn Matches(handle:int64,size:int64,generated:Generated,expectedRoot:string)->bool{
-    if(handle<=0||!generated.valid||!merkle.ValidHex(expectedRoot)||generated.root!=expectedRoot||size!=generated.sidecar.Len()||size>MaximumSidecar){return false;}
-    var at:int64=0;while(at<size){const count=Math.Imin(merkle.Chunk,size-at);
+    if(handle<=0||!generated.valid||!Merkle.ValidHex(expectedRoot)||generated.root!=expectedRoot||size!=generated.sidecar.Len()||size>MaximumSidecar){return false;}
+    var at:int64=0;while(at<size){const count=Math.Imin(Merkle.Chunk,size-at);
         const r=Sys.FsReadByteReaderRange(handle,at,count);if(!Result.IsOk(r)){return false;}
         const actual=Result.UnwrapOr(r,b"");if(actual.Len()!=count){return false;}
         for i in 0..actual.Len(){if(actual[i]!=generated.sidecar[at+i]){return false;}}at+=count;

@@ -1,16 +1,16 @@
-import os;
-import "Frames.wang" as frames;
-import "Chunks.wang" as chunks;
-import "TrafficPolicy.wang" as traffic;
-import "OriginTransport.wang" as transport;
-import "OriginHealth.wang" as health;
-import "ActiveHealth.wang" as activeHealth;
-import "WeightedOrigins.wang" as weighted;
-import "GatewayReload.wang" as reload;
-import "ConfigReport.wang" as configReport;
+import OperatingSystem;
+import "Frames.wang" as Frames;
+import "Chunks.wang" as Chunks;
+import "TrafficPolicy.wang" as Traffic;
+import "OriginTransport.wang" as Transport;
+import "OriginHealth.wang" as Health;
+import "ActiveHealth.wang" as ActiveHealth;
+import "WeightedOrigins.wang" as Weighted;
+import "GatewayReload.wang" as Reload;
+import "ConfigReport.wang" as ConfigReport;
 @Version("1")
 
-fn Fail(message:string){Io.Println("proxysss-wang: "+message);os.exit(2);}
+fn Fail(message:string){Io.Println("proxysss-wang: "+message);OperatingSystem.exit(2);}
 fn Decimal(text:string,max:int64)->int64 {
     if(text.Len()<1||text.Len()>10){return -1;}const raw=text.AsBytes();var value:int64=0;
     for i in 0..raw.Len(){if(raw[i]<48||raw[i]>57){return -1;}value=value*10+raw[i]-48;if(value>max){return -1;}}
@@ -47,7 +47,7 @@ class OriginPool {
     }
     fn Return(handle:int64,uses:int32,now:int64)->bool{
         if(uses>=64||!self.Enabled()||Net.TryTcpRecvInto(handle,self.probe,0,1)!=-1){return false;}
-        for i in 0..self.entries.Len(){const entry=self.entries.Get(i);if(entry.handle<=0){entry.handle=handle;entry.uses=uses;entry.expires=now+frames.Timeout;return true;}}
+        for i in 0..self.entries.Len(){const entry=self.entries.Get(i);if(entry.handle<=0){entry.handle=handle;entry.uses=uses;entry.expires=now+Frames.Timeout;return true;}}
         return false;
     }
     fn CloseAll(){
@@ -66,15 +66,15 @@ fn NewPool(capacity:int32)->OriginPool{
 // Immutable virtual route and independently pooled/healthy fixed origins.
 class Origin {
     pool:OriginPool;
-    health:health.Policy;
+    health:Health.Policy;
     upstream:string;
     upstreamBytes:bytes;
     probeIndex:int32;
 }
 class Route {
     origins:List<Origin>;
-    selection:weighted.Selection;
-    policy:traffic.RoutePolicy;
+    selection:Weighted.Selection;
+    policy:Traffic.RoutePolicy;
     hostName:string;
     pathPrefix:string;
     host:bytes;
@@ -84,32 +84,32 @@ fn CanonicalEndpoint(endpoint:string)->string{
     return "127.0.0.1:"+ToString(Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535));
 }
 fn OriginsValid(spec:string)->bool{
-    const values=spec.Split(",");if(values.Len()<1||values.Len()>weighted.MaximumOrigins){return false;}
+    const values=spec.Split(",");if(values.Len()<1||values.Len()>Weighted.MaximumOrigins){return false;}
     const endpoints:List<string> = List.New();
     for i in 0..values.Len(){
         const fields=values.Get(i).Split("@");if(fields.Len()<1||fields.Len()>2||!Loopback(fields.Get(0),false)){return false;}
-        if(fields.Len()==2&&Decimal(fields.Get(1),weighted.MaximumWeight)<1){return false;}
+        if(fields.Len()==2&&Decimal(fields.Get(1),Weighted.MaximumWeight)<1){return false;}
         const endpoint=CanonicalEndpoint(fields.Get(0));if(endpoints.Contains(endpoint)){return false;}endpoints.Push(endpoint);
     }
     return true;
 }
 fn RouteValid(host:string,path:string,upstream:string)->bool{
-    return OriginsValid(upstream)&&HostValid(host)&&frames.ValidPath(path.AsBytes())&&!path.Contains("?")&&(path=="/"||!path.EndsWith("/"));
+    return OriginsValid(upstream)&&HostValid(host)&&Frames.ValidPath(path.AsBytes())&&!path.Contains("?")&&(path=="/"||!path.EndsWith("/"));
 }
 fn NewRoute(host:string,path:string,upstream:string,poolCapacity:int32,rate:int64,burst:int64,threshold:int32,cooldown:int64,now:int64)->Route{
     const origins:List<Origin> = List.New();const weights:List<int32> = List.New();const values=upstream.Split(",");
     for i in 0..values.Len(){
         const fields=values.Get(i).Split("@");const endpoint=CanonicalEndpoint(fields.Get(0));var weight:int32=1;
-        if(fields.Len()==2){weight=Decimal(fields.Get(1),weighted.MaximumWeight) as int32;}
-        origins.Push(new Origin{pool:NewPool(poolCapacity),health:health.New(threshold,cooldown,now),upstream:endpoint,upstreamBytes:endpoint.AsBytes(),probeIndex:-1});weights.Push(weight);
+        if(fields.Len()==2){weight=Decimal(fields.Get(1),Weighted.MaximumWeight) as int32;}
+        origins.Push(new Origin{pool:NewPool(poolCapacity),health:Health.New(threshold,cooldown,now),upstream:endpoint,upstreamBytes:endpoint.AsBytes(),probeIndex:-1});weights.Push(weight);
     }
-    return new Route{origins:origins,selection:weighted.New(weights),policy:traffic.NewRoutePolicy(rate*1000,burst,now),hostName:host,pathPrefix:path,host:host.AsBytes(),path:path.AsBytes()};
+    return new Route{origins:origins,selection:Weighted.New(weights),policy:Traffic.NewRoutePolicy(rate*1000,burst,now),hostName:host,pathPrefix:path,host:host.AsBytes(),path:path.AsBytes()};
 }
 class Gateway {
     version:int64;
     routes:List<Route>;
     origins:List<Origin>;
-    probes:List<activeHealth.Probe>;
+    probes:List<ActiveHealth.Probe>;
     tlsOn:bool;
     tlsDownOn:bool;
     clientOffset:int32;
@@ -118,7 +118,7 @@ class Gateway {
     drainMs:int64;
     healthOn:bool;
     healthRejected:int64;
-    policy:traffic.RoutePolicy;
+    policy:Traffic.RoutePolicy;
     policyOn:bool;
     metricsMs:int64;
     observe:bool;
@@ -136,7 +136,7 @@ class Gateway {
     limitedHead:bytes;
     unavailable:bytes;
     unavailableHead:bytes;
-    fn Select(frame:frames.Frame)->int32{
+    fn Select(frame:Frames.Frame)->int32{
         var selected:int32=-1;var longest:int32=-1;
         for i in 0..self.routes.Len(){
             const route=self.routes.Get(i);
@@ -187,19 +187,19 @@ class Gateway {
 }
 // Explicit serial comparison lane; no hidden change to baseline semantics.
 class Serial {
-    frame:frames.Frame;
+    frame:Frames.Frame;
     fn Serve(conn:int64,config:Gateway){
         const frame=self.frame;
-        if(!frame.ReadSerial(conn,true,false,(Time.NowUs()/1000)+frames.Timeout)){if(frame.head){frames.ReplySerial(conn,config.badHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.bad,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        if(!frame.ReadSerial(conn,true,false,(Time.NowUs()/1000)+Frames.Timeout)){if(frame.head){Frames.ReplySerial(conn,config.badHead,(Time.NowUs()/1000)+Frames.Timeout);}else{Frames.ReplySerial(conn,config.bad,(Time.NowUs()/1000)+Frames.Timeout);}return;}
         const head=frame.head;
-        const selected=config.Select(frame);if(selected<0){if(head){frames.ReplySerial(conn,config.missingHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.missing,(Time.NowUs()/1000)+frames.Timeout);}return;}
+        const selected=config.Select(frame);if(selected<0){if(head){Frames.ReplySerial(conn,config.missingHead,(Time.NowUs()/1000)+Frames.Timeout);}else{Frames.ReplySerial(conn,config.missing,(Time.NowUs()/1000)+Frames.Timeout);}return;}
         const route=config.routes.Get(selected).origins.Get(0);const origin=Net.TryTcpOpen(route.upstream,1000);
-        if(origin<=0){if(head){frames.ReplySerial(conn,config.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
-        const deadline=(Time.NowUs()/1000)+frames.Timeout;
+        if(origin<=0){if(head){Frames.ReplySerial(conn,config.failedHead,(Time.NowUs()/1000)+Frames.Timeout);}else{Frames.ReplySerial(conn,config.failed,(Time.NowUs()/1000)+Frames.Timeout);}return;}
+        const deadline=(Time.NowUs()/1000)+Frames.Timeout;
         const sent=frame.WriteSerial(origin,true,route.upstreamBytes,config.proto,deadline);
         var received=false;if(sent){received=frame.ReadSerial(origin,false,head,deadline);}Net.Close(origin);
-        if(!received){if(head){frames.ReplySerial(conn,config.failedHead,(Time.NowUs()/1000)+frames.Timeout);}else{frames.ReplySerial(conn,config.failed,(Time.NowUs()/1000)+frames.Timeout);}return;}
-        frame.WriteSerial(conn,false,route.upstreamBytes,config.proto,(Time.NowUs()/1000)+frames.Timeout);
+        if(!received){if(head){Frames.ReplySerial(conn,config.failedHead,(Time.NowUs()/1000)+Frames.Timeout);}else{Frames.ReplySerial(conn,config.failed,(Time.NowUs()/1000)+Frames.Timeout);}return;}
+        frame.WriteSerial(conn,false,route.upstreamBytes,config.proto,(Time.NowUs()/1000)+Frames.Timeout);
     }
 }
 // Stable 16-byte little-endian readiness records. High bytes and ready bits
@@ -227,11 +227,11 @@ const TlsHandshake:int32=15;
 const ClientHandshake:int32=16;
 class Slot {
     generation:int64;
-    frame:frames.Frame;
+    frame:Frames.Frame;
     routeIndex:int32;
     originIndex:int32;
     slotIndex:int32;
-    relay:chunks.Relay;
+    relay:Chunks.Relay;
     chunkRequest:bool;
     chunkResponse:bool;
     chunkCounted:int64;
@@ -262,8 +262,8 @@ class Slot {
     logAt:int64;
     logStatus:int32;
     logReason:string;
-    fn Begin(client:int64,now:int64,config:Gateway,provider:transport.Provider){
-        self.client=client;self.routeIndex=0;self.originIndex=0;self.origin=-1;self.originUses=0;self.originReusable=false;self.phase=1;self.head=false;self.deadline=now+frames.Timeout;self.carryLength=0;self.requests=0;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;self.chunkCounted=0;self.healthToken=0;self.activeProbeEpoch=0;self.admitted=false;self.responseStatus=0;self.responseBytes=0;self.persistent=false;self.buffered=false;self.logId=0;self.logAt=0;self.logStatus=0;self.logReason="";
+    fn Begin(client:int64,now:int64,config:Gateway,provider:Transport.Provider){
+        self.client=client;self.routeIndex=0;self.originIndex=0;self.origin=-1;self.originUses=0;self.originReusable=false;self.phase=1;self.head=false;self.deadline=now+Frames.Timeout;self.carryLength=0;self.requests=0;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;self.chunkCounted=0;self.healthToken=0;self.activeProbeEpoch=0;self.admitted=false;self.responseStatus=0;self.responseBytes=0;self.persistent=false;self.buffered=false;self.logId=0;self.logAt=0;self.logStatus=0;self.logReason="";
         self.frame.StartRead(true,false);Net.TcpSetNonblocking(client,true);
         if(config.tlsDownOn){if(!provider.BeginServer(self.slotIndex+config.clientOffset,client)){self.Finish(config,provider);return;}self.phase=ClientHandshake;}
     }
@@ -272,18 +272,18 @@ class Slot {
         if(self.logId<=0){return;}var reason=self.logReason;if(reason==""){reason="aborted";if(completed){reason="completed";}}
         config.EmitOutcome(self.logId,self.logStatus,reason,now-self.logAt,completed);self.logId=0;self.logStatus=0;self.logReason="";
     }
-    fn CloseOrigin(config:Gateway,provider:transport.Provider,notify:bool){if(self.origin>0){if(config.tlsOn){provider.Drop(self.slotIndex,notify);}Net.Close(self.origin);self.origin=-1;}self.originReusable=false;}
+    fn CloseOrigin(config:Gateway,provider:Transport.Provider,notify:bool){if(self.origin>0){if(config.tlsOn){provider.Drop(self.slotIndex,notify);}Net.Close(self.origin);self.origin=-1;}self.originReusable=false;}
     fn HealthSuccess(config:Gateway,now:int64){if(self.healthToken>0){config.routes.Get(self.routeIndex).origins.Get(self.originIndex).health.Success(self.healthToken,now);self.healthToken=0;}}
     fn HealthFailure(config:Gateway,now:int64){if(self.healthToken>0){const endpoint=config.routes.Get(self.routeIndex).origins.Get(self.originIndex);const before=endpoint.health.Epoch();endpoint.health.Failure(self.healthToken,now);if(endpoint.health.Epoch()!=before&&endpoint.health.Blocking()){endpoint.pool.CloseAll();}self.healthToken=0;}}
     fn HealthAbandon(config:Gateway,now:int64){if(self.healthToken>0){const endpoint=config.routes.Get(self.routeIndex).origins.Get(self.originIndex);const before=endpoint.health.Epoch();endpoint.health.Abandon(self.healthToken,now);if(endpoint.health.Epoch()!=before&&endpoint.health.Blocking()){endpoint.pool.CloseAll();}self.healthToken=0;}}
-    fn ReleaseOrigin(config:Gateway,provider:transport.Provider,now:int64){
+    fn ReleaseOrigin(config:Gateway,provider:Transport.Provider,now:int64){
         if(self.origin<=0){return;}const endpoint=config.routes.Get(self.routeIndex).origins.Get(self.originIndex);
         const passiveCurrent=!config.healthOn||(self.healthToken>0&&self.healthToken==endpoint.health.Epoch());self.HealthSuccess(config,now);
         if(!config.draining&&passiveCurrent&&config.ActiveHealthy(endpoint)&&self.activeProbeEpoch==config.ActiveEpoch(endpoint)&&self.originReusable&&endpoint.pool.Return(self.origin,self.originUses,now)){self.origin=-1;self.originReusable=false;}
         else{self.CloseOrigin(config,provider,true);}
     }
-    fn Finish(config:Gateway,provider:transport.Provider){const now=Time.NowUs()/1000;if(config.observe){self.EndLog(config,now,false);}self.HealthAbandon(config,now);if(self.admitted){config.policy.RecordFailure();self.admitted=false;}self.CloseOrigin(config,provider,false);if(self.client>0){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,false);}Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;}
-    fn Error(config:Gateway,provider:transport.Provider,status:int32,now:int64){
+    fn Finish(config:Gateway,provider:Transport.Provider){const now=Time.NowUs()/1000;if(config.observe){self.EndLog(config,now,false);}self.HealthAbandon(config,now);if(self.admitted){config.policy.RecordFailure();self.admitted=false;}self.CloseOrigin(config,provider,false);if(self.client>0){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,false);}Net.Close(self.client);self.client=-1;}self.phase=0;self.carryLength=0;self.buffered=false;self.persistent=false;self.requestRemaining=0;self.responseRemaining=0;self.chunkRequest=false;self.chunkResponse=false;}
+    fn Error(config:Gateway,provider:Transport.Provider,status:int32,now:int64){
         if(config.observe){self.BeginLog(config,now);self.logStatus=status;
             if(self.logReason==""){if(status==400){self.logReason="bad_request";}else if(status==404){self.logReason="route_missing";}else if(status==429){self.logReason="rate_limited";}else if(status==503){self.logReason="unavailable";}else{self.logReason="upstream_failure";}}
         }
@@ -295,16 +295,16 @@ class Slot {
         else if(status==429){if(self.head){ok=self.frame.StartReply(config.limitedHead);}else{ok=self.frame.StartReply(config.limited);}}
         else if(status==503){if(self.head){ok=self.frame.StartReply(config.unavailableHead);}else{ok=self.frame.StartReply(config.unavailable);}}
         else{if(self.head){ok=self.frame.StartReply(config.failedHead);}else{ok=self.frame.StartReply(config.failed);}}
-        if(!ok){self.Finish(config,provider);return;}self.deadline=now+frames.Timeout;self.phase=5;
+        if(!ok){self.Finish(config,provider);return;}self.deadline=now+Frames.Timeout;self.phase=5;
     }
-    fn BeginDrain(config:Gateway,provider:transport.Provider){
+    fn BeginDrain(config:Gateway,provider:Transport.Provider){
         // Idle/partial request or unestablished downstream TLS has not been
         // admitted. Do not start another exchange after a stop observation.
         if(self.phase==0){return;}
         if(self.phase==1||self.phase==ClientHandshake){if(config.observe&&self.phase==1&&self.frame.used>0){self.BeginLog(config,Time.NowUs()/1000);self.logReason="drain_cancel";}if(self.phase==1&&config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,true);}self.Finish(config,provider);return;}
         self.persistent=false;self.carryLength=0;self.buffered=false;self.originReusable=false;
     }
-    fn TerminalReady(config:Gateway,provider:transport.Provider,now:int64){
+    fn TerminalReady(config:Gateway,provider:Transport.Provider,now:int64){
         if(self.phase==ClientHandshake){self.Finish(config,provider);}
         else if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}
         else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}
@@ -314,12 +314,12 @@ class Slot {
     }
     fn OriginPhase()->bool{return self.phase==3||self.phase==4||self.phase==WriteRequestChunk||self.phase==ReadResponseChunk||self.phase==WriteChunkedRequest||self.phase==ReadChunkedResponse||self.phase==TlsHandshake;}
     fn ClientPhase()->bool{return self.phase==1||self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest||self.phase==5||self.phase==WriteResponseChunk||self.phase==WriteChunkedResponse||self.phase==ClientHandshake;}
-    fn TransportDrive(config:Gateway,provider:transport.Provider)->bool{
+    fn TransportDrive(config:Gateway,provider:Transport.Provider)->bool{
         if(config.tlsOn&&self.OriginPhase()){return provider.Drive(self.slotIndex);}
         if(config.tlsDownOn&&self.ClientPhase()){return provider.Drive(self.slotIndex+config.clientOffset);}
         return false;
     }
-    fn UpdateInterest(config:Gateway,provider:transport.Provider,table:Readiness,index:int32){
+    fn UpdateInterest(config:Gateway,provider:Transport.Provider,table:Readiness,index:int32){
         var handle:int64=0;var interest:int32=0;
         if(self.phase==1||self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest||self.phase==ClientHandshake){handle=self.client;interest=1;}
         else if(self.phase==3||self.phase==6||self.phase==WriteRequestChunk||self.phase==WriteChunkedRequest){handle=self.origin;interest=2;}
@@ -329,7 +329,7 @@ class Slot {
         if(config.tlsDownOn&&self.ClientPhase()){interest=provider.Interest(self.slotIndex+config.clientOffset);}
         if(handle!=self.pollHandle||interest!=self.pollInterest){table.Set(index,handle,interest);self.pollHandle=handle;self.pollInterest=interest;}
     }
-    fn CompleteConnect(config:Gateway,provider:transport.Provider,now:int64)->bool{
+    fn CompleteConnect(config:Gateway,provider:Transport.Provider,now:int64)->bool{
         const result=Net.TryTcpOpenFinish(self.origin);
         if(result==0){return false;}
         if(result!=1){self.Error(config,provider,502,now);return true;}
@@ -341,7 +341,7 @@ class Slot {
         const delta=self.relay.decodedRead-self.chunkCounted;
         if(self.admitted&&delta>0){config.policy.RecordRequestBytes(delta);}self.chunkCounted=self.relay.decodedRead;
     }
-    fn AdvanceChunkRequest(config:Gateway,provider:transport.Provider,now:int64){
+    fn AdvanceChunkRequest(config:Gateway,provider:Transport.Provider,now:int64){
         const result=self.relay.Prepare();self.CountChunkRequest(config);
         if(result==-2){self.Error(config,provider,400,now);return;}
         if(result==1){self.phase=WriteChunkedRequest;return;}
@@ -350,28 +350,28 @@ class Slot {
         if(self.persistent){self.carryLength=carry;for i in 0..carry{self.carry[i]=self.relay.data[self.relay.start+i];}}else{self.carryLength=0;}
         self.chunkRequest=false;self.frame.StartRead(false,self.head);self.phase=4;
     }
-    fn CompleteResponse(config:Gateway,provider:transport.Provider,now:int64){
+    fn CompleteResponse(config:Gateway,provider:Transport.Provider,now:int64){
         if(config.observe){self.EndLog(config,now,true);}
         self.ReleaseOrigin(config,provider,now);
         if(self.admitted){config.policy.Complete(self.responseStatus,self.responseBytes);config.policy.RecordCompletionLatency(now-self.admittedAt);self.admitted=false;}
         if(!self.persistent){if(config.tlsDownOn){provider.Drop(self.slotIndex+config.clientOffset,true);}self.Finish(config,provider);return;}
         if(!self.frame.ResumeRequest(self.carry,self.carryLength)){self.Finish(config,provider);return;}
-        self.buffered=self.carryLength>0;self.carryLength=0;self.phase=1;self.deadline=now+frames.Timeout;
+        self.buffered=self.carryLength>0;self.carryLength=0;self.phase=1;self.deadline=now+Frames.Timeout;
     }
-    fn AdvanceChunkResponse(config:Gateway,provider:transport.Provider,now:int64){
+    fn AdvanceChunkResponse(config:Gateway,provider:Transport.Provider,now:int64){
         const result=self.relay.Prepare();
         if(result==-2){self.HealthFailure(config,now);if(config.observe){self.logReason="origin_truncated";}self.Finish(config,provider);return;}
         if(result==1){self.phase=WriteChunkedResponse;return;}
         if(result==0){self.phase=ReadChunkedResponse;return;}
         self.responseBytes=self.relay.decodedTotal;self.chunkResponse=false;self.CompleteResponse(config,provider,now);
     }
-    fn Step(config:Gateway,provider:transport.Provider,now:int64)->bool{
+    fn Step(config:Gateway,provider:Transport.Provider,now:int64)->bool{
         if(self.phase==0){return false;}
         if(now>=self.deadline){if(config.observe&&(self.logId>0||(self.phase==1&&self.frame.used>0))){self.BeginLog(config,now);self.logReason="timeout";}if(self.phase==ReadResponseChunk||self.phase==ReadChunkedResponse){self.HealthFailure(config,now);}if(self.admitted){config.policy.RecordAdmittedTimeout();}if(self.phase==ClientHandshake){self.Finish(config,provider);}else if(self.phase==1){if(self.frame.used==0){self.Finish(config,provider);}else{self.head=self.frame.head;self.Error(config,provider,400,now);}}else if((self.phase==ReadRequestChunk||self.phase==ReadChunkedRequest)){self.Error(config,provider,400,now);}else if(self.phase==5||self.phase==ReadResponseChunk||self.phase==WriteResponseChunk||self.phase==ReadChunkedResponse||self.phase==WriteChunkedResponse){self.Finish(config,provider);}else{self.Error(config,provider,502,now);}return true;}
         if(self.phase==ClientHandshake){
             const result=provider.Handshake(self.slotIndex+config.clientOffset);if(result==-1){return false;}
             if(result!=1){self.Finish(config,provider);return true;}
-            self.phase=1;self.deadline=now+frames.Timeout;return true;
+            self.phase=1;self.deadline=now+Frames.Timeout;return true;
         }
         if(self.phase==1){
             self.buffered=false;
@@ -397,7 +397,7 @@ class Slot {
                 const policy=config.routes.Get(self.routeIndex).policy;
                 const allowed=policy.Admit(now);const decision=policy.LastDecision();
                 config.policy.RecordAdmissionOutcome(decision);
-                if(!allowed){if(decision==traffic.RateLimited){self.Error(config,provider,429,now);}else{self.Error(config,provider,503,now);}return true;}
+                if(!allowed){if(decision==Traffic.RateLimited){self.Error(config,provider,429,now);}else{self.Error(config,provider,503,now);}return true;}
                 self.admitted=true;self.admittedAt=now;config.policy.RecordRequestBytes(prefix as int64);
             }
             var chosen:int32=0;if(route.origins.Len()>1){chosen=route.selection.Choose(mask);}
@@ -406,7 +406,7 @@ class Slot {
             if(config.healthOn){const token=endpoint.health.Allow(now);if(token<=0){if(config.observe){self.logReason="health_unavailable";}self.Error(config,provider,503,now);return true;}self.healthToken=token;}
             if(self.persistent){for i in 0..self.carryLength{self.carry[i]=self.frame.data[self.frame.bodyOffset+prefix+i];}}else{self.carryLength=0;}
             self.frame.bodyLength=prefix;
-            self.phase=2;self.deadline=now+frames.Timeout;self.exchangeDeadline=self.deadline;return true;
+            self.phase=2;self.deadline=now+Frames.Timeout;self.exchangeDeadline=self.deadline;return true;
         }
         if(self.phase==2){
             // Owned pending handle, no blocking wait. The smaller connect
@@ -469,7 +469,7 @@ class Slot {
                 self.originReusable=!config.draining&&config.routes.Get(self.routeIndex).origins.Get(self.originIndex).pool.Enabled()&&!self.frame.connectionClose;
                 if(!self.chunkResponse&&self.responseRemaining==0){self.ReleaseOrigin(config,provider,now);}
                 if(!self.frame.StartWriteMode(false,config.routes.Get(self.routeIndex).origins.Get(self.originIndex).upstreamBytes,config.proto,self.persistent)){self.Error(config,provider,502,now);return true;}
-                self.phase=5;self.deadline=now+frames.Timeout;
+                self.phase=5;self.deadline=now+Frames.Timeout;
             }
             return true;
         }
@@ -501,8 +501,8 @@ fn DrainNameValid(name:string)->bool{
     const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
     return true;
 }
-fn NewSlots(capacity:int32)->List<Slot>{const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{generation:0,frame:frames.New(),routeIndex:0,originIndex:0,slotIndex:i,relay:chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,healthToken:0,activeProbeEpoch:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0,logId:0,logAt:0,logStatus:0,logReason:""});}return slots;}
-fn Run(listener:int64,config:Gateway,provider:transport.Provider,capacity:int32,bound:string){
+fn NewSlots(capacity:int32)->List<Slot>{const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{generation:0,frame:Frames.New(),routeIndex:0,originIndex:0,slotIndex:i,relay:Chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(Frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,healthToken:0,activeProbeEpoch:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0,logId:0,logAt:0,logStatus:0,logReason:""});}return slots;}
+fn Run(listener:int64,config:Gateway,provider:Transport.Provider,capacity:int32,bound:string){
     const slots:List<Slot> = NewSlots(capacity);
     const pollCount=capacity+1+config.probes.Len() as int32;const table=new Readiness{data:Bytes.New(pollCount*16)};
     const window=table.data;const secure=config.tlsOn||config.tlsDownOn;
@@ -594,7 +594,7 @@ class GatewayReloadState{
         const raw=Result.UnwrapOr(r,b"");const after=Sys.FsStat(path,false);
         if(raw.Len()!=size||!self.Regular(after)||Json.AsI64(Json.Get(Json.Get(after,"value"),"size"))!=size||Json.AsI64(Json.Get(Json.Get(after,"value"),"modified"))!=modified){self.Reject("descriptor_changed");return NoRouteCandidate();}
         const digest=Crypto.Sha256Hex(Crypto.HexEncode(raw));if(digest==self.lastDigest){return NoRouteCandidate();}self.lastDigest=digest;self.fault="";
-        const d=reload.Parse(raw);if(!d.valid){self.Reject("descriptor_policy");return NoRouteCandidate();}
+        const d=Reload.Parse(raw);if(!d.valid){self.Reject("descriptor_policy");return NoRouteCandidate();}
         if(d.version<=currentVersion){self.Reject("stale_version");return NoRouteCandidate();}
         const routes:List<Route> =List.New();const origins:List<Origin> =List.New();var policyOn=metricsMs>0;
         for i in 0..d.routes.Len(){const spec=d.routes.Get(i);if(!RouteValid(spec.host,spec.path,spec.origins)){self.Reject("route_policy");return NoRouteCandidate();}
@@ -607,9 +607,9 @@ class GatewayReloadState{
         const latest=Sys.FsStat(path,false);if(!self.Regular(latest)||Json.AsI64(Json.Get(Json.Get(latest,"value"),"size"))!=size){self.Reject("descriptor_superseded");return NoRouteCandidate();}
         const finalRead=Sys.FsReadByteRange(path,0,size);if(!Result.IsOk(finalRead)){self.Reject("descriptor_superseded");return NoRouteCandidate();}
         const finalBytes=Result.UnwrapOr(finalRead,b"");if(finalBytes.Len()!=size||Crypto.Sha256Hex(Crypto.HexEncode(finalBytes))!=digest){self.Reject("descriptor_superseded");return NoRouteCandidate();}
-        const probes:List<activeHealth.Probe> =List.New();
-        if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len()as int32;probes.Push(activeHealth.New(origin.upstream,route.hostName,probePath,probeMs,now));}}}
-        const config=new Gateway{version:d.version,routes:routes,origins:origins,probes:probes,tlsOn:false,tlsDownOn:false,clientOffset:0,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:traffic.NewRoutePolicy(0,0,now),policyOn:policyOn,metricsMs:metricsMs,observe:observe,nextLogId:0,readinessState:"",readinessAt:0,proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
+        const probes:List<ActiveHealth.Probe> =List.New();
+        if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len()as int32;probes.Push(ActiveHealth.New(origin.upstream,route.hostName,probePath,probeMs,now));}}}
+        const config=new Gateway{version:d.version,routes:routes,origins:origins,probes:probes,tlsOn:false,tlsDownOn:false,clientOffset:0,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:Traffic.NewRoutePolicy(0,0,now),policyOn:policyOn,metricsMs:metricsMs,observe:observe,nextLogId:0,readinessState:"",readinessAt:0,proto:b"\r\nX-Forwarded-Proto: http\r\n",bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
         const out:List<Gateway> =List.New();out.Push(config);return out;
     }
 }
@@ -618,7 +618,7 @@ class GatewayReloadState{
 fn ConfigIndex(version:int64,current:int64,count:int32)->int32{if(count==2&&version!=current){return 0;}return count-1;}
 class ReloadRunner{
     generations:List<Gateway>;
-    fn Run(listener:int64,provider:transport.Provider,capacity:int32,bound:string,path:string,poolCapacity:int32,threshold:int32,cooldown:int64,probePath:string,probeMs:int64){
+    fn Run(listener:int64,provider:Transport.Provider,capacity:int32,bound:string,path:string,poolCapacity:int32,threshold:int32,cooldown:int64,probePath:string,probeMs:int64){
     const slots=NewSlots(capacity);var pollCount=capacity+1;if(probePath!=""){pollCount+=16;}const table=new Readiness{data:Bytes.New(pollCount*16)};
     const state=new GatewayReloadState{lastDigest:"",fault:"",quiet:false};
     Net.TcpSetNonblocking(listener,true);var cursor:int32=0;var listenerEnabled=false;var nextReload:int64=0;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+self.generations.Get(0).metricsMs;var peak:int32=0;var oldPeak:int32=0;
@@ -695,9 +695,9 @@ fn Failure(status:string,reason:string,head:bool)->bytes{
     response+="\r\n";if(!head){response+=reason;}return response.AsBytes();
 }
 
-fn ConfigFail(check:bool,message:string){if(check){configReport.Fail(message);}else{Fail(message);}}
-pub fn Main(provider:transport.Provider,requireTls:bool){
-    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var observe=false;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var reloadFile="";var threshold:int32=0;var cooldown:int64=2000;var cooldownExplicit=false;var probePath="";var probeMs:int64=1000;var probeExplicit=false;var i:int32=0;if(check){i=1;}const routeSpecs:List<string> = List.New();const secureSpecs:List<string> = List.New();
+fn ConfigFail(check:bool,message:string){if(check){ConfigReport.Fail(message);}else{Fail(message);}}
+pub fn Main(provider:Transport.Provider,requireTls:bool){
+    const args=OperatingSystem.args();const check=args.Len()>0&&args.Get(0)=="--check-config";var listen="127.0.0.1:0";var upstream="";var host="localhost";var prefix="/";var capacity:int32=32;var originPool:int32=0;var rate:int64=0;var burst:int64=0;var metricsMs:int64=0;var observe=false;var serial=false;var tlsName="";var tlsCa="";var tlsCert="";var tlsKey="";var drainFile="";var drainMs:int64=3000;var drainExplicit=false;var reloadFile="";var threshold:int32=0;var cooldown:int64=2000;var cooldownExplicit=false;var probePath="";var probeMs:int64=1000;var probeExplicit=false;var i:int32=0;if(check){i=1;}const routeSpecs:List<string> = List.New();const secureSpecs:List<string> = List.New();
     while(i<args.Len()){
         const key=args.Get(i);if(key=="--version"){if(check){ConfigFail(check,"version flag cannot combine with check-config");return;}Io.Println("proxysss-wang 0.1.0");return;}
         if(i+1>=args.Len()){ConfigFail(check,"missing flag value");return;}
@@ -710,22 +710,22 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     if((threshold>0&&serial)||(threshold==0&&cooldownExplicit)){ConfigFail(check,"origin health requires positive threshold and event mode");return;}
     if(drainFile!=""){
         if(serial||!DrainNameValid(drainFile)){ConfigFail(check,"drain file must be simple cwd filename in event mode");return;}
-        if(!configReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent at startup");return;}
+        if(!ConfigReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent at startup");return;}
     }else if(drainExplicit){ConfigFail(check,"drain deadline requires a drain file");return;}
     const tlsOn=tlsName!=""||tlsCa!="";const tlsDownOn=tlsCert!=""||tlsKey!="";
     if(secureSpecs.Len()>0&&(!requireTls||!tlsOn||routeSpecs.Len()>0)){ConfigFail(check,"explicit TLS routes require the secure upstream TLS entrypoint and default CA/name, no plain route mixture");return;}
-    if((probePath==""&&probeExplicit)||(probePath!=""&&(serial||tlsOn||tlsDownOn||probePath.Len()>1024||!frames.ValidPath(probePath.AsBytes())||probePath.Contains("?")))){ConfigFail(check,"active HEAD probe requires plain event mode, safe exact path");return;}
+    if((probePath==""&&probeExplicit)||(probePath!=""&&(serial||tlsOn||tlsDownOn||probePath.Len()>1024||!Frames.ValidPath(probePath.AsBytes())||probePath.Contains("?")))){ConfigFail(check,"active HEAD probe requires plain event mode, safe exact path");return;}
     if(reloadFile!=""&&(serial||tlsOn||tlsDownOn||reloadFile==drainFile)){ConfigFail(check,"reload requires plain event mode without TLS; distinct operator marker");return;}
     if(requireTls&&!tlsOn&&!tlsDownOn){ConfigFail(check,"TLS event binary requires explicit TLS options");return;}
     if(tlsOn||tlsDownOn){
         if(!requireTls||serial||originPool>0||routeSpecs.Len()>0||upstream.Contains(",")||upstream.Contains("@")||capacity>16||(tlsOn&&tlsDownOn&&capacity>8)){ConfigFail(check,"TLS requires explicit event entrypoint, fixed routes, no pool, <=16 slots (dual <=8)");return;}
-        if(tlsOn&&(tlsName==""||tlsCa==""||tlsName.Contains(":")||!HostValid(tlsName.ToLower())||!configReport.FileMetadata(tlsCa,1,16384,false))){ConfigFail(check,"invalid TLS name or CA metadata");return;}
-        if(tlsDownOn&&(tlsCert==""||tlsKey==""||!configReport.FileMetadata(tlsCert,1,16384,false)||!configReport.FileMetadata(tlsKey,1,16384,true))){ConfigFail(check,"invalid TLS certificate or private key metadata");return;}
+        if(tlsOn&&(tlsName==""||tlsCa==""||tlsName.Contains(":")||!HostValid(tlsName.ToLower())||!ConfigReport.FileMetadata(tlsCa,1,16384,false))){ConfigFail(check,"invalid TLS name or CA metadata");return;}
+        if(tlsDownOn&&(tlsCert==""||tlsKey==""||!ConfigReport.FileMetadata(tlsCert,1,16384,false)||!ConfigReport.FileMetadata(tlsKey,1,16384,true))){ConfigFail(check,"invalid TLS certificate or private key metadata");return;}
     }
     var clientOffset:int32=0;if(tlsOn&&tlsDownOn){clientOffset=capacity;}
     var policyOn=rate>0||metricsMs>0;
     if(serial&&(originPool>0||policyOn||observe)){ConfigFail(check,"origin pool and traffic policy require event mode");return;}
-    const policy=traffic.NewRoutePolicy(0,0,Time.NowUs()/1000);if(!policy.Valid()){ConfigFail(check,"invalid traffic policy");return;}
+    const policy=Traffic.NewRoutePolicy(0,0,Time.NowUs()/1000);if(!policy.Valid()){ConfigFail(check,"invalid traffic policy");return;}
 
     listen=CanonicalEndpoint(listen);
     const routes:List<Route> = List.New();
@@ -747,7 +747,7 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     for i in 0..secureSpecs.Len(){
         const fields=secureSpecs.Get(i).Split("|");if(fields.Len()!=5&&fields.Len()!=7){ConfigFail(check,"TLS route must be HOST|PATH|UPSTREAM|NAME|CA[|RATE|BURST]");return;}
         const routeHost=fields.Get(0).ToLower();const routePath=fields.Get(1);const endpoint=fields.Get(2);const name=fields.Get(3);const ca=fields.Get(4);
-        if(endpoint.Contains(",")||endpoint.Contains("@")||!RouteValid(routeHost,routePath,endpoint)||name.Contains(":")||!HostValid(name.ToLower())||!configReport.FileMetadata(ca,1,16384,false)){ConfigFail(check,"invalid fixed TLS route or trust metadata");return;}
+        if(endpoint.Contains(",")||endpoint.Contains("@")||!RouteValid(routeHost,routePath,endpoint)||name.Contains(":")||!HostValid(name.ToLower())||!ConfigReport.FileMetadata(ca,1,16384,false)){ConfigFail(check,"invalid fixed TLS route or trust metadata");return;}
         for j in 0..routes.Len(){const previous=routes.Get(j);if(previous.hostName==routeHost&&previous.pathPrefix==routePath){ConfigFail(check,"duplicate route host/path");return;}}
         var routeRate=rate;var routeBurst=burst;if(fields.Len()==7){routeRate=Decimal(fields.Get(5),1000000);routeBurst=Decimal(fields.Get(6),1000000);}
         if(routeRate<0||routeBurst<0||(routeRate==0)!=(routeBurst==0)){ConfigFail(check,"invalid route rate/burst");return;}
@@ -763,20 +763,20 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     }
     if(origins.Len()>16||origins.Len()*originPool>32){ConfigFail(check,"total origins <=16 and total idle pool <=32");return;}
     if(check){
-        var mode="event";if(serial){mode="serial";}const report=configReport.Begin(mode);var weightedRoutes:int64=0;
+        var mode="event";if(serial){mode="serial";}const report=ConfigReport.Begin(mode);var weightedRoutes:int64=0;
         for j in 0..routes.Len(){if(routes.Get(j).origins.Len()>1){weightedRoutes+=1;}}
         Json.Set(report,"routes",Json.FromI64(routes.Len()as int64));Json.Set(report,"origins",Json.FromI64(origins.Len()as int64));Json.Set(report,"slots",Json.FromI64(capacity as int64));Json.Set(report,"idle_pool_capacity",Json.FromI64(origins.Len()as int64*originPool));Json.Set(report,"weighted_routes",Json.FromI64(weightedRoutes));
         Json.Set(report,"traffic_policy",Json.FromBool(policyOn));Json.Set(report,"active_health",Json.FromBool(probePath!=""));Json.Set(report,"passive_health",Json.FromBool(threshold>0));Json.Set(report,"observe",Json.FromBool(observe));Json.Set(report,"drain",Json.FromBool(drainFile!=""));
         Json.Set(report,"tls_upstream",Json.FromBool(tlsOn));Json.Set(report,"tls_downstream",Json.FromBool(tlsDownOn));Json.Set(report,"tls_material_verified",Json.FromBool(false));var tlsScope="none";if(tlsOn||tlsDownOn){tlsScope="single_fixed_route_metadata_only";}if(secureSpecs.Len()>0){tlsScope="fixed_route_isolated_trust_metadata_only";}Json.Set(report,"tls_upstream_trusts",Json.FromI64(0));if(tlsOn){Json.Set(report,"tls_upstream_trusts",Json.FromI64(1+secureSpecs.Len() as int64));}Json.Set(report,"tls_scope",Json.FromString(tlsScope));
         var reloadState="not_configured";if(reloadFile!=""){
-            if(configReport.Absent(reloadFile)){reloadState="absent";}else{
+            if(ConfigReport.Absent(reloadFile)){reloadState="absent";}else{
                 const candidateState=new GatewayReloadState{lastDigest:"",fault:"",quiet:true};
                 const candidate=candidateState.Poll(reloadFile,0,listen,originPool,metricsMs,observe,drainFile,drainMs,threshold,cooldown,probePath,probeMs,Time.NowUs()/1000);
                 if(candidate.Len()!=1){ConfigFail(check,"invalid reload descriptor");return;}
                 const next=candidate.Get(0);reloadState="valid";Json.Set(report,"reload_version",Json.FromI64(next.version));Json.Set(report,"reload_routes",Json.FromI64(next.routes.Len()as int64));Json.Set(report,"reload_origins",Json.FromI64(next.origins.Len()as int64));
             }
         }
-        Json.Set(report,"reload_descriptor",Json.FromString(reloadState));configReport.Emit(report);return;
+        Json.Set(report,"reload_descriptor",Json.FromString(reloadState));ConfigReport.Emit(report);return;
     }
     // Only after every route, cap, endpoint and trust metadata has validated
     // do we load distinct TLS configs. Any failure drops all previously
@@ -790,10 +790,10 @@ pub fn Main(provider:transport.Provider,requireTls:bool){
     const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){provider.Shutdown();ConfigFail(check,"TCP listener unavailable");return;}
     const bound=Net.LocalAddr(listener);for i in 0..origins.Len(){if(bound==origins.Get(i).upstream){Net.Close(listener);provider.Shutdown();ConfigFail(check,"self upstream");return;}}
     var proto=b"\r\nX-Forwarded-Proto: http\r\n";if(tlsDownOn){proto=b"\r\nX-Forwarded-Proto: https\r\n";}
-    const probes:List<activeHealth.Probe> = List.New();
-    if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len() as int32;probes.Push(activeHealth.New(origin.upstream,route.hostName,probePath,probeMs,Time.NowUs()/1000));}}}
+    const probes:List<ActiveHealth.Probe> = List.New();
+    if(probePath!=""){for i in 0..routes.Len(){const route=routes.Get(i);for j in 0..route.origins.Len(){const origin=route.origins.Get(j);origin.probeIndex=probes.Len() as int32;probes.Push(ActiveHealth.New(origin.upstream,route.hostName,probePath,probeMs,Time.NowUs()/1000));}}}
     const gateway=new Gateway{version:0,routes:routes,origins:origins,probes:probes,tlsOn:tlsOn,tlsDownOn:tlsDownOn,clientOffset:clientOffset,draining:false,drainFile:drainFile,drainMs:drainMs,healthOn:threshold>0,healthRejected:0,policy:policy,policyOn:policyOn,metricsMs:metricsMs,observe:observe,nextLogId:0,readinessState:"",readinessAt:0,proto:proto,bad:Failure("400","Bad Request",false),badHead:Failure("400","Bad Request",true),missing:Failure("404","Not Found",false),missingHead:Failure("404","Not Found",true),failed:Failure("502","Bad Gateway",false),failedHead:Failure("502","Bad Gateway",true),limited:Failure("429","Too Many Requests",false),limitedHead:Failure("429","Too Many Requests",true),unavailable:Failure("503","Service Unavailable",false),unavailableHead:Failure("503","Service Unavailable",true)};
-    if(serial){const server=new Serial{frame:frames.New()};Sys.OsStdioWrite("stdout","ready "+bound+"\n");while(true){const conn=Net.TcpAccept(listener);if(conn>0){server.Serve(conn,gateway);Net.Close(conn);}}}
+    if(serial){const server=new Serial{frame:Frames.New()};Sys.OsStdioWrite("stdout","ready "+bound+"\n");while(true){const conn=Net.TcpAccept(listener);if(conn>0){server.Serve(conn,gateway);Net.Close(conn);}}}
     else if(reloadFile!=""){const generations:List<Gateway> =List.New();generations.Push(gateway);const runner=new ReloadRunner{generations:generations};runner.Run(listener,provider,capacity,bound,reloadFile,originPool,threshold,cooldown,probePath,probeMs);}
     else{Run(listener,gateway,provider,capacity,bound);}
 }

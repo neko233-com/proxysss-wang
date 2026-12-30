@@ -1,4 +1,4 @@
-import "../src/UdpAssociations.wang" as udp;
+import "../src/UdpAssociations.wang" as Udp;
 
 fn Peer(port:int32)->bytes{
     const peer=Bytes.New(8);peer[0]=127;peer[3]=1;peer[4]=port/256;peer[5]=port%256;return peer;
@@ -6,10 +6,10 @@ fn Peer(port:int32)->bytes{
 @Test
 fn ExactPeerAndBoundedAdmission(){
     const origin=Peer(9000);const a=Peer(10001);const b=Peer(10002);const c=Peer(10003);
-    Assert(udp.PeerValid(origin));Assert(!udp.PeerValid(Peer(0)));
-    const bad=Peer(9000);bad[3]=2;Assert(!udp.PeerValid(bad));bad[3]=1;bad[7]=1;Assert(!udp.PeerValid(bad));
-    Assert(!udp.New(33,100,100,origin,0).Valid());
-    const t=udp.New(2,100,200,origin,0);
+    Assert(Udp.PeerValid(origin));Assert(!Udp.PeerValid(Peer(0)));
+    const bad=Peer(9000);bad[3]=2;Assert(!Udp.PeerValid(bad));bad[3]=1;bad[7]=1;Assert(!Udp.PeerValid(bad));
+    Assert(!Udp.New(33,100,100,origin,0).Valid());
+    const t=Udp.New(2,100,200,origin,0);
     Assert(t.Valid());AssertEq(t.Open(origin,13,0),-1);AssertEq(t.Open(a,10,0),0);AssertEq(t.Open(a,11,0),-1);AssertEq(t.Open(b,10,0),-1);
     AssertEq(t.Open(b,11,0),1);AssertEq(t.Open(c,12,0),-1);
     AssertEq(t.Find(a),0);AssertEq(t.Find(b),1);AssertEq(t.Find(c),-1);
@@ -17,23 +17,23 @@ fn ExactPeerAndBoundedAdmission(){
 }
 @Test
 fn BoundedAntiAmplificationAndWrongPeer(){
-    const origin=Peer(9000);const t=udp.New(2,100,200,origin,0);const a=t.Open(Peer(10001),10,0);const b=t.Open(Peer(10002),11,0);
+    const origin=Peer(9000);const t=Udp.New(2,100,200,origin,0);const a=t.Open(Peer(10001),10,0);const b=t.Open(Peer(10002),11,0);
     Assert(t.RecordForward(a,10,100,1));Assert(!t.AuthorizeReply(a,10,Peer(9001),100,2));
     Assert(!t.AuthorizeReply(a,11,origin,100,2));Assert(!t.AuthorizeReply(b,11,origin,1,2));
     Assert(!t.AuthorizeReply(a,10,origin,101,2));Assert(t.AuthorizeReply(a,10,origin,100,2));
     Assert(!t.AuthorizeReply(a,10,origin,0,2));Assert(t.RecordForward(a,10,0,2));Assert(t.AuthorizeReply(a,10,origin,0,2));
-    Assert(!t.RecordForward(a,10,udp.MaximumDatagram+1,2));Assert(!t.AuthorizeReply(a,10,origin,udp.MaximumDatagram+1,2));
-    for i in 0..100{Assert(t.RecordForward(a,10,udp.MaximumDatagram,2));}
-    AssertEq(t.entries.Get(a).creditPackets,udp.MaximumCreditPackets);AssertEq(t.entries.Get(a).creditBytes,udp.MaximumCreditBytes);
-    for i in 0..16{Assert(t.AuthorizeReply(a,10,origin,udp.MaximumDatagram,2));}
+    Assert(!t.RecordForward(a,10,Udp.MaximumDatagram+1,2));Assert(!t.AuthorizeReply(a,10,origin,Udp.MaximumDatagram+1,2));
+    for i in 0..100{Assert(t.RecordForward(a,10,Udp.MaximumDatagram,2));}
+    AssertEq(t.entries.Get(a).creditPackets,Udp.MaximumCreditPackets);AssertEq(t.entries.Get(a).creditBytes,Udp.MaximumCreditBytes);
+    for i in 0..16{Assert(t.AuthorizeReply(a,10,origin,Udp.MaximumDatagram,2));}
     Assert(!t.AuthorizeReply(a,10,origin,1,2));
 }
 @Test
 fn ExpiryQuarantineAndLateWrongHandle(){
-    const origin=Peer(9000);const peer=Peer(10001);const t=udp.New(1,100,200,origin,0);
+    const origin=Peer(9000);const peer=Peer(10001);const t=Udp.New(1,100,200,origin,0);
     AssertEq(t.Open(peer,10,0),0);Assert(t.RecordForward(0,10,3,1));
     Assert(t.Advance(100));AssertEq(t.Find(peer),0);
-    Assert(!t.AuthorizeReply(0,10,origin,3,101));AssertEq(t.Find(peer),-1);AssertEq(t.entries.Get(0).state,udp.Retired);
+    Assert(!t.AuthorizeReply(0,10,origin,3,101));AssertEq(t.Find(peer),-1);AssertEq(t.entries.Get(0).state,Udp.Retired);
     AssertEq(t.Open(peer,11,101),-1);AssertEq(t.Reclaimable(0,300),-1);Assert(!t.Reclaim(0,10,300));
     AssertEq(t.Reclaimable(0,301),10);Assert(!t.Reclaim(0,11,301));Assert(t.Reclaim(0,10,301));
     AssertEq(t.Open(peer,11,301),0);Assert(!t.AuthorizeReply(0,10,origin,0,301));Assert(!t.AuthorizeReply(0,11,origin,0,301));
@@ -44,7 +44,7 @@ fn ExpiryQuarantineAndLateWrongHandle(){
 
 @Test
 fn SameTimestampCreditAndExpiryRemainExact(){
-    const origin=Peer(9000);const client=Peer(10001);const t=udp.New(1,100,100,origin,10);
+    const origin=Peer(9000);const client=Peer(10001);const t=Udp.New(1,100,100,origin,10);
     AssertEq(t.Open(client,11,10),0);Assert(t.RecordForward(0,11,1,10));Assert(t.AuthorizeReply(0,11,origin,1,10));
     Assert(t.RecordForward(0,11,0,10));Assert(t.AuthorizeReply(0,11,origin,0,10));Assert(!t.AuthorizeReply(0,11,origin,0,10));
     Assert(t.Advance(109));AssertEq(t.Find(client),0);Assert(t.Advance(109));AssertEq(t.Find(client),0);

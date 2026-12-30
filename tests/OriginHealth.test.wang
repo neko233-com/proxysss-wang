@@ -1,7 +1,7 @@
-import "../src/OriginHealth.wang" as health;
+import "../src/OriginHealth.wang" as Health;
 @Test
 fn GenerationAndSingleProbe(){
-    const p=health.New(2,100,0);Assert(p.Valid());
+    const p=Health.New(2,100,0);Assert(p.Valid());
     const a=p.Allow(0);const b=p.Allow(0);Assert(a>0&&a==b);
     p.Failure(a,1);Assert(!p.Blocking());p.Failure(b,2);Assert(p.Blocking());
     p.Success(a,3);Assert(p.Blocking());AssertEq(p.Allow(101),0);
@@ -10,14 +10,14 @@ fn GenerationAndSingleProbe(){
 }
 @Test
 fn FailedAndAbandonedProbeReopen(){
-    const p=health.New(1,200,0);const token=p.Allow(0);p.Failure(token,0);
+    const p=Health.New(1,200,0);const token=p.Allow(0);p.Failure(token,0);
     const first=p.Allow(200);Assert(first>0);p.Abandon(first,201);AssertEq(p.Allow(400),0);
     const second=p.Allow(401);Assert(second>first);p.Failure(first,401);AssertEq(p.Allow(401),0);
     p.Failure(second,402);AssertEq(p.Allow(601),0);Assert(p.Allow(602)>second);
 }
 @Test
 fn ClosedSuccessAndInvalidClock(){
-    const p=health.New(2,100,10);const a=p.Allow(10);p.Failure(a,11);p.Success(a,12);p.Failure(a,13);Assert(!p.Blocking());
+    const p=Health.New(2,100,10);const a=p.Allow(10);p.Failure(a,11);p.Success(a,12);p.Failure(a,13);Assert(!p.Blocking());
     AssertEq(p.Allow(12),-1);p.Failure(a,12);Assert(!p.Blocking());
-    p.Failure(a,14);Assert(p.Blocking());Assert(!health.New(0,100,0).Valid());
+    p.Failure(a,14);Assert(p.Blocking());Assert(!Health.New(0,100,0).Valid());
 }

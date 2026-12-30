@@ -1,16 +1,16 @@
-import "../src/StaticRange.wang" as ranges;
+import "../src/StaticRange.wang" as Ranges;
 @Test
 fn FullAndLargeRangeNoAllocation(){
-    const full=ranges.ResolveStream("",1099511627780,false);AssertEq(full.status,200);AssertEq(full.count,1099511627780);
-    const range=ranges.ResolveStream("bytes=4294967296-5368709120",1099511627780,false);AssertEq(range.status,206);AssertEq(range.offset,4294967296);AssertEq(range.count,1073741825);
-    const suffix=ranges.ResolveStream("bytes=-1048577",1099511627780,false);AssertEq(suffix.status,206);AssertEq(suffix.count,1048577);
+    const full=Ranges.ResolveStream("",1099511627780,false);AssertEq(full.status,200);AssertEq(full.count,1099511627780);
+    const range=Ranges.ResolveStream("bytes=4294967296-5368709120",1099511627780,false);AssertEq(range.status,206);AssertEq(range.offset,4294967296);AssertEq(range.count,1073741825);
+    const suffix=Ranges.ResolveStream("bytes=-1048577",1099511627780,false);AssertEq(suffix.status,206);AssertEq(suffix.count,1048577);
 }
 @Test
 fn SignedMaximumAndStrictBounds(){
-    const full=ranges.ResolveStream("",9223372036854775807,false);AssertEq(full.count,9223372036854775807);
-    const r=ranges.ResolveStream("bytes=9223372036854775806-",9223372036854775807,false);AssertEq(r.count,1);
-    AssertEq(ranges.ResolveStream("bytes=9223372036854775807-",9223372036854775807,false).status,416);
-    AssertEq(ranges.ResolveStream("bytes=1-0",10,false).status,400);
-    AssertEq(ranges.ResolveStream("bytes=0-1,4-5",10,false).status,400);
-    AssertEq(ranges.Resolve("",1048577,false).status,413);
+    const full=Ranges.ResolveStream("",9223372036854775807,false);AssertEq(full.count,9223372036854775807);
+    const r=Ranges.ResolveStream("bytes=9223372036854775806-",9223372036854775807,false);AssertEq(r.count,1);
+    AssertEq(Ranges.ResolveStream("bytes=9223372036854775807-",9223372036854775807,false).status,416);
+    AssertEq(Ranges.ResolveStream("bytes=1-0",10,false).status,400);
+    AssertEq(Ranges.ResolveStream("bytes=0-1,4-5",10,false).status,400);
+    AssertEq(Ranges.Resolve("",1048577,false).status,413);
 }

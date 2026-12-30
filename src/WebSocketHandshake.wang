@@ -1,5 +1,5 @@
 // Strict bounded HTTP/1.1 WebSocket handshake only; data frames remain opaque.
-import "Frames.wang" as frames;
+import "Frames.wang" as Frames;
 @Version("1")
 const Alphabet:string="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const Magic:string="258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -57,7 +57,7 @@ fn ValueValid(value:string)->bool{
     const raw=value.AsBytes();for i in 0..raw.Len(){const c=raw[i];if((c<32&&c!=9)||c>126){return false;}}return true;
 }
 fn HeaderText(raw:bytes,end:int32)->string{
-    if(end<1||end>frames.MaximumHeader||end>raw.Len()-4||raw[end]!=13||raw[end+1]!=10||raw[end+2]!=13||raw[end+3]!=10){return "";}
+    if(end<1||end>Frames.MaximumHeader||end>raw.Len()-4||raw[end]!=13||raw[end+1]!=10||raw[end+2]!=13||raw[end+3]!=10){return "";}
     for i in 0..end{const c=raw[i];if((c<32&&c!=9&&c!=10&&c!=13)||c>126){return "";}}
     return raw.Slice(0,end).AsString();
 }
@@ -104,7 +104,7 @@ pub fn RequestWithTransport(raw:bytes,end:int32,host:string,prefix:string,upstre
     const text=HeaderText(raw,end);if(text==""){return Empty(400);}
     const lines=text.Split("\r\n");if(lines.Len()<2||lines.Len()>101){return Empty(400);}
     const words=lines.Get(0).Split(" ");if(words.Len()!=3||words.Get(0)!="GET"||words.Get(2)!="HTTP/1.1"){return Empty(400);}
-    const target=words.Get(1);const pathEnd=frames.TargetPathEnd(target.AsBytes());if(pathEnd<0){return Empty(400);}
+    const target=words.Get(1);const pathEnd=Frames.TargetPathEnd(target.AsBytes());if(pathEnd<0){return Empty(400);}
     const path=target.Substr(0,pathEnd);
     var requestHost="";var key="";var offer="";var headers="";var originValue="";var seenOrigin=false;
     var connection=false;var upgrade=false;var version=false;var extension=false;
@@ -128,7 +128,7 @@ pub fn RequestWithTransport(raw:bytes,end:int32,host:string,prefix:string,upstre
     var scheme="http";if(secure){scheme="https";}
     var wire="GET "+target+" HTTP/1.1\r\nHost: "+upstream+"\r\nX-Forwarded-Host: "+requestHost+"\r\nX-Forwarded-Proto: "+scheme+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+key+"\r\n";
     if(offer!=""){wire+="Sec-WebSocket-Protocol: "+offer+"\r\n";}
-    wire+=headers+"\r\n";if(wire.Len()>frames.MaximumHeader+512){return Empty(400);}
+    wire+=headers+"\r\n";if(wire.Len()>Frames.MaximumHeader+512){return Empty(400);}
     return new Result{status:101,key:key,protocols:offer,origin:originValue,hasOrigin:seenOrigin,wire:wire.AsBytes()};
 }
 pub fn Response(raw:bytes,end:int32,key:string,offer:string)->Result{
@@ -149,6 +149,6 @@ pub fn Response(raw:bytes,end:int32,key:string,offer:string)->Result{
     if(accept==""||!connection||!upgrade){return Empty(502);}
     var wire="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: "+accept+"\r\n";
     if(selected!=""){wire+="Sec-WebSocket-Protocol: "+selected+"\r\n";}
-    wire+=headers+"\r\n";if(wire.Len()>frames.MaximumHeader+512){return Empty(502);}
+    wire+=headers+"\r\n";if(wire.Len()>Frames.MaximumHeader+512){return Empty(502);}
     return new Result{status:101,key:key,protocols:selected,origin:"",hasOrigin:false,wire:wire.AsBytes()};
 }

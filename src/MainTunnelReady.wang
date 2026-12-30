@@ -1,35 +1,35 @@
 // Explicit opt-in native persistent readiness tunnel (Linux epoll / Apple kqueue). No portable fallback.
-import "Tunnel.wang" as tunnel;
-import "TunnelLaunch.wang" as launch;
+import "Tunnel.wang" as Tunnel;
+import "TunnelLaunch.wang" as Launch;
 
-fn Sync(owner:int64,slot:tunnel.Slot,index:int32)->bool{
+fn Sync(owner:int64,slot:Tunnel.Slot,index:int32)->bool{
     const changed=slot.RefreshInterest();
     if(changed%2==1&&Net.TcpReadySet(owner,index,slot.WatchedClient(),slot.ClientInterest())!=1){return false;}
     if(changed/2==1&&Net.TcpReadySet(owner,index+1,slot.WatchedOrigin(),slot.OriginInterest())!=1){return false;}
     return true;
 }
 
-fn Cleanup(owner:int64,listener:int64,draining:bool,slots:List<tunnel.Slot>,capacity:int32){
+fn Cleanup(owner:int64,listener:int64,draining:bool,slots:List<Tunnel.Slot>,capacity:int32){
     // Retire registrations first. Active logical sockets remain owned by slots.
     Net.TcpReadyClose(owner);
     for i in 0..capacity{slots.Get(i).Close();}
     if(!draining){Net.Close(listener);}
 }
-fn Failed(owner:int64,listener:int64,draining:bool,slots:List<tunnel.Slot>,capacity:int32){
-    Cleanup(owner,listener,draining,slots,capacity);launch.Fail("persistent readiness failed");
+fn Failed(owner:int64,listener:int64,draining:bool,slots:List<Tunnel.Slot>,capacity:int32){
+    Cleanup(owner,listener,draining,slots,capacity);Launch.Fail("persistent readiness failed");
 }
 
 fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,maxMs:int64,metricsMs:int64,drainFile:string,drainMs:int64){
     const created=Net.TcpReadyCreate(capacity*2+1);
-    if(!Result.IsOk(created)){Net.Close(listener);launch.Fail("persistent readiness create failed: "+Result.ErrorOr(created,"IoError"));return;}
+    if(!Result.IsOk(created)){Net.Close(listener);Launch.Fail("persistent readiness create failed: "+Result.ErrorOr(created,"IoError"));return;}
     const owner=Result.UnwrapOr(created,0 as int64);
-    const slots:List<tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(tunnel.NewSlot());}
+    const slots:List<Tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(Tunnel.NewSlot());}
     const output=Bytes.New((capacity*2+1)*16);
     // Small per-owner reusable compact dispatch scratch; no heap per wake.
     const masks=Bytes.New(capacity*2+1);
     const queued=Bytes.New(capacity);
     const pairs=Bytes.New(capacity);
-    const counters=tunnel.NewCounters();
+    const counters=Tunnel.NewCounters();
     Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
     var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
     var active:int32=0;var deadlineBound:int64=Time.NowUs()/1000+1000;
@@ -126,7 +126,7 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
     }
 }
 fn main(){
-    const config=launch.Prepare(true);
+    const config=Launch.Prepare(true);
     if(config.listener<=0){return;}
     Run(config.listener,config.bound,config.upstream,config.capacity,config.idleMs,config.maxMs,config.metricsMs,config.drainFile,config.drainMs);
 }

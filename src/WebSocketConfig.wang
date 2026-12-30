@@ -1,8 +1,8 @@
 // Shared bounded operator configuration and no-follow marker policy.
-import os;
-import "Frames.wang" as frames;
-import "WebSocketHandshake.wang" as handshake;
-import "ConfigReport.wang" as configReport;
+import OperatingSystem;
+import "Frames.wang" as Frames;
+import "WebSocketHandshake.wang" as Handshake;
+import "ConfigReport.wang" as ConfigReport;
 pub class Launch {
     listen:string;upstream:string;host:string;path:string;origins:List<string>;allowMissingOrigin:bool;
     slots:int32;idleMs:int64;maxMs:int64;metricsMs:int64;drainFile:string;drainMs:int64;
@@ -10,11 +10,11 @@ pub class Launch {
 }
 pub fn Fail(secure:bool,message:string){
     var name="proxysss-wang-websocket";if(secure){name="proxysss-wang-wss";}
-    Io.Println(name+": "+message);os.exit(2);
+    Io.Println(name+": "+message);OperatingSystem.exit(2);
 }
 fn Empty()->Launch{return new Launch{listen:"",upstream:"",host:"",path:"",origins:List.New(),allowMissingOrigin:false,slots:0,idleMs:0,maxMs:0,metricsMs:0,drainFile:"",drainMs:0,certPath:"",keyPath:"",upstreamCa:"",upstreamName:""};}
 fn Reject(check:bool,secure:bool,message:string)->Launch{
-    if(check){configReport.Fail(message);}else{Fail(secure,message);}return Empty();
+    if(check){ConfigReport.Fail(message);}else{Fail(secure,message);}return Empty();
 }
 fn Decimal(text:string,max:int64)->int64{
     if(text.Len()<1||text.Len()>10){return -1;}const raw=text.AsBytes();var value:int64=0;
@@ -46,7 +46,7 @@ pub fn MarkerStatus(name:string)->int32{
     return 1;
 }
 pub fn Parse(secure:bool)->Launch{
-    const args=os.args();const check=args.Len()>0&&args.Get(0)=="--check-config";
+    const args=OperatingSystem.args();const check=args.Len()>0&&args.Get(0)=="--check-config";
     var listen="127.0.0.1:0";var upstream="";var slots:int32=32;if(secure){slots=8;}
     var certPath="";var keyPath="";var upstreamCa="";var upstreamName="";
     var idleMs:int64=30000;var maxMs:int64=300000;var metricsMs:int64=0;
@@ -63,7 +63,7 @@ pub fn Parse(secure:bool)->Launch{
         else if(key=="--upstream"){upstream=value;}
         else if(key=="--host"){host=value.ToLower();}
         else if(key=="--path"){path=value;}
-        else if(key=="--allow-origin"){const o=value.ToLower();if(origins.Len()>=8||!handshake.OriginValid(o)||origins.Contains(o)){return Reject(check,secure,"invalid or duplicate allowed origin");}origins.Push(o);}
+        else if(key=="--allow-origin"){const o=value.ToLower();if(origins.Len()>=8||!Handshake.OriginValid(o)||origins.Contains(o)){return Reject(check,secure,"invalid or duplicate allowed origin");}origins.Push(o);}
         else if(key=="--allow-no-origin"){if(value=="true"){allowMissingOrigin=true;}else if(value=="false"){allowMissingOrigin=false;}else{return Reject(check,secure,"allow-no-origin true or false");}}
         else if(key=="--tls-cert"&&secure){certPath=value;}
         else if(key=="--tls-key"&&secure){keyPath=value;}
@@ -78,24 +78,24 @@ pub fn Parse(secure:bool)->Launch{
         else{return Reject(check,secure,"unknown option");}
     }
     const lp=Port(listen,true);const up=Port(upstream,false);
-    if(lp<0||up<1||lp==up||!HostValid(host)||!frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){return Reject(check,secure,"explicit fixed loopback upstream required; no self route");}
+    if(lp<0||up<1||lp==up||!HostValid(host)||!Frames.ValidPath(path.AsBytes())||path.Contains("?")||(path!="/"&&path.EndsWith("/"))){return Reject(check,secure,"explicit fixed loopback upstream required; no self route");}
     if(allowMissingOrigin&&origins.Len()==0){return Reject(check,secure,"allow-no-origin requires explicit origin allowlist");}
     if(drainFile!=""){
         if(MarkerStatus(drainFile)!=0){return Reject(check,secure,"drain marker must be accessible and absent");}
     }else if(drainExplicit){return Reject(check,secure,"drain deadline requires marker");}
     const dual=upstreamCa!=""||upstreamName!=""||seen.Contains("--tls-upstream-ca")||seen.Contains("--tls-upstream-name");
     if(secure){
-        if(!configReport.FileMetadata(certPath,1,16384,false)||!configReport.FileMetadata(keyPath,1,16384,true)){return Reject(check,secure,"invalid TLS certificate or private key metadata");}
-        if(dual&&(slots>8||upstreamName==""||upstreamName.Contains(":")||!HostValid(upstreamName.ToLower())||!configReport.FileMetadata(upstreamCa,1,16384,false))){return Reject(check,secure,"dual WSS requires explicit CA/name metadata and at most eight slots");}
+        if(!ConfigReport.FileMetadata(certPath,1,16384,false)||!ConfigReport.FileMetadata(keyPath,1,16384,true)){return Reject(check,secure,"invalid TLS certificate or private key metadata");}
+        if(dual&&(slots>8||upstreamName==""||upstreamName.Contains(":")||!HostValid(upstreamName.ToLower())||!ConfigReport.FileMetadata(upstreamCa,1,16384,false))){return Reject(check,secure,"dual WSS requires explicit CA/name metadata and at most eight slots");}
     }
     if(check){
-        var mode="websocket";if(secure){mode="wss";}const report=configReport.Begin(mode);
+        var mode="websocket";if(secure){mode="wss";}const report=ConfigReport.Begin(mode);
         Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(65536));
         Json.Set(report,"origin_allowlist_count",Json.FromI64(origins.Len() as int64));Json.Set(report,"allow_no_origin",Json.FromBool(allowMissingOrigin));
         Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));
         Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));
         Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"tls_ingress",Json.FromBool(secure));Json.Set(report,"tls_origin",Json.FromBool(dual));Json.Set(report,"tls_validated",Json.FromBool(false));Json.Set(report,"automatic_retry",Json.FromBool(false));
-        configReport.Emit(report);return Empty();
+        ConfigReport.Emit(report);return Empty();
     }
     return new Launch{listen:"127.0.0.1:"+ToString(lp),upstream:"127.0.0.1:"+ToString(up),host:host,path:path,origins:origins,allowMissingOrigin:allowMissingOrigin,slots:slots,idleMs:idleMs,maxMs:maxMs,metricsMs:metricsMs,drainFile:drainFile,drainMs:drainMs,certPath:certPath,keyPath:keyPath,upstreamCa:upstreamCa,upstreamName:upstreamName};
 }

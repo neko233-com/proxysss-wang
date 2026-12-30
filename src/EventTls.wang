@@ -1,10 +1,10 @@
 // Nonblocking native TLS origin transport: one fixed pipe per admitted slot.
 // A plaintext window is acknowledged only after its ciphertext has been sent.
 // No TLS runtime references are reachable from the default Main.wang.
-import "TlsFiles.wang" as tlsFiles;
-import "OriginTransport.wang" as transport;
-import "Frames.wang" as frames;
-import "Chunks.wang" as chunks;
+import "TlsFiles.wang" as TlsFiles;
+import "OriginTransport.wang" as Transport;
+import "Frames.wang" as Frames;
+import "Chunks.wang" as Chunks;
 @Version("1")
 const Window:int32=16384;
 class EventPipe {
@@ -103,13 +103,13 @@ fn NewPipe()->EventPipe{return new EventPipe{socket:-1,session:-1,input:Bytes.Ne
 class RouteTrust { config:int64; name:string; }
 fn LoadClientTrust(name:string,caPath:string)->int64{
     if(name.Len()<1||name.Len()>253||name.Contains(":")){return -1;}
-    const page=tlsFiles.Public(caPath);if(!Result.IsOk(page)){return -1;}
+    const page=TlsFiles.Public(caPath);if(!Result.IsOk(page)){return -1;}
     const ca=Result.UnwrapOr(page,b"");
     const config=Net.TlsClientConfig(ca);if(config<=0){return -1;}
     const probe=Net.TlsOpenClient(config,name);if(probe<=0){Net.TlsCloseConfig(config);return -1;}
     Net.TlsCloseSession(probe);return config;
 }
-pub class TlsProvider implements transport.Provider {
+pub class TlsProvider implements Transport.Provider {
     pipes:List<EventPipe>;
     config:int64;
     serverConfig:int64;
@@ -129,8 +129,8 @@ pub class TlsProvider implements transport.Provider {
     }
     fn ConfigureServer(certPath:string,keyPath:string,capacity:int32)->bool{
         if(self.serverConfig>0||capacity<1||capacity>16||self.pipes.Len()+capacity>16){return false;}
-        const certResult=tlsFiles.Public(certPath);if(!Result.IsOk(certResult)){return false;}
-        const keyResult=tlsFiles.Private(keyPath);if(!Result.IsOk(keyResult)){return false;}
+        const certResult=TlsFiles.Public(certPath);if(!Result.IsOk(certResult)){return false;}
+        const keyResult=TlsFiles.Private(keyPath);if(!Result.IsOk(keyResult)){return false;}
         const cert=Result.UnwrapOr(certResult,b"");const key=Result.UnwrapOr(keyResult,b"");
         const config=Net.TlsServerConfig(cert,key);
         // Wipe the transient Wang-owned private bytes on success or error.
@@ -158,7 +158,7 @@ pub class TlsProvider implements transport.Provider {
         if(self.config>0){Net.TlsCloseConfig(self.config);self.config=-1;}
         if(self.serverConfig>0){Net.TlsCloseConfig(self.serverConfig);self.serverConfig=-1;}
     }
-    fn WriteFrame(index:int32,frame:frames.Frame)->int32{
+    fn WriteFrame(index:int32,frame:Frames.Frame)->int32{
         const p=self.pipes.Get(index);
         if(frame.headSent<frame.outLength){
             const n=p.Write(frame.output,frame.headSent,frame.outLength-frame.headSent);if(n<=0){return n;}
@@ -170,22 +170,22 @@ pub class TlsProvider implements transport.Provider {
         }
         return 1;
     }
-    fn ReadFrame(index:int32,frame:frames.Frame)->int32{
+    fn ReadFrame(index:int32,frame:Frames.Frame)->int32{
         const buffered=frame.InspectRead();if(buffered!=0){return buffered;}
         const allowed=frame.ReadAllowance();if(allowed<=0){return -2;}
         const p=self.pipes.Get(index);const n=p.Read(allowed);
         if(n==-1){return -1;}if(n<=0){return -2;}return frame.AcceptInput(p.plain,n);
     }
-    fn ReadChunk(index:int32,frame:frames.Frame,remaining:int32)->int32{
+    fn ReadChunk(index:int32,frame:Frames.Frame,remaining:int32)->int32{
         if(remaining<=0){return -2;}const p=self.pipes.Get(index);const n=p.Read(remaining);
         if(n<=0){return n;}if(!frame.CopyInput(p.plain,0,n)){return -2;}return n;
     }
-    fn WriteRelay(index:int32,relay:chunks.Relay)->int32{
+    fn WriteRelay(index:int32,relay:Chunks.Relay)->int32{
         if(relay.pending<=0){return -2;}const p=self.pipes.Get(index);
         const n=p.Write(relay.data,relay.start+relay.sent,relay.pending-relay.sent);
         if(n<=0){return n;}return relay.Advance(n);
     }
-    fn ReadRelay(index:int32,relay:chunks.Relay)->int32{
+    fn ReadRelay(index:int32,relay:Chunks.Relay)->int32{
         const prepared=relay.Prepare();if(prepared!=0){return prepared;}
         const allowed=relay.ReadAllowance();if(allowed<=0){return -2;}
         const p=self.pipes.Get(index);const n=p.Read(allowed);

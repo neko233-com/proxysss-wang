@@ -1,11 +1,11 @@
 // Bounded local operator preflight report. No configured names/paths/contents.
-import os;
+import OperatingSystem;
 pub fn Begin(mode:string)->json{
     const out=Json.Object();Json.Set(out,"ok",Json.FromBool(true));Json.Set(out,"mode",Json.FromString(mode));Json.Set(out,"network_verified",Json.FromBool(false));Json.Set(out,"bind_verified",Json.FromBool(false));return out;
 }
 pub fn Emit(out:json){Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");}
 pub fn Fail(reason:string){
-    const out=Json.Object();Json.Set(out,"ok",Json.FromBool(false));Json.Set(out,"code",Json.FromString("invalid_config"));Json.Set(out,"reason",Json.FromString(reason));Json.Set(out,"network_verified",Json.FromBool(false));Json.Set(out,"bind_verified",Json.FromBool(false));Emit(out);os.exit(2);
+    const out=Json.Object();Json.Set(out,"ok",Json.FromBool(false));Json.Set(out,"code",Json.FromString("invalid_config"));Json.Set(out,"reason",Json.FromString(reason));Json.Set(out,"network_verified",Json.FromBool(false));Json.Set(out,"bind_verified",Json.FromBool(false));Emit(out);OperatingSystem.exit(2);
 }
 pub fn FileMetadata(path:string,minimum:int64,maximum:int64,private:bool)->bool{
     if(path==""){return false;}const stat=Sys.FsStat(path,false);

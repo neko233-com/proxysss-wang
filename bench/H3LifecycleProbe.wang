@@ -1,5 +1,5 @@
 // Real H3 same-stack peer fixtures for marker drain and bounded pressure.
-import os;
+import OperatingSystem;
 const Chunk:int32=8192;const Total:int32=32768;const MaxBody:int32=4194304;
 fn Meta(names:List<string>,values:List<string>)->bytes{
     var size:int32=2;for i in 0..names.Len(){size+=4+names.Get(i).Len()+values.Get(i).Len();}
@@ -117,7 +117,7 @@ fn FastClient(address:string,ca:string,mode:string,stop:string){
     AssertEq(done,want);while(Time.NowUs()/1000<until&&!Exists(stop)){h.Drive();Time.SleepMs(2);}Assert(Exists(stop));Net.H3CloseConnection(h.endpoint,conn);h.Close();Io.Println("fast close PASS");
 }
 fn main(){
-    const a=os.args();Assert(a.Len()>0);const mode=a.Get(0);
+    const a=OperatingSystem.args();Assert(a.Len()>0);const mode=a.Get(0);
     if(mode=="origin"){AssertEq(a.Len(),4);Origin(a.Get(1),a.Get(2),a.Get(3));}
     else if(mode=="late"||mode=="overcap"){AssertEq(a.Len(),3);RejectNew(a.Get(1),a.Get(2),mode=="overcap");}
     else if(mode=="active"||mode=="force"||mode=="idle"){AssertEq(a.Len(),4);DrainClient(a.Get(1),a.Get(2),mode,a.Get(3));}

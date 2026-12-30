@@ -1,5 +1,5 @@
 // Actual H3 gateway local policy and no upstream UDP observer.
-import os;
+import OperatingSystem;
 fn Meta(method:string,authority:string,path:string,spoof:string)->bytes{
     const names:List<string> =List.New();const values:List<string> =List.New();
     names.Push(":method");values.Push(method);names.Push(":scheme");values.Push("https");names.Push(":authority");values.Push(authority);names.Push(":path");values.Push(path);
@@ -103,4 +103,4 @@ fn TrailerClient(address:string,ca:string,markers:string){
         Time.SleepMs(1);
     }h.Close();Assert(false);
 }
-fn main(){const args=os.args();Assert(args.Len()>0);if(args.Get(0)=="observe"){Observe();}else if(args.Get(0)=="trailers-origin"){AssertEq(args.Len(),4);TrailerOrigin(args.Get(1),args.Get(2),args.Get(3));}else if(args.Get(0)=="trailers-client"){AssertEq(args.Len(),4);TrailerClient(args.Get(1),args.Get(2),args.Get(3));}else{AssertEq(args.Len(),3);Client(args.Get(1),args.Get(2));}}
+fn main(){const args=OperatingSystem.args();Assert(args.Len()>0);if(args.Get(0)=="observe"){Observe();}else if(args.Get(0)=="trailers-origin"){AssertEq(args.Len(),4);TrailerOrigin(args.Get(1),args.Get(2),args.Get(3));}else if(args.Get(0)=="trailers-client"){AssertEq(args.Len(),4);TrailerClient(args.Get(1),args.Get(2),args.Get(3));}else{AssertEq(args.Len(),3);Client(args.Get(1),args.Get(2));}}

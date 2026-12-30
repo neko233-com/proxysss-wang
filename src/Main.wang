@@ -1,4 +1,4 @@
 // Default archive-free plaintext gateway.
-import "Gateway.wang" as gateway;
-import "OriginTransport.wang" as transport;
-fn main(){gateway.Main(new transport.Unavailable{},false);}
+import "Gateway.wang" as Gateway;
+import "OriginTransport.wang" as Transport;
+fn main(){Gateway.Main(new Transport.Unavailable{},false);}

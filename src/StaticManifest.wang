@@ -1,7 +1,7 @@
 // Immutable startup asset routing catalog. Request URI is never a file path.
-import "Frames.wang" as frames;
-import "StaticRange.wang" as ranges;
-import "AssetMerklePolicy.wang" as merkle;
+import "Frames.wang" as Frames;
+import "StaticRange.wang" as Ranges;
+import "AssetMerklePolicy.wang" as Merkle;
 pub const MaximumBytes:int64=8192;
 pub const MaximumAssets:int32=16;
 pub const DefaultMediaType:string="application/octet-stream";
@@ -10,7 +10,7 @@ pub fn NoIntegrity()->Integrity{return new Integrity{size:-1,sidecar:"",root:""}
 pub class Asset{uri:string;path:bytes;identity:string;gzip:string;stream:bool;maximum:int64;mediaType:string;identityProof:Integrity;gzipProof:Integrity;}
 pub class Catalog{
     valid:bool;version:int64;entries:List<Asset>;
-    pub fn Find(frame:frames.Frame,host:bytes)->int32{
+    pub fn Find(frame:Frames.Frame,host:bytes)->int32{
         if(!self.valid||frame.data[frame.pathEnd]!=32){return -1;}
         for i in 0..self.entries.Len(){const asset=self.entries.Get(i);if(frame.pathEnd-frame.pathStart==asset.path.Len()&&frame.Matches(host,asset.path)){return i;}}
         return -1;
@@ -45,10 +45,10 @@ pub fn MediaType(value:string)->bool{
 }
 fn IntegrityFields(size:string,sidecar:string,root:string)->Integrity{
     var n=Count(size);if(size=="0"){n=0;}
-    if(n<0||!Relative(sidecar)||!merkle.ValidHex(root)){return NoIntegrity();}
+    if(n<0||!Relative(sidecar)||!Merkle.ValidHex(root)){return NoIntegrity();}
     return new Integrity{size:n,sidecar:sidecar,root:root};
 }
-fn Uri(path:string)->bool{return path.Len()>1&&path.Len()<=1024&&!path.EndsWith("/")&&frames.ValidPath(path.AsBytes());}
+fn Uri(path:string)->bool{return path.Len()>1&&path.Len()<=1024&&!path.EndsWith("/")&&Frames.ValidPath(path.AsBytes());}
 fn Conflicts(a:string,b:string)->bool{return a==b||a.StartsWith(b+"/")||b.StartsWith(a+"/");}
 pub fn Parse(raw:bytes)->Catalog{
     if(raw.Len()<1||raw.Len()>MaximumBytes||raw[raw.Len()-1]!=10){return Empty();}
@@ -63,7 +63,7 @@ pub fn Parse(raw:bytes)->Catalog{
     for i in first..lines.Len()-1{
         const line=lines.Get(i);if(!line.StartsWith("asset=")){return Empty();}const fields=line.Substr(6,(line.Len()-6) as int32).Split("|");if(fields.Len()!=5&&fields.Len()!=6&&fields.Len()!=12){return Empty();}
         const uri=fields.Get(0);const identity=fields.Get(1);var gzip=fields.Get(2);const mode=fields.Get(3);const maximum=Count(fields.Get(4));var mediaType=DefaultMediaType;if(fields.Len()>=6){mediaType=fields.Get(5);if(!MediaType(mediaType)){return Empty();}}
-        if(!Uri(uri)||!Relative(identity)||maximum<=0||(mode!="bounded"&&mode!="stream")||(mode=="bounded"&&maximum>ranges.MaximumWindow)){return Empty();}
+        if(!Uri(uri)||!Relative(identity)||maximum<=0||(mode!="bounded"&&mode!="stream")||(mode=="bounded"&&maximum>Ranges.MaximumWindow)){return Empty();}
         if(gzip=="-"){gzip="";}else if(!Relative(gzip)||gzip.ToLower()==identity.ToLower()){return Empty();}
         for j in 0..assets.Len(){if(Conflicts(uri,assets.Get(j).uri)){return Empty();}}
         var identityProof=NoIntegrity();var gzipProof=NoIntegrity();

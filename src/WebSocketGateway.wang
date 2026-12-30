@@ -1,7 +1,7 @@
 // One bounded validated upgrade, then the same fixed-window TCP duplex engine.
-import "Frames.wang" as frames;
-import "WebSocketHandshake.wang" as handshake;
-import "Tunnel.wang" as tunnel;
+import "Frames.wang" as Frames;
+import "WebSocketHandshake.wang" as Handshake;
+import "Tunnel.wang" as Tunnel;
 @Version("1")
 class HeadReader {
     data:bytes;
@@ -13,7 +13,7 @@ class HeadReader {
         if(self.used>=self.data.Len()){return -2;}
         const n=Net.TryTcpRecvInto(socket,self.data,self.used,self.data.Len()-self.used);
         if(n==-1){return -1;}if(n<=0){return -2;}self.used+=n;
-        self.end=frames.HeadEnd(self.data,self.scan,self.used);
+        self.end=Frames.HeadEnd(self.data,self.scan,self.used);
         if(self.end>=0){return 1;}self.scan=Math.Imax(0,self.used-3) as int32;
         if(self.used>=self.data.Len()){return -2;}return 0;
     }
@@ -38,20 +38,20 @@ pub class Slot {
     deadline:int64;
     connectDeadline:int64;
     reader:HeadReader;
-    request:handshake.Result;
-    response:handshake.Result;
+    request:Handshake.Result;
+    response:Handshake.Result;
     error:bytes;
     sent:int32;
-    duplex:tunnel.Slot;
+    duplex:Tunnel.Slot;
     pub fn Active()->bool{return self.phase!=0;}
     pub fn Deadline()->int64{
         if(self.phase==6){return self.duplex.Deadline();}
         if(self.phase==2){return Math.Imin(self.deadline,self.connectDeadline);}
         return self.deadline;
     }
-    pub fn Begin(client:int64,now:int64,counters:tunnel.Counters){
-        self.client=client;self.origin=-1;self.phase=1;self.deadline=now+frames.Timeout;self.sent=0;self.reader.Reset();
-        self.request=handshake.Empty(0);self.response=handshake.Empty(0);self.error=Bytes.New(0);
+    pub fn Begin(client:int64,now:int64,counters:Tunnel.Counters){
+        self.client=client;self.origin=-1;self.phase=1;self.deadline=now+Frames.Timeout;self.sent=0;self.reader.Reset();
+        self.request=Handshake.Empty(0);self.response=Handshake.Empty(0);self.error=Bytes.New(0);
         Net.TcpSetNonblocking(client,true);counters.CountAccepted();
     }
     pub fn Close(){
@@ -60,11 +60,11 @@ pub class Slot {
         self.phase=0;
     }
     pub fn BeginDrain(){if(self.phase!=6){self.Close();}}
-    fn Error(status:int32,now:int64,counters:tunnel.Counters){
+    fn Error(status:int32,now:int64,counters:Tunnel.Counters){
         if(self.origin>0){Net.Close(self.origin);self.origin=-1;}
-        counters.CountFailure();self.error=ErrorBytes(status);self.sent=0;self.deadline=now+frames.Timeout;self.phase=7;
+        counters.CountFailure();self.error=ErrorBytes(status);self.sent=0;self.deadline=now+Frames.Timeout;self.phase=7;
     }
-    fn Connect(now:int64,counters:tunnel.Counters){
+    fn Connect(now:int64,counters:Tunnel.Counters){
         const result=Net.TryTcpOpenFinish(self.origin);
         if(result==0){return;}if(result!=1){self.Error(502,now,counters);return;}
         self.sent=0;self.phase=3;
@@ -75,7 +75,7 @@ pub class Slot {
         if(n==-1){return -1;}if(n<=0){return -2;}
         self.sent+=n;if(self.sent==data.Len()){return 1;}return 0;
     }
-    pub fn Step(config:Config,cr:int32,originReady:int32,now:int64,counters:tunnel.Counters){
+    pub fn Step(config:Config,cr:int32,originReady:int32,now:int64,counters:Tunnel.Counters){
         if(self.phase==0){return;}
         if(self.phase==6){self.duplex.Step(cr,originReady,now,counters);if(!self.duplex.Active()){self.phase=0;}return;}
         if(now>=self.Deadline()){
@@ -90,9 +90,9 @@ pub class Slot {
             // RFC 6455 client must wait for the server handshake; reject early
             // optimistic frames. Origin coalesced frames are preserved below.
             if(self.reader.used!=self.reader.end+4){self.Error(400,now,counters);return;}
-            self.request=handshake.Request(self.reader.data,self.reader.end,config.host,config.path,config.upstream);
+            self.request=Handshake.Request(self.reader.data,self.reader.end,config.host,config.path,config.upstream);
             if(self.request.status!=101){self.Error(self.request.status,now,counters);return;}
-            if(!handshake.OriginAllowed(self.request,config.origins,config.allowMissingOrigin)){self.Error(403,now,counters);return;}
+            if(!Handshake.OriginAllowed(self.request,config.origins,config.allowMissingOrigin)){self.Error(403,now,counters);return;}
             self.origin=Net.TryTcpOpenStart(config.upstream,100);self.connectDeadline=now+100;self.phase=2;
             if(self.origin<=0){self.Error(502,now,counters);return;}self.Connect(now,counters);return;
         }
@@ -104,7 +104,7 @@ pub class Slot {
         if(self.phase==4&&originReady>0){
             const result=self.reader.Read(self.origin);
             if(result==-2){self.Error(502,now,counters);return;}if(result!=1){return;}
-            self.response=handshake.Response(self.reader.data,self.reader.end,self.request.key,self.request.protocols);
+            self.response=Handshake.Response(self.reader.data,self.reader.end,self.request.key,self.request.protocols);
             if(self.response.status!=101){self.Error(502,now,counters);return;}
             self.sent=0;self.phase=5;return;
         }
@@ -115,13 +115,13 @@ pub class Slot {
                 const offset=self.reader.end+4;const count=self.reader.used-offset;
                 if(!self.duplex.Adopt(self.client,self.origin,self.reader.data,offset,count,now,config.idleMs,config.maxMs,counters)){counters.CountFailure();self.Close();return;}
                 self.client=-1;self.origin=-1;self.phase=6;
-                self.request=handshake.Empty(0);self.response=handshake.Empty(0);
+                self.request=Handshake.Empty(0);self.response=Handshake.Empty(0);
             }
             return;
         }
         if(self.phase==7&&cr>0){const sent=self.Send(self.client,self.error);if(sent==1||sent==-2){self.Close();}}
     }
-    pub fn Update(table:tunnel.Readiness,index:int32){
+    pub fn Update(table:Tunnel.Readiness,index:int32){
         if(self.phase==6){self.duplex.Update(table,index);return;}
         var ch:int64=0;var oh:int64=0;var ci:int32=0;var oi:int32=0;
         if(self.phase==1){ch=self.client;ci=1;}
@@ -133,6 +133,6 @@ pub class Slot {
 }
 pub fn NewSlot()->Slot{
     return new Slot{client:-1,origin:-1,phase:0,deadline:0,connectDeadline:0,
-        reader:new HeadReader{data:Bytes.New(frames.MaximumHeader+4),used:0,end:-1,scan:0},
-        request:handshake.Empty(0),response:handshake.Empty(0),error:Bytes.New(0),sent:0,duplex:tunnel.NewSlot()};
+        reader:new HeadReader{data:Bytes.New(Frames.MaximumHeader+4),used:0,end:-1,scan:0},
+        request:Handshake.Empty(0),response:Handshake.Empty(0),error:Bytes.New(0),sent:0,duplex:Tunnel.NewSlot()};
 }

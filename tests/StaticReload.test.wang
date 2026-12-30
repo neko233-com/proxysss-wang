@@ -1,16 +1,16 @@
-import "../src/StaticReload.wang" as reload;
+import "../src/StaticReload.wang" as Reload;
 @Test
 fn ExactDescriptor(){
-    const d=reload.Parse(b"STATIC/1\nversion=42\nidentity=Asset.bin\ngzip=Asset.bin.gz\n");Assert(d.valid);AssertEq(d.version,42);AssertEq(d.identity,"Asset.bin");AssertEq(d.gzip,"Asset.bin.gz");
-    const n=reload.Parse(b"STATIC/1\nversion=1\nidentity=Asset Name.bin\ngzip=-\n");Assert(n.valid);AssertEq(n.gzip,"");
+    const d=Reload.Parse(b"STATIC/1\nversion=42\nidentity=Asset.bin\ngzip=Asset.bin.gz\n");Assert(d.valid);AssertEq(d.version,42);AssertEq(d.identity,"Asset.bin");AssertEq(d.gzip,"Asset.bin.gz");
+    const n=Reload.Parse(b"STATIC/1\nversion=1\nidentity=Asset Name.bin\ngzip=-\n");Assert(n.valid);AssertEq(n.gzip,"");
 }
 @Test
 fn RejectPathsVersionsDuplicatesAndTrailing(){
-    Assert(!reload.Parse(b"STATIC/1\nversion=0\nidentity=Asset.bin\ngzip=-\n").valid);
-    Assert(!reload.Parse(b"STATIC/1\nversion=9223372036854775808\nidentity=Asset.bin\ngzip=-\n").valid);
-    Assert(!reload.Parse(b"STATIC/1\nversion=1\nidentity=../secret\ngzip=-\n").valid);
-    Assert(!reload.Parse(b"STATIC/1\nversion=1\nidentity=asset\ngzip=asset\n").valid);
-    Assert(!reload.Parse(b"STATIC/1\nversion=1\nidentity=asset\nidentity=other\ngzip=-\n").valid);
-    Assert(!reload.Parse(b"STATIC/1\nversion=1\nidentity=asset\ngzip=-").valid);
-    Assert(!reload.Parse(b"STATIC/1\r\nversion=1\nidentity=asset\ngzip=-\n").valid);
+    Assert(!Reload.Parse(b"STATIC/1\nversion=0\nidentity=Asset.bin\ngzip=-\n").valid);
+    Assert(!Reload.Parse(b"STATIC/1\nversion=9223372036854775808\nidentity=Asset.bin\ngzip=-\n").valid);
+    Assert(!Reload.Parse(b"STATIC/1\nversion=1\nidentity=../secret\ngzip=-\n").valid);
+    Assert(!Reload.Parse(b"STATIC/1\nversion=1\nidentity=asset\ngzip=asset\n").valid);
+    Assert(!Reload.Parse(b"STATIC/1\nversion=1\nidentity=asset\nidentity=other\ngzip=-\n").valid);
+    Assert(!Reload.Parse(b"STATIC/1\nversion=1\nidentity=asset\ngzip=-").valid);
+    Assert(!Reload.Parse(b"STATIC/1\r\nversion=1\nidentity=asset\ngzip=-\n").valid);
 }

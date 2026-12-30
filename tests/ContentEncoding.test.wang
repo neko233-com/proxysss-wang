@@ -1,5 +1,5 @@
-import "../src/ContentEncoding.wang" as encoding;
-fn Match(value:string,available:bool,range:bool,status:int32,gzip:bool){const r=encoding.Select(value,available,range);AssertEq(r.status,status);AssertEq(r.gzip,gzip);}
+import "../src/ContentEncoding.wang" as Encoding;
+fn Match(value:string,available:bool,range:bool,status:int32,gzip:bool){const r=Encoding.Select(value,available,range);AssertEq(r.status,status);AssertEq(r.gzip,gzip);}
 @Test
 fn QualityAndUnknown(){
     Match("",true,false,200,false);Match("gzip, br, deflate",true,false,200,true);Match("GZIP;q=0.8, identity;q=0.5",true,false,200,true);Match("gzip;q=0.8",true,false,200,false);Match("gzip",false,false,200,false);Match("br",true,false,200,false);

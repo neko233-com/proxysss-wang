@@ -1,9 +1,9 @@
 // Explicit fixed-origin loopback TCP tunnel; portable batch poll default.
-import "Tunnel.wang" as tunnel;
-import "TunnelLaunch.wang" as launch;
+import "Tunnel.wang" as Tunnel;
+import "TunnelLaunch.wang" as Launch;
 fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,maxMs:int64,metricsMs:int64,drainFile:string,drainMs:int64){
-    const slots:List<tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(tunnel.NewSlot());}
-    const table=tunnel.NewReadiness(capacity*2+1);const counters=tunnel.NewCounters();
+    const slots:List<Tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(Tunnel.NewSlot());}
+    const table=Tunnel.NewReadiness(capacity*2+1);const counters=Tunnel.NewCounters();
     Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
     var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
     var active:int32=0;var deadlineBound:int64=Time.NowUs()/1000+1000;
@@ -48,7 +48,7 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
         if(metricsMs>0){polls+=1;}
         if(Net.TcpPoll(table.data,0,capacity*2+1,wait)<0){
-            for i in 0..capacity{slots.Get(i).Close();}if(!draining){Net.Close(listener);}launch.Fail("readiness wait failed");return;
+            for i in 0..capacity{slots.Get(i).Close();}if(!draining){Net.Close(listener);}Launch.Fail("readiness wait failed");return;
         }
         const now=Time.NowUs()/1000;
         for j in 0..capacity{
@@ -65,7 +65,7 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
             }
         }
         cursor=(cursor+1)%capacity;const lr=table.Ready(0);
-        if(!draining&&lr>=4){for i in 0..capacity{slots.Get(i).Close();}Net.Close(listener);launch.Fail("listener readiness failed");return;}
+        if(!draining&&lr>=4){for i in 0..capacity{slots.Get(i).Close();}Net.Close(listener);Launch.Fail("listener readiness failed");return;}
         if(!draining&&lr>0){
             var accepted:int32=0;
             for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(!slot.Active()){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,upstream,Time.NowUs()/1000,idleMs,maxMs,counters);accepted+=1;slot.Update(table,((cursor+j)%capacity)*2+1);if(slot.Active()){active+=1;counters.Peak(active);deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}}}}
@@ -73,7 +73,7 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
     }
 }
 fn main(){
-    const config=launch.Prepare(false);
+    const config=Launch.Prepare(false);
     if(config.listener<=0){return;}
     Run(config.listener,config.bound,config.upstream,config.capacity,config.idleMs,config.maxMs,config.metricsMs,config.drainFile,config.drainMs);
 }

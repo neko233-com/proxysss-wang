@@ -1,15 +1,15 @@
-import "../src/GatewayReload.wang" as reload;
+import "../src/GatewayReload.wang" as Reload;
 @Test
 fn ExactRouteDescriptor(){
-    const d=reload.Parse(b"GATEWAY/1\nversion=42\nroute=LocalHost|/|127.0.0.1:1234|0|0\nroute=localhost|/game|127.0.0.1:1235@3,127.0.0.1:1236@1|5|10\n");
+    const d=Reload.Parse(b"GATEWAY/1\nversion=42\nroute=LocalHost|/|127.0.0.1:1234|0|0\nroute=localhost|/game|127.0.0.1:1235@3,127.0.0.1:1236@1|5|10\n");
     Assert(d.valid);AssertEq(d.version,42);AssertEq(d.routes.Len(),2);AssertEq(d.routes.Get(0).host,"localhost");AssertEq(d.routes.Get(1).rate,5);AssertEq(d.routes.Get(1).burst,10);
 }
 @Test
 fn RejectBadVersionRateShape(){
-    Assert(!reload.Parse(b"GATEWAY/1\nversion=0\nroute=localhost|/|127.0.0.1:1|0|0\n").valid);
-    Assert(!reload.Parse(b"GATEWAY/1\nversion=9223372036854775808\nroute=localhost|/|127.0.0.1:1|0|0\n").valid);
-    Assert(!reload.Parse(b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:1|0|1\n").valid);
-    Assert(!reload.Parse(b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:1|1000001|1\n").valid);
-    Assert(!reload.Parse(b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:1|0|0").valid);
-    Assert(!reload.Parse(b"GATEWAY/1\nversion=1\nhealth=1\n").valid);
+    Assert(!Reload.Parse(b"GATEWAY/1\nversion=0\nroute=localhost|/|127.0.0.1:1|0|0\n").valid);
+    Assert(!Reload.Parse(b"GATEWAY/1\nversion=9223372036854775808\nroute=localhost|/|127.0.0.1:1|0|0\n").valid);
+    Assert(!Reload.Parse(b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:1|0|1\n").valid);
+    Assert(!Reload.Parse(b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:1|1000001|1\n").valid);
+    Assert(!Reload.Parse(b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:1|0|0").valid);
+    Assert(!Reload.Parse(b"GATEWAY/1\nversion=1\nhealth=1\n").valid);
 }
