@@ -1,6 +1,7 @@
 // Explicit opt-in native persistent readiness tunnel (Linux epoll / Apple kqueue). No portable fallback.
 import "Tunnel.wang" as Tunnel;
 import "TunnelLaunch.wang" as Launch;
+import "ReadyRecords.wang" as Records;
 
 fn Sync(owner:int64,slot:Tunnel.Slot,index:int32)->bool{
     const changed=slot.RefreshInterest();
@@ -20,13 +21,15 @@ fn Failed(owner:int64,listener:int64,draining:bool,slots:List<Tunnel.Slot>,capac
 }
 
 fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,maxMs:int64,metricsMs:int64,drainFile:string,drainMs:int64){
-    const created=Net.TcpReadyCreate(capacity*2+1);
+    const recordCapacity=Records.RecordCapacity(capacity,true);
+    if(recordCapacity<0||Records.WindowPayloadBytes(capacity,true,Tunnel.WindowBytes)<0){Net.Close(listener);Launch.Fail("persistent capacity invalid");return;}
+    const created=Net.TcpReadyCreate(recordCapacity);
     if(!Result.IsOk(created)){Net.Close(listener);Launch.Fail("persistent readiness create failed: "+Result.ErrorOr(created,"IoError"));return;}
     const owner=Result.UnwrapOr(created,0 as int64);
     const slots:List<Tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(Tunnel.NewSlot());}
-    const output=Bytes.New((capacity*2+1)*16);
+    const output=Bytes.New(recordCapacity*16);
     // Small per-owner reusable compact dispatch scratch; no heap per wake.
-    const masks=Bytes.New(capacity*2+1);
+    const masks=Bytes.New(recordCapacity);
     const queued=Bytes.New(capacity);
     const pairs=Bytes.New(capacity);
     const counters=Tunnel.NewCounters();
@@ -78,14 +81,22 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
         if(metricsMs>0){polls+=1;}
         const ready=Net.TcpReadyWait(owner,output,wait);
-        if(ready<0||ready>capacity*2+1){Failed(owner,listener,draining,slots,capacity);return;}
+        if(ready<0||ready>recordCapacity){Failed(owner,listener,draining,slots,capacity);return;}
         const now=Time.NowUs()/1000;
         var count:int32=0;
         for record in 0..ready{
-            const offset=record*16;const index=output[offset] as int32;const mask=output[offset+4] as int32;
-            // A checked native owner emits unique compact indices and exact
-            // logical IDs, never raw descriptors. Reject impossible records.
-            if(index<0||index>capacity*2||output[offset+1]!=0||output[offset+2]!=0||output[offset+3]!=0||mask<1||mask>31||output[offset+5]!=0||output[offset+6]!=0||output[offset+7]!=0||masks[index]!=0){Failed(owner,listener,draining,slots,capacity);return;}
+            const index=Records.SlotIndex(output,record,ready,recordCapacity);
+            if(index<0){Failed(owner,listener,draining,slots,capacity);return;}
+            // Validate this entire batch against the same owner's exact
+            // registered logical handles before any connection step.
+            var expected:int64=0;var interest:int32=0;
+            if(index==0){if(!draining&&listenerEnabled){expected=listener;interest=1;}}
+            else{
+                const slot=slots.Get((index-1)/2);
+                if(slot.Active()){if(index%2==1){expected=slot.WatchedClient();interest=slot.ClientInterest();}else{expected=slot.WatchedOrigin();interest=slot.OriginInterest();}}
+            }
+            const mask=Records.ExactMask(output,record,ready,recordCapacity,index,expected,interest,masks[index] as int32);
+            if(mask<0||(index==0&&mask>=4)){Failed(owner,listener,draining,slots,capacity);return;}
             masks[index]=mask;
             if(index>0){
                 const pair=(index-1)/2;
@@ -107,7 +118,6 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
             }
         }
         cursor=(cursor+1)%capacity;const lr=masks[0] as int32;masks[0]=0;
-        if(!draining&&lr>=4){Failed(owner,listener,draining,slots,capacity);return;}
         if(!draining&&lr>0){
             var accepted:int32=0;
             for j in 0..capacity{

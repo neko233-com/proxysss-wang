@@ -1,0 +1,40 @@
+// Exact compact Net.TcpReadyWait record validation. No network operation,
+// allocation, descriptor interpretation or tail access in this helper.
+fn RecordOffset(raw:bytes,row:int32,valid:int32,capacity:int32)->int32{
+    if(capacity<1||capacity>256||valid<0||valid>capacity||row<0||row>=valid||raw.Len()!=capacity*16){return -1;}
+    return row*16;
+}
+pub fn SlotIndex(raw:bytes,row:int32,valid:int32,capacity:int32)->int32{
+    const offset=RecordOffset(raw,row,valid,capacity);if(offset<0){return -1;}
+    const index=raw[offset] as int32;
+    if(index>=capacity||raw[offset+1]!=0||raw[offset+2]!=0||raw[offset+3]!=0){return -1;}
+    return index;
+}
+// The owner supplies the exact live registration for the returned slot.
+// Every byte of signed little-endian logical ID must match this positive
+// handle; no conversion through an overflowing signed aggregate.
+pub fn ExactMask(raw:bytes,row:int32,valid:int32,capacity:int32,expectedSlot:int32,expectedSocket:int64,expectedInterest:int32,seenMask:int32)->int32{
+    const offset=RecordOffset(raw,row,valid,capacity);if(offset<0||expectedSocket<=0||expectedInterest<1||expectedInterest>3||seenMask!=0){return -1;}
+    if(SlotIndex(raw,row,valid,capacity)!=expectedSlot||expectedSlot<0||expectedSlot>=capacity){return -1;}
+    const mask=raw[offset+4] as int32;
+    if(mask<1||mask>31||raw[offset+5]!=0||raw[offset+6]!=0||raw[offset+7]!=0){return -1;}
+    // READ/WRITE bits are interest-masked by the native owner. Terminal
+    // HUP/ERROR/INVALID bits may be present independently of interest.
+    if((mask%2==1&&expectedInterest%2==0)||((mask/2)%2==1&&expectedInterest/2==0)){return -1;}
+    var handle=expectedSocket;
+    for i in 0..8{if(raw[offset+8+i]!=(handle%256) as int32){return -1;}handle=handle/256;}
+    if(handle!=0){return -1;}
+    return mask;
+}
+
+// One readiness owner has at most 256 records. A fixed tunnel needs one
+// listener and two stream registrations per admitted connection.
+pub fn MaximumConnections(persistent:bool)->int32{if(persistent){return 127;}return 32;}
+pub fn RecordCapacity(slots:int32,persistent:bool)->int32{
+    if(slots<1||slots>MaximumConnections(persistent)){return -1;}
+    const records=slots*2+1;if(records>256){return -1;}return records;
+}
+pub fn WindowPayloadBytes(slots:int32,persistent:bool,windowBytes:int32)->int64{
+    if(RecordCapacity(slots,persistent)<0||windowBytes<=0){return -1;}
+    return (slots as int64)*2*(windowBytes as int64);
+}

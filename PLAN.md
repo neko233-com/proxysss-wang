@@ -97,3 +97,6 @@
 - [ ] Optional scripts/plugins and administration only after sandbox, audit permissions and configuration safety are defined. Rust YAML/configuration/operations migration checklist; no full nginx/Rust replacement claim before contract and acceptance gates.
 
 No public deployment, release, GitHub Actions or paid service is authorized by this checklist. 本阶段只验证回环负载，后续优先连接复用、流式转发、真异步连接、TLS、限流与可观测性；未经安全验收不开放公网。
+
+- [x] Official Wang 1.0.11 Apple ARM64 readiness integrity: exact current logical socket/interest and duplicate/malformed compact batch refusal before stream effects; optional persistent 1..127 slots (default32), portable 1..32; strict ownership 0, VM/WBC/native record tests 3/3 each, real tiny kqueue duplex/pressure/FIN/reuse/drain and virtual cap checks. See [ReadinessScale.md](docs/ReadinessScale.md).
+- [ ] Large-connection architecture: measured bounded owner shards, typed ownership transfer, lazy budgeted windows and coroutine-aware scheduling; not a current throughput or 10k-connection qualification.

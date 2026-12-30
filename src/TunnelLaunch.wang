@@ -2,6 +2,7 @@
 import OperatingSystem;
 import "Tunnel.wang" as Tunnel;
 import "ConfigReport.wang" as ConfigReport;
+import "ReadyRecords.wang" as Records;
 pub class Launch {
     listener:int64;bound:string;upstream:string;capacity:int32;
     idleMs:int64;maxMs:int64;metricsMs:int64;drainFile:string;drainMs:int64;
@@ -31,13 +32,16 @@ pub fn Prepare(persistent:bool)->Launch{
     while(i<args.Len()){
         const key=args.Get(i);i+=1;if(i>=args.Len()){ConfigFail(check,"missing option value");return Empty();}const value=args.Get(i);i+=1;
         if(seen.Contains(key)){ConfigFail(check,"duplicate TCP tunnel option");return Empty();}seen.Push(key);
-        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--slots"){const n=Decimal(value,32);if(n<1){ConfigFail(check,"slots 1..32");return Empty();}slots=n as int32;}
+        if(key=="--listen"){listen=value;}else if(key=="--upstream"){upstream=value;}else if(key=="--slots"){const n=Decimal(value,Records.MaximumConnections(persistent) as int64);if(n<1){ConfigFail(check,"slots 1.."+ToString(Records.MaximumConnections(persistent)));return Empty();}slots=n as int32;}
         else if(key=="--idle-ms"){idleMs=Decimal(value,60000);if(idleMs<100){ConfigFail(check,"idle deadline 100..60000 ms");return Empty();}}
         else if(key=="--lifetime-ms"){maxMs=Decimal(value,600000);if(maxMs<100){ConfigFail(check,"lifetime 100..600000 ms");return Empty();}}
         else if(key=="--metrics-ms"){metricsMs=Decimal(value,60000);if(metricsMs<0||(metricsMs>0&&metricsMs<1000)){ConfigFail(check,"metrics 0 or 1000..60000 ms");return Empty();}}
         else if(key=="--drain-file"){if(!DrainNameValid(value)){ConfigFail(check,"drain file must be simple cwd filename");return Empty();}drainFile=value;}else if(key=="--drain-ms"){drainMs=Decimal(value,30000);drainExplicit=true;if(drainMs<100){ConfigFail(check,"drain deadline 100..30000 ms");return Empty();}}
         else{ConfigFail(check,"unknown option");return Empty();}
     }
+    const recordCapacity=Records.RecordCapacity(slots,persistent);
+    const windowPayload=Records.WindowPayloadBytes(slots,persistent,Tunnel.WindowBytes);
+    if(recordCapacity<0||windowPayload<0){ConfigFail(check,"readiness/window capacity invalid");return Empty();}
     const lp=Port(listen,true);const up=Port(upstream,false);
     if(lp<0||up<1||lp==up){ConfigFail(check,"explicit fixed loopback upstream required; no self route");return Empty();}
     if(drainFile!=""){
@@ -45,7 +49,7 @@ pub fn Prepare(persistent:bool)->Launch{
         if(!ConfigReport.Absent(drainFile)){ConfigFail(check,"drain marker must be accessible and absent");return Empty();}
     }else if(drainExplicit){ConfigFail(check,"drain deadline requires marker");return Empty();}
     if(check){
-        const report=ConfigReport.Begin("tcp_tunnel");Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(Tunnel.WindowBytes as int64));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"half_close",Json.FromBool(true));Json.Set(report,"automatic_retry",Json.FromBool(false));if(persistent){
+        const report=ConfigReport.Begin("tcp_tunnel");Json.Set(report,"connection_capacity",Json.FromI64(slots as int64));Json.Set(report,"window_bytes_per_direction",Json.FromI64(Tunnel.WindowBytes as int64));Json.Set(report,"readiness_record_capacity",Json.FromI64(recordCapacity as int64));Json.Set(report,"preallocated_window_payload_bytes",Json.FromI64(windowPayload));Json.Set(report,"idle_ms",Json.FromI64(idleMs));Json.Set(report,"lifetime_ms",Json.FromI64(maxMs));Json.Set(report,"metrics_ms",Json.FromI64(metricsMs));Json.Set(report,"drain_marker",Json.FromBool(drainFile!=""));Json.Set(report,"drain_ms",Json.FromI64(drainMs));Json.Set(report,"fixed_loopback_origin",Json.FromBool(true));Json.Set(report,"half_close",Json.FromBool(true));Json.Set(report,"automatic_retry",Json.FromBool(false));if(persistent){
             var backend="unsupported";const platform=OperatingSystem.platform();if(platform=="linux"){backend="epoll";}else if(platform=="macos"){backend="kqueue";}
             Json.Set(report,"readiness_backend",Json.FromString(backend));Json.Set(report,"readiness_verified",Json.FromBool(false));
         }ConfigReport.Emit(report);return Empty();

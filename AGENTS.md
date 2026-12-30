@@ -2,8 +2,12 @@
 
 Before modifying or using this project, read the repository skill at [.agents/skills/proxysss-wang/SKILL.md](.agents/skills/proxysss-wang/SKILL.md). Read [PLAN.md](PLAN.md) for current checked contracts and [bench/README.md](bench/README.md) for exact receipts. The verified feature scope is intentionally narrower than production proxysss.
 
-Develop on the user-approved main checkout, preserve unrelated edits, validate only the changed contract until the integrated release gate, update evidence, and push each verified stable stage when authorized. Do not use GitHub Actions or paid infrastructure for ordinary verification.
+Develop on the user-approved main checkout, preserve unrelated edits, validate only the changed contract until the integrated release gate, update evidence, and push each verified stable stage when authorized. Prefer explicitly authorized free standard public runners for actual qualification; bounded local fixtures only when authorized. Do not use paid/larger/private-minute infrastructure or repeat unrelated full gates.
 
 ## Native toolchain policy
 
+Use the exact official Wang 1.0.11 target package from wang-toolchain.toml (external version declaration until native enforcement exists). Verify target archive/sums/receipt and compiler identity. Do not silently use an older Wang or a different backend.
+
 All ordinary validation must explicitly use `CWANG=0`, including VM/WBC/native, build, and release verification. Do not silently retry with `CWANG=1`, download a compiler, or use installed C tools to hide a stock-provider failure. The current bounded stock providers do not establish full gateway compatibility. Report a rejected case as unsupported/pending and improve Wang. Official TLS/H2/H3/QUIC has initial verified Linux x64 musl stock0 (`72c7ea10`) and Apple arm64 (`495e8e7f`) providers; exact direct H1/H2/H3 actual receipts, other modes and Windows remain unverified. Use `scripts/RunStockSecureLinuxAcceptance.sh` or `scripts/RunStockSecureAppleAcceptance.sh` with exact target-specific prebuilt independent peers. H3 is same-stack only. No default maintainer tools/archives; `--build-only` does not require peers. Historical `CWANG=1` adapter drivers are disabled unless `WANG_EXTERNAL_PROVIDER_DIAGNOSTIC=1` is explicitly set, never default or proof of stock acceptance.
+
+Persistent readiness changes: [ReadinessScale.md](docs/ReadinessScale.md). Default32, portable1..32, explicit native persistent1..127 only; validate exact owner registration identity/interest and compact prefix before connection steps, no generic scheduler or throughput claim.

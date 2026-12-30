@@ -48,13 +48,16 @@ Separate static Linux x64 `MainTls.wang` is the bounded serial comparison; `Main
 
 Fixed raw loopback TCP tunnel lives in `MainTunnel.wang` / `Tunnel.wang`. Independent 64 KiB windows, bounded slots/idle/lifetime and operator marker drain; no dynamic destination, no public bind. True native half-close propagates FIN after pending bytes flush, preserving reverse reads/writes. / 固定回环 TCP 双向隧道独立入口，每方向 64 KiB，支持真实 TCP 半关闭与独立反向传输。
 
-Optional separate native Linux x64 `MainTunnelReady.wang` uses checked persistent
-`Net.TcpReady*` owners (Wang public 65e6d65f), same CLI/data-plane contract,
-compact ready pair dispatch; `--check-config` adds `readiness_backend: epoll`.
-No Mac/Win/VM/WBC fallback; default MainTunnel remains portable TcpPoll. Actual
-Linux musl half-close, idle/reuse/cap, no-follow drains/cleanup and matched
-pressure gate. CPU lower, throughput parity not established; see receipts.
-/ 可选 Linux x64 epoll 入口，默认保持跨平台 TcpPoll，有限资源与半关闭语义一致。
+Optional separate native Linux x64 / Apple arm64 MainTunnelReady.wang
+uses checked persistent Net.TcpReady* owners (epoll/kqueue), compact ready
+pair dispatch and exact registered logical socket/interest validation. Explicit
+persistent --slots 1..127, default32; portable remains1..32. Config-only
+reports readiness record count and exact preallocated payload window bytes,
+not actual network verification. No hidden Win/VM/WBC fallback. Historical
+Linux and Mac native lifecycle/pressure receipts remain scoped; no throughput
+parity claim. See [ReadinessScale.md](ReadinessScale.md).
+/ 可选 Linux x64 epoll / Apple arm64 kqueue 持久就绪入口；默认跨平台
+TcpPoll 不变，不宣称吞吐或全平台并发调度。
 
 `MainWebSocket.wang` verifies a bounded HTTP/1.1 WebSocket upgrade with canonical key/accept and offered subprotocol, then adopts fixed origin/client sockets into the same opaque duplex transport. Optional `--allow-origin` exact browser Origin allowlist (max 8), `--allow-no-origin true` explicit exception; unmatched/missing 403 and duplicate 400 before upstream. Authentication remains origin-owned. No negotiated extensions, frame validation, public bind or dynamic origin. / 固定 WebSocket 升级网关验收握手后据实透明转发，不协商扩展、不解析数据帧、不开放公网。
 

@@ -94,7 +94,7 @@ def eof(c):
     try:assert c.recv(1)==b''
     except ConnectionResetError:pass
 def main():
-    p=argparse.ArgumentParser();p.add_argument('binary',type=Path);args=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('binary',type=Path);p.add_argument('--persistent',action='store_true');args=p.parse_args()
     origin=Server(('127.0.0.1',0),Origin);owner=threading.Thread(target=origin.serve_forever,daemon=True);owner.start()
     child=None;reader=None
     try:
@@ -141,7 +141,7 @@ def main():
             with connect(port) as c:eof(c)
             fast(port)
             base=[str(args.binary.resolve()),'--upstream',f'127.0.0.1:{origin.server_address[1]}']
-            for flags in (['--listen','0.0.0.0:0'],['--slots','33'],['--idle-ms','0'],['--drain-file','../escape']):
+            for flags in (['--listen','0.0.0.0:0'],['--slots','128' if args.persistent else '33'],['--idle-ms','0'],['--drain-file','../escape']):
                 invalid=subprocess.run(base+flags,capture_output=True,timeout=3)
                 assert invalid.returncode==2,(flags,invalid.stdout)
             stop(child);reader.join(1);child=None

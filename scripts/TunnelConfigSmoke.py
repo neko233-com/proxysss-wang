@@ -19,10 +19,15 @@ def main():
             return r
         flags=["--slots","4","--idle-ms","1200","--lifetime-ms","5000","--metrics-ms","1000","--drain-file","SECRET-FIXTURE.marker","--drain-ms","500"]
         good=check(base+flags)
-        if len(sys.argv)>2:
+        persistent=len(sys.argv)>2
+        if persistent:
             assert good["readiness_backend"]==sys.argv[2] and not good["readiness_verified"],good
+            edge=check(base+["--slots","127"])
+            assert edge["connection_capacity"]==127 and edge["readiness_record_capacity"]==255 and edge["preallocated_window_payload_bytes"]==16646144,edge
+        default=check(base);assert default["connection_capacity"]==32 and default["readiness_record_capacity"]==65 and default["preallocated_window_payload_bytes"]==4194304,default
+        assert good["readiness_record_capacity"]==9 and good["preallocated_window_payload_bytes"]==524288,good
         assert good["mode"]=="tcp_tunnel" and good["connection_capacity"]==4 and good["window_bytes_per_direction"]==65536 and good["idle_ms"]==1200 and good["lifetime_ms"]==5000 and good["metrics_ms"]==1000 and good["drain_marker"] and good["drain_ms"]==500 and good["fixed_loopback_origin"] and good["half_close"] and not good["automatic_retry"]
-        for bad in (["--listen","0.0.0.0:0","--upstream",target],["--upstream","127.0.0.1:0"],["--listen",bind,"--upstream",f"127.0.0.1:0{occupied.getsockname()[1]}"],base+["--upstream",target],base+["--slots","0"],base+["--slots","33"],base+["--idle-ms","99"],base+["--lifetime-ms","600001"],base+["--metrics-ms","999"],base+["--drain-file",""],base+["--drain-file","../bad"],base+["--drain-ms","500"],base+["--unknown","x"],base+["--slots"]):
+        for bad in (["--listen","0.0.0.0:0","--upstream",target],["--upstream","127.0.0.1:0"],["--listen",bind,"--upstream",f"127.0.0.1:0{occupied.getsockname()[1]}"],base+["--upstream",target],base+["--slots","0"],base+["--slots","128" if persistent else "33"],base+["--idle-ms","99"],base+["--lifetime-ms","600001"],base+["--metrics-ms","999"],base+["--drain-file",""],base+["--drain-file","../bad"],base+["--drain-ms","500"],base+["--unknown","x"],base+["--slots"]):
             check(bad,False)
         regular=root/"stale.marker";regular.write_text("operator");dangling=root/"dangling.marker";dangling.symlink_to("absent-target");directory=root/"directory.marker";directory.mkdir()
         for path in (regular,dangling,directory):check(base+["--drain-file",path.name],False)
