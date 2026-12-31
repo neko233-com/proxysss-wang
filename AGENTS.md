@@ -15,3 +15,5 @@ Persistent readiness changes: [ReadinessScale.md](docs/ReadinessScale.md). Defau
 ## Text and protocol line endings
 
 Handle LF and CRLF in repository text according to declared checkout rules; preserve raw bytes for byte-exact fixtures, binary data, hashes and signatures. Do not bulk-normalize a checkout. HTTP/1 wire header and chunk framing requires CRLF, not repository text normalization: bare CR/LF must never become accepted delimiters, and request/response body and pipelined carry bytes remain opaque and unchanged. Use small affected cases for split delimiters, malformed line endings, binary payload fidelity and origin isolation; record only actual verified scope, not inferred protocol or platform coverage.
+
+- Wire framing regression: [WireLineEndings.md](docs/WireLineEndings.md). Direct parser bounds and exact CRLF sentinel are security checks, not a text normalization step. Run only the affected fixture and actual local Main gate; the scoped Mac 1.1.0 receipt does not migrate the declared 1.0.11 toolchain or establish Linux acceptance.

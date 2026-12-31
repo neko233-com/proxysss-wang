@@ -100,3 +100,5 @@ No public deployment, release, GitHub Actions or paid service is authorized by t
 
 - [x] Official Wang 1.0.11 Apple ARM64 readiness integrity: exact current logical socket/interest and duplicate/malformed compact batch refusal before stream effects; optional persistent 1..127 slots (default32), portable 1..32; strict ownership 0, VM/WBC/native record tests 3/3 each, real tiny kqueue duplex/pressure/FIN/reuse/drain and virtual cap checks. See [ReadinessScale.md](docs/ReadinessScale.md).
 - [ ] Large-connection architecture: measured bounded owner shards, typed ownership transfer, lazy budgeted windows and coroutine-aware scheduling; not a current throughput or 10k-connection qualification.
+
+- [x] Bounded public H1 wire line-ending parser guard: exact CRLFCRLF and buffer/count bounds, no signed-extreme scan overflow, no extra scan; Mac 1.1.0 scoped strict68/4/0, Source/WBC/native3/3 each, native 5B binary/pipeline and malformed local400/no origin + origin502/no replay. Linux/Kiri pending, 1.0.11 declaration unchanged. See [WireLineEndings.md](docs/WireLineEndings.md).

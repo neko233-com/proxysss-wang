@@ -71,8 +71,11 @@ pub class Frame {
 
     pub fn Parse(end:int32,request:bool,headResponse:bool)->bool{
         self.count=0;self.firstEnd=0;self.bodyOffset=0;self.bodyLength=0;self.length=0;self.pathStart=0;self.pathEnd=0;self.hostIndex=-1;self.head=false;self.connectionClose=false;self.chunked=false;self.trailerMask=0;self.status=0;
-        if(end<1||end>MaximumHeader){return false;}
-        const data=self.data;for i in 0..end{const c=data[i];if((c<32&&c!=9&&c!=10&&c!=13)||c>126){return false;}}
+        const data=self.data;
+        if(end<1||end>MaximumHeader||end>data.Len()-4){return false;}
+        // Parse may be called directly: never trust an unverified split index.
+        if(data[end]!=13||data[end+1]!=10||data[end+2]!=13||data[end+3]!=10){return false;}
+        for i in 0..end{const c=data[i];if((c<32&&c!=9&&c!=10&&c!=13)||c>126){return false;}}
         const first=LineEnd(data,0,end+2);if(first<1){return false;}self.firstEnd=first;
         if(request){
             var a=0;while(a<first&&data[a]!=32){a+=1;}if(a==first){return false;}
@@ -233,7 +236,7 @@ pub class Frame {
         for i in 0..count{self.data[offset+i]=source[i];}return true;
     }
     pub fn ParseBytes(raw:bytes,request:bool,headResponse:bool)->bool{
-        if(raw.Len()>MaximumHeader+4){return false;}for i in 0..raw.Len(){self.data[i]=raw[i];}
+        if(raw.Len()>MaximumHeader+4||raw.Len()>self.data.Len()){return false;}for i in 0..raw.Len(){self.data[i]=raw[i];}
         const end=HeadEnd(self.data,0,raw.Len() as int32);if(end<0||end+4!=raw.Len()){return false;}
         return self.Parse(end,request,headResponse);
     }
@@ -265,7 +268,13 @@ fn FindKind(frame:Frame,start:int32,end:int32)->int32{
     return 0;
 }
 fn LineEnd(data:bytes,start:int32,end:int32)->int32{var i=start;while(i+1<end){if(data[i]==13 && data[i+1]==10){return i;}i+=1;}return -1;}
-pub fn HeadEnd(data:bytes,start:int32,count:int32)->int32{var i=Math.Imax(0,start) as int32;while(i+3<count){if(data[i]==13 && data[i+1]==10 && data[i+2]==13 && data[i+3]==10){return i;}i+=1;}return -1;}
+pub fn HeadEnd(data:bytes,start:int32,count:int32)->int32{
+    if(count<4||count>data.Len()){return -1;}
+    // Subtract from the validated count; signed-extreme starts must not wrap.
+    var i=Math.Imax(0,start) as int32;
+    while(i<=count-4){if(data[i]==13&&data[i+1]==10&&data[i+2]==13&&data[i+3]==10){return i;}i+=1;}
+    return -1;
+}
 // Percent bytes in a query remain opaque on the wire; only syntax and
 // forbidden single-octet controls are checked. Never decode the route path.
 fn QueryHex(value:int32)->int32{

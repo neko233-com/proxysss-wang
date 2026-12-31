@@ -1,0 +1,100 @@
+import "../src/Frames.wang" as Frames;
+import "../src/Chunks.wang" as Chunks;
+
+@Test
+fn DirectParseRequiresActualDelimiter() {
+    const raw=b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const end=raw.Len()-4;
+    const frame=Frames.NewHeaderOnly();
+    for i in 0..raw.Len(){frame.data[i]=raw[i];}
+    Assert(frame.Parse(end,true,false));
+    for i in 0..4{
+        const saved=frame.data[end+i];
+        frame.data[end+i]=120;
+        Assert(!frame.Parse(end,true,false));
+        frame.data[end+i]=saved;
+    }
+    Assert(!frame.Parse(-1,true,false));
+    Assert(!frame.Parse(2147483647,true,false));
+    Assert(frame.Parse(end,true,false));
+    AssertEq(frame.bodyOffset,raw.Len());
+    // Public buffers may be smaller than the caller's alleged complete frame.
+    frame.data=Bytes.New(3);
+    Assert(!frame.Parse(end,true,false));
+    Assert(!frame.ParseBytes(raw,true,false));
+}
+
+@Test
+fn HeadScannerCheckedRangesAndEverySplit() {
+    const head=b"POST /wire HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n";
+    const next=b"GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    const end=head.Len()-4;
+    const wire=Bytes.New(head.Len()+5+next.Len());
+    for i in 0..head.Len(){wire[i]=head[i];}
+    wire[head.Len()]=0;wire[head.Len()+1]=255;wire[head.Len()+2]=13;
+    wire[head.Len()+3]=10;wire[head.Len()+4]=9;
+    for i in 0..next.Len(){wire[head.Len()+5+i]=next[i];}
+    AssertEq(Frames.HeadEnd(wire,0,-1),-1);
+    AssertEq(Frames.HeadEnd(wire,0,2147483647),-1);
+    AssertEq(Frames.HeadEnd(wire,2147483647,wire.Len()),-1);
+    AssertEq(Frames.HeadEnd(wire,-2147483647-1,wire.Len()),end);
+    for split in 0..head.Len()+1{
+        const first=Frames.HeadEnd(wire,0,split);
+        if(split<head.Len()){
+            AssertEq(first,-1);
+            const resume=Math.Imax(0,split-3) as int32;
+            AssertEq(Frames.HeadEnd(wire,resume,wire.Len()),end);
+        }else{AssertEq(first,end);}
+    }
+    AssertEq(Frames.HeadEnd(wire,head.Len()+5,wire.Len()),wire.Len()-4);
+    const frame=Frames.New();
+    for i in 0..wire.Len(){frame.data[i]=wire[i];}
+    Assert(frame.Parse(end,true,false));
+    AssertEq(frame.bodyLength,5);AssertEq(frame.bodyOffset,head.Len());
+    for i in head.Len()..wire.Len(){AssertEq(frame.data[i],wire[i]);}
+    const bad:List<bytes> = List.New();
+    bad.Push(b"GET / HTTP/1.1\nHost: localhost\r\n\r\n");
+    bad.Push(b"GET / HTTP/1.1\rHost: localhost\r\n\r\n");
+    bad.Push(b"GET / HTTP/1.1\r\nHost: local\nhost\r\n\r\n");
+    bad.Push(b"GET / HTTP/1.1\r\nHost: local\rhost\r\n\r\n");
+    bad.Push(b"GET / HTTP/1.1\r\nHost: localhost\n\n");
+    bad.Push(b"HTTP/1.1 200 OK\r\nX-Wire: a\nb\r\nContent-Length: 0\r\n\r\n");
+    for i in 0..bad.Len(){Assert(!frame.ParseBytes(bad.Get(i),i<5,false));}
+}
+
+// Bytes in chunk payload are not header line endings. One terminal delimiter,
+// exact binary payload and pipelined carry survive every input split.
+@Test
+fn ChunkWireBinaryCarryEverySplit(){
+    const wire=b"5\r\nabcde\r\n0\r\n\r\nNEXT";
+    wire[3]=0;wire[4]=255;wire[5]=13;wire[6]=10;wire[7]=9;
+    const bodyEnd=wire.Len()-4;
+    const relay=Chunks.New();
+    for split in 0..bodyEnd{
+        Assert(relay.Begin(wire,0,split,true));
+        var offset:int32=0;
+        var fed=false;
+        var done=false;
+        for step in 0..16{
+            const status=relay.Prepare();
+            if(status==0){
+                Assert(!fed);
+                Assert(relay.Feed(wire.Slice(split,wire.Len())));
+                fed=true;
+            }else if(status==1){
+                const length=relay.pending;
+                for i in 0..length{
+                    Assert(offset<bodyEnd);
+                    AssertEq(relay.data[relay.start+i],wire[offset]);
+                    offset+=1;
+                }
+                const advanced=relay.Advance(length);
+                if(advanced==2){done=true;break;}
+                AssertEq(advanced,1);
+            }else{Assert(false);}
+        }
+        Assert(done);Assert(fed);AssertEq(offset,bodyEnd);
+        AssertEq(relay.Surplus(),4);AssertEq(relay.decodedRead,5);
+        for i in 0..4{AssertEq(relay.data[relay.start+i],wire[bodyEnd+i]);}
+    }
+}
