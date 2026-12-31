@@ -44,3 +44,18 @@ python3 -B scripts/FrameCapacitySmoke.py build/capacity/proxysss-wang
 ```
 
 中文：开启已有 `--metrics-ms` 后才增加独立全局 `frame_capacity` 指标，原 metrics 文本、调度和默认开销不变。实际双槽回环测得两个活动帧的数据容量 131155B（包含已扩容帧 82B 头部），退役后两个空闲帧 131072B。慢请求未完成时快速请求及其后的排队请求先完成，第三请求未超槽位限制；原指标请求/准入/完成均为 3，失败为 0，源站顺序及字节摘要准确，无重放。仅 Mac 官方 Wang 1.1.0 普通 HTTP 实测；TLS 仅源码检查，不是 RSS、生产吞吐或跨平台测量。
+
+## Actual failure retirement and timeout capacity
+
+A separate one-slot native plain HTTP fixture covers the failure paths of the already published lazy allocation and opt-in metric. No product source, scheduler, timeout policy or capacity semantics changed. The same exact current gateway source was rebuilt using official Wang 1.1.0 Mac ARM64 SHA256 `c91f029a0c06ccb59a06b695a1cb67923c8db8f04a6536876f4df45727f9c72c`, CWANG=0, empty PATH, exact base `c014de99d4d50fedf926e857cd0516793dc53ad0`, exact 14 pinned inputs. Native 13-module/plugins-off artifact SHA256 `e3f16d019a1bc7d09e1c8b34efd340a683252b5471276567408c1ba56e186050` is byte-identical to the immediately previous capacity fixture artifact. New independent smoke Git `d2f1c7fe8486b7b0c12e2f52d53bc7ef874e0e44`.
+
+Actual first request declared 65537 bytes, supplied one byte, and grew the frame to the exact header-plus-body capacity. Client then aborted before the full small buffered body; the independent loopback origin observed no TCP accept or request, legacy metrics one rejected and no admitted exchange/timeout/failure, and the retired slot's measured idle data capacity returned to 65536 bytes.
+
+Actual second request supplied the full 65537-byte buffered body. The origin accepted one exact request record and deliberately withheld any response. The existing bounded phase deadline produced one 502, one admitted timeout/failure and no replay; the retired slot again measured idle 65536 bytes. Legacy aggregate requests2, admitted1, rejected1, completed0, limited0, failures1, admitted_timeouts1, observed request body65537 and completed response body0, peak/capacity1, actual active0. The single origin record's path, byte count and SHA256 were exact (no assertion of an exact raw upstream TCP accept count for the second case). Success stdout: `failure retirement idle=65536 twice; abort origin=0; stalled origin=1 exact; 502/timeout/failure=1; no replay`. Native build and new fixture exit 0, empty stderr, owned scratch removed; no old test/strict rerun needed for byte-identical unchanged source. No external traffic, real TLS, reload, Linux/Kiri, RSS, throughput, production scale or installed release claim. Existing toolchain declaration 1.0.11 and release/tag unchanged.
+
+```sh
+CWANG=0 wang build-bin src/Main.wang --backend native --no-plugins -o build/failure
+python3 -B scripts/FrameFailureRetirementSmoke.py build/failure/proxysss-wang
+```
+
+中文：单槽失败退役增量实测，原产品源码/超时/调度不变，原生构建与上一容量验收产物 SHA256 完全一致。第一条声明65537B只发送1B后主动中断，已扩容但源站未接受 TCP 或请求，空闲容量恢复65536B；第二条完整65537B请求源站故意不回，已有超时机制产生一次502、一次 admitted timeout/failure，精确单源站请求、无重放，再次恢复空闲65536B。无实测 RSS、吞吐、TLS 或跨端结论。
