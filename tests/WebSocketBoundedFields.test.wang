@@ -1,0 +1,42 @@
+import "../src/WebSocketHandshake.wang" as Ws;
+
+const RequestBase:string="GET /game/a HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==";
+const ResponseBase:string="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+const Protocols:string="p0,p1,p2,p3,p4,p5,p6,p7,p8,p9,p10,p11,p12,p13,p14,p15";
+fn Request(head:string)->Ws.Result{
+    const raw=(head+"\r\n\r\n").AsBytes();return Ws.Request(raw,raw.Len() as int32-4,"localhost","/game","127.0.0.1:9000");
+}
+fn Response(head:string,offer:string)->Ws.Result{
+    const raw=(head+"\r\n\r\n").AsBytes();return Ws.Response(raw,raw.Len() as int32-4,"dGhlIHNhbXBsZSBub25jZQ==",offer);
+}
+fn Repeat(part:string,count:int32)->string{
+    var result="";for i in 0..count{result+=part;}return result;
+}
+@Test
+fn ColonRichValuesAndExactProtocolBoundary(){
+    const field="X-Route: "+Repeat("a:",512)+"end";
+    const request=Request(RequestBase+"\r\n"+field+"\r\nSec-WebSocket-Protocol: "+Protocols);
+    AssertEq(request.status,101);Assert(request.wire.AsString().Contains(field+"\r\n"));AssertEq(request.protocols,Protocols);
+    const response=Response(ResponseBase+"\r\n"+field+"\r\nSec-WebSocket-Protocol: p15",Protocols);
+    AssertEq(response.status,101);Assert(response.wire.AsString().Contains(field+"\r\n"));AssertEq(response.protocols,"p15");
+    AssertEq(Response(ResponseBase+"\r\nSec-WebSocket-Protocol: p15","p0,\t p15 ").status,101);
+    AssertEq(Response(ResponseBase+"\r\nSec-WebSocket-Protocol: p15","汉,p15").status,101);
+    AssertEq(Response(ResponseBase+"\r\nSec-WebSocket-Protocol: p16",Protocols+",p16").status,101);
+    AssertEq(Request(RequestBase+"\r\nSec-WebSocket-Protocol: "+Protocols+",p16").status,400);
+    AssertEq(Response(ResponseBase+"\r\nSec-WebSocket-Protocol: p16",Protocols).status,502);
+}
+@Test
+fn ExactFieldAndDelimiterBudgets(){
+    AssertEq(Request(RequestBase+Repeat("\r\nX-A: b",95)).status,101);
+    AssertEq(Request(RequestBase+Repeat("\r\nX-A: b",96)).status,400);
+    AssertEq(Response(ResponseBase+Repeat("\r\nX-A: b",97),"").status,101);
+    AssertEq(Response(ResponseBase+Repeat("\r\nX-A: b",98),"").status,502);
+    AssertEq(Request(RequestBase.Replace("GET /game/a","GET  /game/a")).status,400);
+    AssertEq(Request(RequestBase.Replace("Connection: Upgrade","Connection: Upgrade, keep-alive, x")).status,400);
+    AssertEq(Request(RequestBase+"\r\nX-A: a\nb").status,400);
+    AssertEq(Request(RequestBase+"\r\nX-A: a\rb").status,400);
+    AssertEq(Response(ResponseBase+"\r\nX-A: a\nb","").status,502);
+    AssertEq(Response(ResponseBase+"\r\nX-A: a\rb","").status,502);
+    AssertEq(Request(RequestBase+"\r\n"+Repeat("X",128)+": a").status,101);
+    AssertEq(Request(RequestBase+"\r\n"+Repeat("X",129)+": a").status,400);
+}

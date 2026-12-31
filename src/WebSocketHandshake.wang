@@ -8,6 +8,7 @@ fn Trim(value:string)->string{
     while(a<b&&(raw[a]==32||raw[a]==9)){a+=1;}while(b>a&&(raw[b-1]==32||raw[b-1]==9)){b-=1;}return value.Substr(a,b-a);
 }
 fn Token(value:string)->bool{
+    if(value.Len()<1||value.Len()>128){return false;}
     const raw=value.AsBytes();if(raw.Len()<1||raw.Len()>128){return false;}
     for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==33||c==35||c==36||c==37||c==38||c==39||c==42||c==43||c==45||c==46||c==94||c==95||c==96||c==124||c==126)){return false;}}
     return true;
@@ -16,6 +17,7 @@ fn B64(ch:int32)->int32{
     if(ch>=65&&ch<=90){return ch-65;}if(ch>=97&&ch<=122){return ch-71;}if(ch>=48&&ch<=57){return ch+4;}if(ch==43){return 62;}if(ch==47){return 63;}return -1;
 }
 pub fn KeyValid(key:string)->bool{
+    if(key.Len()!=24){return false;}
     const raw=key.AsBytes();if(raw.Len()!=24||raw[22]!=61||raw[23]!=61){return false;}
     for i in 0..22{if(B64(raw[i])<0){return false;}}
     return B64(raw[21])%16==0;
@@ -34,7 +36,14 @@ pub fn Accept(key:string)->string{
     }
     return result;
 }
+// Bound split fan-out before allocating substrings. Input is ASCII from HeaderText.
+fn AtMostDelimiter(value:string,delimiter:int32,maximum:int32)->bool{
+    const raw=value.AsBytes();var found:int32=0;
+    for i in 0..raw.Len(){if(raw[i]==delimiter){found+=1;if(found>maximum){return false;}}}
+    return true;
+}
 fn ConnectionValid(value:string)->bool{
+    if(!AtMostDelimiter(value,44,1)){return false;}
     const parts=value.Split(",");if(parts.Len()<1||parts.Len()>2){return false;}
     var upgrade=false;var keep=false;
     for i in 0..parts.Len(){const t=Trim(parts.Get(i)).ToLower();
@@ -42,12 +51,29 @@ fn ConnectionValid(value:string)->bool{
     return upgrade;
 }
 fn ProtocolsValid(value:string)->bool{
+    if(!AtMostDelimiter(value,44,15)){return false;}
     const parts=value.Split(",");if(parts.Len()<1||parts.Len()>16){return false;}
     for i in 0..parts.Len(){const t=Trim(parts.Get(i));if(!Token(t)){return false;}for j in 0..i{if(t==Trim(parts.Get(j))){return false;}}}
     return true;
 }
 fn ProtocolOffered(offer:string,selected:string)->bool{
-    if(!Token(selected)||offer==""){return false;}const parts=offer.Split(",");for i in 0..parts.Len(){if(Trim(parts.Get(i))==selected){return true;}}return false;
+    if(!Token(selected)||offer==""){return false;}
+    // Scan in place rather than splitting even a direct caller's offer.
+    const raw=offer.AsBytes();const expected=selected.AsBytes();var start:int32=0;var i:int32=0;
+    while(i<=raw.Len()){
+        if(i==raw.Len()||raw[i]==44){
+            var a=start;var b=i;
+            while(a<b&&(raw[a]==32||raw[a]==9)){a+=1;}while(b>a&&(raw[b-1]==32||raw[b-1]==9)){b-=1;}
+            if(b-a==expected.Len()){
+                var equal=true;for j in 0..expected.Len(){if(raw[a+j]!=expected[j]){equal=false;break;}}
+                if(equal){return true;}
+            }
+            if(i==raw.Len()){break;}
+            start=i+1;
+        }
+        i+=1;
+    }
+    return false;
 }
 fn IsSpoofable(name:string)->bool{
     return name=="forwarded"||name.StartsWith("x-forwarded-")||name=="x-real-ip"||name=="true-client-ip"||name=="cf-connecting-ip"||name=="proxy"||name=="via"||name=="x-original-url"||name=="x-rewrite-url"||name=="x-http-method-override"||name=="x-method-override"||name=="x-http-method";
@@ -58,7 +84,13 @@ fn ValueValid(value:string)->bool{
 }
 fn HeaderText(raw:bytes,end:int32)->string{
     if(end<1||end>Frames.MaximumHeader||end>raw.Len()-4||raw[end]!=13||raw[end+1]!=10||raw[end+2]!=13||raw[end+3]!=10){return "";}
-    for i in 0..end{const c=raw[i];if((c<32&&c!=9&&c!=10&&c!=13)||c>126){return "";}}
+    // Require complete CRLF pairs and at most 100 line breaks before Split.
+    var i:int32=0;var breaks:int32=0;
+    while(i<end){
+        const c=raw[i];
+        if(c==13){if(i+1>=end||raw[i+1]!=10){return "";}breaks+=1;if(breaks>100){return "";}i+=2;}
+        else{if((c<32&&c!=9)||c>126){return "";}i+=1;}
+    }
     return raw.Slice(0,end).AsString();
 }
 // Exact browser Origin policy (opt-in). No wildcard, path, query,
@@ -103,15 +135,16 @@ pub fn Request(raw:bytes,end:int32,host:string,prefix:string,upstream:string)->R
 pub fn RequestWithTransport(raw:bytes,end:int32,host:string,prefix:string,upstream:string,secure:bool)->Result{
     const text=HeaderText(raw,end);if(text==""){return Empty(400);}
     const lines=text.Split("\r\n");if(lines.Len()<2||lines.Len()>101){return Empty(400);}
+    if(!AtMostDelimiter(lines.Get(0),32,2)){return Empty(400);}
     const words=lines.Get(0).Split(" ");if(words.Len()!=3||words.Get(0)!="GET"||words.Get(2)!="HTTP/1.1"){return Empty(400);}
     const target=words.Get(1);const pathEnd=Frames.TargetPathEnd(target.AsBytes());if(pathEnd<0){return Empty(400);}
     const path=target.Substr(0,pathEnd);
     var requestHost="";var key="";var offer="";var headers="";var originValue="";var seenOrigin=false;
     var connection=false;var upgrade=false;var version=false;var extension=false;
     for i in 1..lines.Len(){
-        const line=lines.Get(i);const pairs=line.Split(":");if(pairs.Len()<2){return Empty(400);}
-        const rawName=pairs.Get(0);if(!Token(rawName)){return Empty(400);}
-        const name=rawName.ToLower();const value=Trim(line.Substr((rawName.Len()+1) as int32,(line.Len()-rawName.Len()-1) as int32));if(!ValueValid(value)){return Empty(400);}
+        const line=lines.Get(i);const colon=line.IndexOf(":") as int32;if(colon<1||colon>128){return Empty(400);}
+        const rawName=line.Substr(0,colon);if(!Token(rawName)){return Empty(400);}
+        const name=rawName.ToLower();const value=Trim(line.Substr(colon+1,(line.Len()-colon-1) as int32));if(!ValueValid(value)){return Empty(400);}
         if(name=="host"){if(requestHost!=""||value==""){return Empty(400);}requestHost=value;}
         else if(name=="connection"){if(connection||!ConnectionValid(value)){return Empty(400);}connection=true;}
         else if(name=="upgrade"){if(upgrade||value.ToLower()!="websocket"){return Empty(400);}upgrade=true;}
@@ -136,9 +169,9 @@ pub fn Response(raw:bytes,end:int32,key:string,offer:string)->Result{
     const lines=text.Split("\r\n");if(lines.Len()<2||lines.Len()>101||!lines.Get(0).StartsWith("HTTP/1.1 101 ")||!ValueValid(lines.Get(0))){return Empty(502);}
     var accept="";var selected="";var headers="";var connection=false;var upgrade=false;
     for i in 1..lines.Len(){
-        const line=lines.Get(i);const pairs=line.Split(":");if(pairs.Len()<2){return Empty(502);}
-        const rawName=pairs.Get(0);if(!Token(rawName)){return Empty(502);}
-        const name=rawName.ToLower();const value=Trim(line.Substr((rawName.Len()+1) as int32,(line.Len()-rawName.Len()-1) as int32));if(!ValueValid(value)){return Empty(502);}
+        const line=lines.Get(i);const colon=line.IndexOf(":") as int32;if(colon<1||colon>128){return Empty(502);}
+        const rawName=line.Substr(0,colon);if(!Token(rawName)){return Empty(502);}
+        const name=rawName.ToLower();const value=Trim(line.Substr(colon+1,(line.Len()-colon-1) as int32));if(!ValueValid(value)){return Empty(502);}
         if(name=="connection"){if(connection||!ConnectionValid(value)){return Empty(502);}connection=true;}
         else if(name=="upgrade"){if(upgrade||value.ToLower()!="websocket"){return Empty(502);}upgrade=true;}
         else if(name=="sec-websocket-accept"){if(accept!=""||value!=Accept(key)){return Empty(502);}accept=value;}
