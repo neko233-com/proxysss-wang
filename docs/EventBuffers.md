@@ -27,3 +27,20 @@ python3 -B scripts/EventBufferSmoke.py build/lazy/proxysss-wang
 ```
 
 中文：仅 HTTP/1.1 event 槽位初始以 64KiB 数据窗口运行，合法已解析小型定长正文按精确需求扩容，超过旧缓冲边界或 chunked 保持已有流式路径；小正文仍需完整后发源站。持久连接保留本连接最高容量，仅在关闭并彻底退役后归还额外容量。当前默认和最大 32 槽；理论仅数据缓冲容量减少每槽 212996B、总约 6.50MiB，非实测 RSS 或吞吐结论。Mac ARM64 官方 Wang 1.1.0 严格 54/3/0、Source/WBC/Native 各3/3；TLS 仅严格源码 268/15/0。实际普通 HTTP 回环：65537B 缓冲与流水线、262145B 流式、65537B 返回，四个源站请求精确摘要无重放。无真实 TLS、Linux/Kiri、全平台、生产规模或性能验收；现有工具链声明 1.0.11 未迁移。
+
+## Opt-in measured frame data capacity and two-slot fairness
+
+The ordinary `metrics ...` line is unchanged. With existing `--metrics-ms` enabled (1000–60000ms), the event owner also emits a separate fixed `frame_capacity scope=global slot_capacity=... active_slots=... idle_slots=... active_frame_data_bytes=... idle_frame_data_bytes=... total_frame_data_bytes=...` line at the same periodic cadence and terminal drain. This is the actual sum of each owned `frame.data.Len()`, including the stored header portion of a grown buffer. It is **not** a count of body bytes, RSS, allocator capacity, transient grow-copy memory, or relay/carry/output buffers. Default metrics disabled: no additional scan. Reload uses one global shared slot array, so this line is global, not attributed to an old configuration generation. The existing request/admission/response metrics line and rotating scheduler are unchanged.
+
+Actual official Wang 1.1.0 macOS ARM64, compiler SHA256 `c91f029a0c06ccb59a06b695a1cb67923c8db8f04a6536876f4df45727f9c72c`, CWANG=0, empty PATH, one owner, exact base `3349d9d7ab05a6903d07620a9162e76f077cc488`. Gateway Git `da626682cb397221c8b462f5dbb656003058738e`, independent native-peer script Git `1bf16e603862c1ba09fc71afc7fa33cc89ba9aec`. Strict plain 239 functions/13 modules/0 diagnostics; strict TLS source only 269/15/0; native plain Main built 13 modules, plugins off, SHA256 `e3f16d019a1bc7d09e1c8b34efd340a683252b5471276567408c1ba56e186050`.
+
+Actual two-slot plain loopback fixture (ephemeral literal 127.0.0.1): one held 65537-byte incomplete small-body request, one fast origin request occupied the second slot, a third request stayed queued with no origin dispatch while both were active. The real capacity gauge measured **131155 bytes active** (65537-byte held body + exact 82-byte header + second 65536-byte frame) and **131072 bytes idle** after both slots retired. Releasing the fast origin allowed the queued request before completing the held request. Legacy metrics matched requests/admitted/completed=3, failures/rejected/limited=0, exact request-body 65537 bytes, completed response-body 6 bytes, status2xx=3, peak/capacity=2, active=0. Three actual origin request records in fast/queued/held order and exact SHA256 body, no replay. Exact stdout: `frame capacity active=131155 idle=131072; 2-slot cap; fast/queued/held exact; admitted=completed=3`. All four commands exit 0, empty stderr, owned scratch cleaned. No historical tests repeated. This is measured data-buffer length/functional fairness only, not measured RSS, scheduling throughput or production connection scale. TLS check source only; no TLS/reload runtime, Linux/Kiri, external traffic, or installed release claim. Existing toolchain declaration 1.0.11 and historical release unchanged.
+
+```sh
+CWANG=0 wang check src/Main.wang --ownership --json
+CWANG=0 wang check src/MainTlsEvent.wang --ownership --json
+CWANG=0 wang build-bin src/Main.wang --backend native --no-plugins -o build/capacity
+python3 -B scripts/FrameCapacitySmoke.py build/capacity/proxysss-wang
+```
+
+中文：开启已有 `--metrics-ms` 后才增加独立全局 `frame_capacity` 指标，原 metrics 文本、调度和默认开销不变。实际双槽回环测得两个活动帧的数据容量 131155B（包含已扩容帧 82B 头部），退役后两个空闲帧 131072B。慢请求未完成时快速请求及其后的排队请求先完成，第三请求未超槽位限制；原指标请求/准入/完成均为 3，失败为 0，源站顺序及字节摘要准确，无重放。仅 Mac 官方 Wang 1.1.0 普通 HTTP 实测；TLS 仅源码检查，不是 RSS、生产吞吐或跨平台测量。

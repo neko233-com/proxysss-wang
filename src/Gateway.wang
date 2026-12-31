@@ -502,6 +502,20 @@ fn DrainNameValid(name:string)->bool{
     return true;
 }
 fn NewSlots(capacity:int32)->List<Slot>{const slots:List<Slot> = List.New();for i in 0..capacity{slots.Push(new Slot{generation:0,frame:Frames.NewEvent(),routeIndex:0,originIndex:0,slotIndex:i,relay:Chunks.New(),chunkRequest:false,chunkResponse:false,chunkCounted:0,carry:Bytes.New(Frames.MaximumHeader+4),carryLength:0,requests:0,requestRemaining:0,responseRemaining:0,healthToken:0,activeProbeEpoch:0,admitted:false,admittedAt:0,responseStatus:0,responseBytes:0,persistent:false,buffered:false,client:-1,origin:-1,originUses:0,originReusable:false,phase:0,head:false,deadline:0,exchangeDeadline:0,pollHandle:0,pollInterest:0,logId:0,logAt:0,logStatus:0,logReason:""});}return slots;}
+// Optional measurement of owned frame data capacity, not RSS, allocator
+// high-water, other buffers or active body bytes. The global slot owner
+// samples only at the existing configured metrics cadence.
+fn EmitFrameCapacity(slots:ReadOnlyList<Slot>){
+    var active:int32=0;var idle:int32=0;var activeBytes:int64=0;var idleBytes:int64=0;
+    for i in 0..slots.Len(){
+        const slot=slots.Get(i);const bytes=slot.frame.data.Len() as int64;
+        if(slot.phase==0){idle+=1;idleBytes+=bytes;}else{active+=1;activeBytes+=bytes;}
+    }
+    Sys.OsStdioWrite("stderr","frame_capacity scope=global slot_capacity="+ToString(slots.Len())+
+        " active_slots="+ToString(active)+" idle_slots="+ToString(idle)+
+        " active_frame_data_bytes="+ToString(activeBytes)+" idle_frame_data_bytes="+ToString(idleBytes)+
+        " total_frame_data_bytes="+ToString(activeBytes+idleBytes)+"\n");
+}
 fn Run(listener:int64,config:Gateway,provider:Transport.Provider,capacity:int32,bound:string){
     const slots:List<Slot> = NewSlots(capacity);
     const pollCount=capacity+1+config.probes.Len() as int32;const table=new Readiness{data:Bytes.New(pollCount*16)};
@@ -525,7 +539,7 @@ fn Run(listener:int64,config:Gateway,provider:Transport.Provider,capacity:int32,
         if(config.draining&&tick>=drainDeadline){
             var forced:int32=0;for j in 0..capacity{const slot=slots.Get(j);if(slot.phase!=0){forced+=1;if(config.observe){slot.logReason="forced_drain";}slot.Finish(config,provider);}}
             config.ClosePools();if(secure){provider.Shutdown();}
-            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);}if(config.observe){config.EmitReadiness(0,capacity,tick,true);}
+            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);EmitFrameCapacity(slots);}if(config.observe){config.EmitReadiness(0,capacity,tick,true);}
             Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
         }
         var free=false;var active:int32=0;var nearest=config.Sweep(tick);
@@ -546,12 +560,12 @@ fn Run(listener:int64,config:Gateway,provider:Transport.Provider,capacity:int32,
         if(config.observe){config.EmitReadiness(active,capacity,tick,false);}
         if(config.draining&&active==0){
             config.ClosePools();if(secure){provider.Shutdown();}
-            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);}if(config.observe){config.EmitReadiness(0,capacity,tick,true);}
+            if(config.metricsMs>0){config.EmitMetrics(0,peak,capacity);EmitFrameCapacity(slots);}if(config.observe){config.EmitReadiness(0,capacity,tick,true);}
             Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;
         }
         if(config.draining){nearest=Math.Imin(nearest,drainDeadline);}
         else if(config.drainFile!=""){nearest=Math.Imin(nearest,nextDrainCheck);}
-        if(config.metricsMs>0){if(tick>=nextMetrics){config.EmitMetrics(active,peak,capacity);nextMetrics=tick+config.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        if(config.metricsMs>0){if(tick>=nextMetrics){config.EmitMetrics(active,peak,capacity);EmitFrameCapacity(slots);nextMetrics=tick+config.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         if(!config.draining&&free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
         const result=Net.TcpPoll(window,0,pollCount,wait);
@@ -641,7 +655,7 @@ class ReloadRunner{
         }
         if(current.draining&&tick>=drainDeadline){
             var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.phase!=0){forced+=1;const pinned=self.generations.Get(ConfigIndex(slot.generation,current.version,self.generations.Len()as int32));if(pinned.observe){slot.logReason="forced_drain";}slot.Finish(pinned,provider);}}
-            for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}if(current.observe){current.EmitReadiness(0,capacity,tick,true);}Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
+            for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}if(current.metricsMs>0){EmitFrameCapacity(slots);}if(current.observe){current.EmitReadiness(0,capacity,tick,true);}Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
         }
         if(!current.draining&&self.generations.Len()==1&&tick>=nextReload){
             const candidate=state.Poll(path,current.version,bound,poolCapacity,current.metricsMs,current.observe,current.drainFile,current.drainMs,threshold,cooldown,probePath,probeMs,tick);nextReload=tick+500;
@@ -667,9 +681,9 @@ class ReloadRunner{
             table.Set(capacity+1+i,handle,interest);
         }}
         if(live.observe){live.EmitReadiness(active,capacity,tick,false);}
-        if(live.draining&&active==0){for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}if(live.observe){live.EmitReadiness(0,capacity,tick,true);}Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
+        if(live.draining&&active==0){for i in 0..self.generations.Len(){self.generations.Get(i).ClosePools();}if(live.metricsMs>0){EmitFrameCapacity(slots);}if(live.observe){live.EmitReadiness(0,capacity,tick,true);}Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
         if(live.draining){nearest=Math.Imin(nearest,drainDeadline);}else{if(live.drainFile!=""){nearest=Math.Imin(nearest,nextDrain);}if(self.generations.Len()==1){nearest=Math.Imin(nearest,nextReload);}}
-        if(live.metricsMs>0){if(tick>=nextMetrics){Sys.OsStdioWrite("stderr","reload metrics version="+ToString(live.version)+"\n");live.EmitMetrics(liveActive,peak,capacity);nextMetrics=tick+live.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        if(live.metricsMs>0){if(tick>=nextMetrics){Sys.OsStdioWrite("stderr","reload metrics version="+ToString(live.version)+"\n");live.EmitMetrics(liveActive,peak,capacity);EmitFrameCapacity(slots);nextMetrics=tick+live.metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         if(!live.draining&&free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000))as int32;
         if(Net.TcpPoll(table.data,0,pollCount,wait)<0){Fail("reload readiness wait failed");return;}
