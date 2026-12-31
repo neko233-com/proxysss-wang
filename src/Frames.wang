@@ -15,6 +15,7 @@ const MaximumHeaders:int32=100;
 class Rule { name:bytes; kind:int32; }
 class Span { start:int32; end:int32; colon:int32; valueStart:int32; valueEnd:int32; kind:int32; skip:bool; }
 pub class Frame {
+    private EventBuffer:bool;
     data:bytes;
     output:bytes;
     headers:List<Span>;
@@ -144,6 +145,29 @@ pub class Frame {
     pub fn Encode(request:bool,upstream:bytes,forwardedProto:bytes)->bool{return self.EncodeMode(request,upstream,forwardedProto,false);}
 
     // Step result: 1 complete, 0 positive progress, -1 would block, -2 error/EOF.
+    // Event frames begin with one fixed streaming window. A syntactically
+    // valid buffered (not chunked or large-streaming) message may reserve
+    // its exact checked extent once, preserving every already read byte.
+    fn EnsureBufferedBodyCapacity()->bool{
+        if(self.bodyOffset<0||self.bodyOffset>MaximumHeader+4||self.bodyLength<0||self.bodyLength>MaximumBody||
+            self.used<0||self.used>self.data.Len()){return false;}
+        const target=self.bodyOffset+self.bodyLength;
+        if(target<=self.data.Len()){return true;}
+        if(!self.EventBuffer||target>BufferSize||self.used>target){return false;}
+        const grown=Bytes.New(target);
+        for i in 0..self.used{grown[i]=self.data[i];}
+        self.data=grown;
+        return true;
+    }
+    // Only the serial slot owner calls this after closing/retiring both
+    // endpoints. Active and persistent exchanges retain their high-water
+    // buffer, avoiding repeated allocation on successive messages.
+    pub fn ReleaseRetiredEventBuffer(){
+        if(!self.EventBuffer){return;}
+        if(self.data.Len()>StreamWindow){self.data=Bytes.New(StreamWindow);}
+        self.StartRead(true,false);self.count=0;self.bodyOffset=0;self.bodyLength=0;
+        self.length=0;self.outLength=0;self.headSent=0;self.bodySent=0;
+    }
     pub fn StartRead(request:bool,headResponse:bool){self.used=0;self.scanStart=0;self.parsed=false;self.head=false;self.connectionClose=false;self.chunked=false;self.trailerMask=0;self.readRequest=request;self.readHead=headResponse;}
     pub fn ResumeRequest(carry:bytes,count:int32)->bool{
         if(count<0||count>MaximumHeader+4||count>carry.Len()){return false;}
@@ -152,7 +176,10 @@ pub class Frame {
     pub fn InspectRead()->int32{
         if(!self.parsed){
             const end=HeadEnd(self.data,self.scanStart,self.used);
-            if(end>=0){if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;}
+            if(end>=0){
+                if(!self.Parse(end,self.readRequest,self.readHead)){return -2;}self.parsed=true;
+                if(!self.chunked&&self.bodyLength<=MaximumBody&&!self.EnsureBufferedBodyCapacity()){return -2;}
+            }
             else{self.scanStart=Math.Imax(0,self.used-3) as int32;if(self.used>=MaximumHeader+4){return -2;}}
         }
         // Large messages hand off the parsed header and currently received prefix;
@@ -166,7 +193,7 @@ pub class Frame {
     }
     pub fn ReadStep(conn:int64)->int32{
         const buffered=self.InspectRead();if(buffered!=0){return buffered;}
-        var allowed=MaximumHeader+4-self.used;if(self.parsed){allowed=self.bodyOffset+self.bodyLength-self.used;}
+        const allowed=self.ReadAllowance();
         if(allowed<=0){return -2;}
         const amount=Math.Imin(allowed,StreamWindow) as int32;
         const n=Net.TryTcpRecvInto(conn,self.data,self.used,amount);if(n==-1){return -1;}if(n<=0){return -2;}
@@ -175,7 +202,13 @@ pub class Frame {
     // Transport-provider lane: inspect buffered bytes, compute exact receive
     // allowance, and commit a checked plaintext window through frame ownership.
     pub fn ReadAllowance()->int32{
-        var allowed=MaximumHeader+4-self.used;if(self.parsed){allowed=self.bodyOffset+self.bodyLength-self.used;}return allowed;
+        if(self.used<0||self.used>self.data.Len()){return 0;}
+        var limit=MaximumHeader+4;
+        if(self.parsed){
+            if(self.chunked||self.bodyOffset<0||self.bodyOffset>MaximumHeader+4||self.bodyLength<0||self.bodyLength>MaximumBody){return 0;}
+            limit=self.bodyOffset+self.bodyLength;
+        }
+        return Math.Imax(0,Math.Imin(limit-self.used,self.data.Len()-self.used)) as int32;
     }
     pub fn AcceptInput(source:bytes,count:int32)->int32{
         if(count<=0||count>self.ReadAllowance()||!self.CopyInput(source,self.used,count)){return -2;}
@@ -185,7 +218,9 @@ pub class Frame {
     // The previous fragment has already been completely sent before reuse.
     pub fn ReadChunk(conn:int64,remaining:int32)->int32{
         if(remaining<=0){return -2;}
-        return Net.TryTcpRecvInto(conn,self.data,0,Math.Imin(StreamWindow,remaining));
+        const amount=Math.Imin(StreamWindow,remaining) as int32;
+        if(amount>self.data.Len()){return -2;}
+        return Net.TryTcpRecvInto(conn,self.data,0,amount);
     }
     pub fn StartChunk(count:int32){self.outLength=0;self.headSent=0;self.bodySent=0;self.bodyOffset=0;self.bodyLength=count;}
     pub fn StartWriteMode(request:bool,upstream:bytes,forwardedProto:bytes,persistent:bool)->bool{
@@ -241,10 +276,12 @@ pub class Frame {
         return self.Parse(end,request,headResponse);
     }
 }
-pub fn New()->Frame{return NewSized(BufferSize,MaximumHeader+512);}
+pub fn New()->Frame{return NewSized(BufferSize,MaximumHeader+512,false);}
+// Event HTTP1 uses one window until a checked buffered message needs more.
+pub fn NewEvent()->Frame{return NewSized(StreamWindow,MaximumHeader+512,true);}
 // Active HEAD probes parse only one bounded response header, never a body.
-pub fn NewHeaderOnly()->Frame{return NewSized(MaximumHeader+4,1);}
-fn NewSized(dataSize:int32,outputSize:int32)->Frame {
+pub fn NewHeaderOnly()->Frame{return NewSized(MaximumHeader+4,1,false);}
+fn NewSized(dataSize:int32,outputSize:int32,eventBuffer:bool)->Frame {
     const spans:List<Span> =List.New();for i in 0..MaximumHeaders{spans.Push(new Span{start:0,end:0,colon:0,valueStart:0,valueEnd:0,kind:0,skip:false});}
     const rules:List<Rule> =List.New();
     rules.Push(new Rule{name:b"host",kind:1});rules.Push(new Rule{name:b"content-length",kind:2});
@@ -253,7 +290,7 @@ fn NewSized(dataSize:int32,outputSize:int32)->Frame {
     rules.Push(new Rule{name:b"keep-alive",kind:5});rules.Push(new Rule{name:b"proxy-connection",kind:5});rules.Push(new Rule{name:b"proxy-authorization",kind:5});rules.Push(new Rule{name:b"proxy-authenticate",kind:5});rules.Push(new Rule{name:b"te",kind:5});rules.Push(new Rule{name:b"trailer",kind:9});
     rules.Push(new Rule{name:b"forwarded",kind:6});rules.Push(new Rule{name:b"x-real-ip",kind:6});rules.Push(new Rule{name:b"true-client-ip",kind:6});rules.Push(new Rule{name:b"cf-connecting-ip",kind:6});rules.Push(new Rule{name:b"proxy",kind:6});rules.Push(new Rule{name:b"via",kind:6});rules.Push(new Rule{name:b"x-original-url",kind:6});rules.Push(new Rule{name:b"x-rewrite-url",kind:6});rules.Push(new Rule{name:b"x-http-method-override",kind:6});rules.Push(new Rule{name:b"x-method-override",kind:6});rules.Push(new Rule{name:b"x-http-method",kind:6});rules.Push(new Rule{name:b"x-forwarded-",kind:7});
     const methods:List<bytes> =List.New();methods.Push(b"GET");methods.Push(b"HEAD");methods.Push(b"POST");methods.Push(b"PUT");methods.Push(b"PATCH");methods.Push(b"DELETE");methods.Push(b"OPTIONS");
-    return new Frame{data:Bytes.New(dataSize),output:Bytes.New(outputSize),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,connectionClose:false,chunked:false,trailerMask:0,status:0,outLength:0,used:0,scanStart:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n",persistentHeaders:b"Connection: keep-alive\r\n\r\n",closeToken:b"close",chunkToken:b"chunked"};
+    return new Frame{EventBuffer:eventBuffer,data:Bytes.New(dataSize),output:Bytes.New(outputSize),headers:spans,rules:rules,methods:methods,count:0,firstEnd:0,bodyOffset:0,bodyLength:0,length:0,pathStart:0,pathEnd:0,hostIndex:-1,head:false,connectionClose:false,chunked:false,trailerMask:0,status:0,outLength:0,used:0,scanStart:0,parsed:false,readRequest:false,readHead:false,headSent:0,bodySent:0,httpVersion:b"HTTP/1.1",hostPrefix:b"Host: ",forwardedHost:b"\r\nX-Forwarded-Host: ",finalHeaders:b"Connection: close\r\n\r\n",persistentHeaders:b"Connection: keep-alive\r\n\r\n",closeToken:b"close",chunkToken:b"chunked"};
 }
 fn Lower(value:int32)->int32{if(value>=65 && value<=90){return value+32;}return value;}
 fn AlphaNum(value:int32)->bool{return (value>=48 && value<=57)||(value>=65 && value<=90)||(value>=97 && value<=122);}
