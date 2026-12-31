@@ -110,3 +110,29 @@ Native executable SHA-256:
 
 - `ready-out/proxysss-wang`: `03e1b956da247f6a1ce75e5513f103a4dda36b539a4a0e7e9f9a0851e7e5efee`
 - `portable-out/proxysss-wang`: `a1b73472f32e6d4af2f701e8404ebff016a37c31904e6f8fb6b41ae7a01acece`
+
+## Opt-in lazy raw tunnel data windows (Linux x86_64 scoped actual)
+
+The default fixed-window profile and previous configuration report remain unchanged. Raw portable and persistent entrypoints accept explicit `--lazy-windows 1` (default/explicit 0 is fixed). No change to connection, readiness, lifetime or idle-timeout caps. This option is **raw TCP tunnel only**; WebSocket/WSS continue using the existing fixed `Tunnel.NewSlot`/`NewWindow` factories and are not requalified here.
+
+An optional slot starts with two zero-length owned payload arrays. Before the first eligible receive attempt in each direction, the owner allocates its final 65536-byte window and calls the existing nonblocking receive directly into it. A first spurious EAGAIN or EOF may also reserve storage. No shared scratch, new payload copy or per-segment reallocation. Cursor Clear, send pending, half-close/FIN and interest handling retain existing behavior. Only the raw owner observes inactive and both windows empty after portable Update or persistent Sync, then releases extra payload storage. Existing ordinary Close and public Window/Slot field shapes are unchanged; explicit inactive release refuses pending data. Persistent owner failure/forced shutdown closes registration ownership before sockets/storage. Existing public direct Window construction remains supported; previously invalid zero-length storage can now grow before an operation, valid small direct Load stays bounded. Internal raw `TunnelLaunch.Launch` configuration gains `lazyWindows`; the two in-repository consumers use Prepare. External code constructing that configuration literal directly should add `lazyWindows:false` to preserve fixed behavior. This is not a blanket public class-shape compatibility claim.
+
+Config-only default report still gives the existing `preallocated_window_payload_bytes` at fixed ceiling. Lazy report explicitly gives preallocated 0, `lazy_windows:true` and `maximum_window_payload_bytes` at the same old cap (portable32 =4194304, persistent127 =16646144 payload bytes). These are virtual config limits, not actual 32/127 allocated or network-tested sessions. With existing metrics enabled and lazy opt-in, separate global `tunnel_window_capacity` reports actual owned array lengths active/idle/total and maximum ceiling; no default extra gauge scan or change to old tunnel metrics. Capacity excludes pending-byte count, object overhead, kernel buffers, allocator retention and RSS. No throughput or backpressure-saturation benchmark.
+
+Actual official Wang 1.1.0 Linux x86_64 SHA256 `63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc`, preexisting isolated cloud compiler (no download, no Mac/Kiri), explicit CWANG=0, empty PATH, one worker, exact base `b2fc685729e925f786b38ee377ef3f5c75263a74`. Tunnel Git `80bd74a0159831365da540c8bbb4044b23dac853`, Launch `d9c6643f8a9a368ec88f5dc890b58e4b46fbcd9a`, portable `afbe07116bb2b49fd642a48408bb026eee32c057`, persistent `9814347d9f4e470152b0c48c1ab276fc96a73c55`, selected test `f481e05400fde0861af7085eb78e677cbe90ef6a`, real fixture `009c73bf0d06c88afc699d511afdf734f8d26d3c`. Nine staged input hashes exact.
+
+Strict selected 50 functions/2 modules/0 diagnostics. Two new selected tests passed each Source/WBC/Native (6 actual executions, no failures/skipped/unsupported), including direct public construction with small valid existing storage, additive empty growth and pending-release refusal. Strict portable 82/6/0 and persistent 85/6/0. Both six-module native builds succeeded with plugins off: portable SHA256 `99acc66d5f4834517d5f87dbff98d349e09f2769e2b57f6c0be1308c4260aae4`, persistent SHA256 `dee759d31f5a1a395221212831e535e181d07bc4855a50a4c260efcb0d9dfe18`.
+
+Each actual native raw driver ran exactly one synthetic one-slot loopback exchange, independently checking config default/fixed ceiling, lazy startup0/ceiling, invalid flag/over-cap refusal (virtual max only), startup measured0, one-direction active measured65536, retired measured0. Five exact binary bytes each direction, client FIN propagated only after upstream send, reverse bytes then origin FIN propagated, exact old counters accepted=connected=1, failures=timeouts=0, peer_eof=2, sent_up=sent_down=5 and peak/capacity=1. Both stdout results: `portable lazy raw windows: startup=0 active=65536 retired=0; exact FIN both directions; cap=32 config only` and the corresponding persistent line with cap127. All ten parent commands exit0, empty stderr, owned scratch removed. No old suite, actual WS/WSS/TLS, other platform, independent installed consumer, external traffic or sustained throughput/RSS claim. Existing 1.0.11 declared toolchain, version and historical release unchanged.
+
+```sh
+CWANG=0 wang test tests/TunnelLazyWindows.test.wang --strict --jobs 1
+CWANG=0 wang test tests/TunnelLazyWindows.test.wang --strict --jobs 1 --wbc
+CWANG=0 wang test tests/TunnelLazyWindows.test.wang --strict --jobs 1 --native
+CWANG=0 wang build-bin src/MainTunnel.wang --backend native --no-plugins -o build/portable
+CWANG=0 wang build-bin src/MainTunnelReady.wang --backend native --no-plugins -o build/persistent
+python3 -B scripts/TunnelLazySmoke.py build/portable/proxysss-wang portable
+python3 -B scripts/TunnelLazySmoke.py build/persistent/proxysss-wang persistent
+```
+
+中文：原始 TCP 的可选 `--lazy-windows 1` 保持默认固定窗口和 WS/WSS 行为，首次有效读取尝试前直接分配最终64KiB数据窗口（EAGAIN/EOF 也可能分配），不经共享暂存或额外复制；独立所有者在套接字退役并确认无待发数据后才释放。单槽实际 Linux x86_64 两种原生驱动均测得启动0、单向活动65536、退役0，双向各5字节及 FIN 精确；32/127 仅配置算术，未真实分配并发规模。旧 Window/Slot 构造字段不变；直接构造内部 Launch 配置的调用方须补 lazyWindows:false 保持默认。无 RSS、吞吐、实际背压饱和、TLS/WS/WSS 或跨端结论。

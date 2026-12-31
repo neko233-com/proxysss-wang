@@ -1,4 +1,5 @@
-// Fixed-route raw TCP tunnel. Two fixed reusable windows per slot.
+// Fixed-route raw TCP tunnel. Two bounded reusable windows per slot.
+// Optional raw-only policy allocates owned storage before its first read.
 @Version("1")
 pub const WindowBytes:int32=65536;
 const MaximumCount:int64=9223372036854775807;
@@ -31,14 +32,29 @@ pub class Window {
     count:int32;
     pub fn Empty()->bool{return self.offset==self.count;}
     pub fn Clear(){self.offset=0;self.count=0;}
+    fn EnsureStorage(required:int32)->bool{
+        if(required<0||required>WindowBytes){return false;}
+        if(self.data.Len()>=required){return true;}
+        if(self.data.Len()!=0){return false;}
+        self.data=Bytes.New(WindowBytes);
+        return true;
+    }
+    fn ReleaseEmptyStorage(){
+        if(self.Empty()&&self.data.Len()!=0){self.data=Bytes.New(0);}
+    }
     pub fn Load(source:bytes,offset:int32,length:int32)->bool{
         if(offset<0||length<0||length>WindowBytes||offset>source.Len()-length||!self.Empty()){return false;}
+        if(!self.EnsureStorage(length)){return false;}
         self.Clear();for i in 0..length{self.data[i]=source[offset+i];}self.count=length;return true;
     }
     // Never overwrite unsent bytes; caller holds sole window ownership.
     pub fn Read(socket:int64)->int32{
         if(!self.Empty()){return -2;}
-        self.Clear();const n=Net.TryTcpRecvInto(socket,self.data,0,WindowBytes);
+        // A zero-length owned window from the optional raw policy grows
+        // directly before its first receive attempt (including EAGAIN/EOF).
+        // No shared scratch, payload copy or per-segment reallocations.
+        self.Clear();if(!self.EnsureStorage(WindowBytes)){return -2;}
+        const n=Net.TryTcpRecvInto(socket,self.data,0,WindowBytes);
         if(n>0){self.count=n;}return n;
     }
     pub fn Write(socket:int64)->int32{
@@ -47,7 +63,11 @@ pub class Window {
         if(n>0){self.offset+=n;if(self.Empty()){self.Clear();}}return n;
     }
 }
-pub fn NewWindow()->Window{return new Window{data:Bytes.New(WindowBytes),offset:0,count:0};}
+fn NewWindowPolicy(lazy:bool)->Window{
+    var size=WindowBytes;if(lazy){size=0;}
+    return new Window{data:Bytes.New(size),offset:0,count:0};
+}
+pub fn NewWindow()->Window{return NewWindowPolicy(false);}
 pub class Readiness {
     data:bytes;
     pub fn Set(index:int32,handle:int64,interest:int32){
@@ -103,6 +123,16 @@ pub class Slot {
         if(self.client>0){Net.Close(self.client);self.client=-1;}
         if(self.origin>0){Net.Close(self.origin);self.origin=-1;}
         self.upper.Clear();self.lower.Clear();self.ResetHalves();self.phase=0;
+    }
+    // The explicit lazy raw owner calls this after observing an inactive
+    // slot and retiring its registrations. Never discard pending data.
+    // Ordinary Close and both public class field shapes remain unchanged.
+    pub fn ReleaseRetiredLazyWindows()->bool{
+        if(self.Active()||!self.upper.Empty()||!self.lower.Empty()){return false;}
+        self.upper.ReleaseEmptyStorage();self.lower.ReleaseEmptyStorage();return true;
+    }
+    pub fn CloseWithWindowPolicy(lazy:bool){
+        self.Close();if(lazy){self.ReleaseRetiredLazyWindows();}
     }
     fn Fail(counters:Counters){counters.CountFailure();self.Close();}
     fn Connect(now:int64,counters:Counters){
@@ -184,4 +214,22 @@ pub class Slot {
         if(changed/2==1){table.Set(index+1,self.originPoll,self.originInterest);}
     }
 }
-pub fn NewSlot()->Slot{return new Slot{client:-1,origin:-1,phase:0,clientEof:false,originEof:false,clientWriteClosed:false,originWriteClosed:false,upper:NewWindow(),lower:NewWindow(),deadline:0,lifetime:0,idleMs:0,clientPoll:0,originPoll:0,clientInterest:0,originInterest:0};}
+fn NewSlotPolicy(lazy:bool)->Slot{return new Slot{client:-1,origin:-1,phase:0,clientEof:false,originEof:false,clientWriteClosed:false,originWriteClosed:false,upper:NewWindowPolicy(lazy),lower:NewWindowPolicy(lazy),deadline:0,lifetime:0,idleMs:0,clientPoll:0,originPoll:0,clientInterest:0,originInterest:0};}
+pub fn NewSlot()->Slot{return NewSlotPolicy(false);}
+pub fn NewLazySlot()->Slot{return NewSlotPolicy(true);}
+
+// Only the explicit lazy raw tunnel policy emits this opt-in gauge. It
+// measures owned byte-array lengths, not pending bytes, allocator or RSS.
+pub fn EmitLazyWindowCapacity(slots:ReadOnlyList<Slot>){
+    var active:int32=0;var idle:int32=0;var activeBytes:int64=0;var idleBytes:int64=0;
+    for i in 0..slots.Len(){
+        const slot=slots.Get(i);
+        const size=(slot.upper.data.Len() as int64)+(slot.lower.data.Len() as int64);
+        if(slot.Active()){active+=1;activeBytes+=size;}else{idle+=1;idleBytes+=size;}
+    }
+    const ceiling=(slots.Len() as int64)*2*(WindowBytes as int64);
+    Sys.OsStdioWrite("stderr","tunnel_window_capacity scope=global slot_capacity="+ToString(slots.Len())+
+        " active_slots="+ToString(active)+" idle_slots="+ToString(idle)+
+        " active_window_payload_bytes="+ToString(activeBytes)+" idle_window_payload_bytes="+ToString(idleBytes)+
+        " total_window_payload_bytes="+ToString(activeBytes+idleBytes)+" maximum_window_payload_bytes="+ToString(ceiling)+"\n");
+}

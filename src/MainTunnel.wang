@@ -1,8 +1,8 @@
 // Explicit fixed-origin loopback TCP tunnel; portable batch poll default.
 import "Tunnel.wang" as Tunnel;
 import "TunnelLaunch.wang" as Launch;
-fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,maxMs:int64,metricsMs:int64,drainFile:string,drainMs:int64){
-    const slots:List<Tunnel.Slot> = List.New();for i in 0..capacity{slots.Push(Tunnel.NewSlot());}
+fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,maxMs:int64,metricsMs:int64,drainFile:string,drainMs:int64,lazyWindows:bool){
+    const slots:List<Tunnel.Slot> = List.New();for i in 0..capacity{if(lazyWindows){slots.Push(Tunnel.NewLazySlot());}else{slots.Push(Tunnel.NewSlot());}}
     const table=Tunnel.NewReadiness(capacity*2+1);const counters=Tunnel.NewCounters();
     Net.TcpSetNonblocking(listener,true);var listenerEnabled=false;var cursor:int32=0;
     var draining=false;var nextDrain:int64=0;var drainDeadline:int64=0;var nextMetrics=Time.NowUs()/1000+metricsMs;
@@ -19,8 +19,8 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
             }else{nextDrain=tick+100;}
         }
         if(draining&&tick>=drainDeadline){
-            var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.Active()){forced+=1;slot.Close();}}
-            counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
+            var forced:int32=0;for i in 0..capacity{const slot=slots.Get(i);if(slot.Active()){forced+=1;slot.CloseWithWindowPolicy(lazyWindows);}}
+            counters.Emit(0,capacity);if(lazyWindows&&metricsMs>0){Tunnel.EmitLazyWindowCapacity(slots);}Sys.OsStdioWrite("stderr","drain complete forced="+ToString(forced)+"\n");return;
         }
         // deadlineBound is a conservative lower bound on all active deadlines.
         // Progress may move a deadline later; a due sweep recomputes it. New
@@ -33,22 +33,22 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
                 if(slot.Active()){
                     if(tick>=slot.Deadline()){
                         slot.Step(0,0,tick,counters);slot.Update(table,i*2+1);
-                        if(!slot.Active()){active-=1;}
+                        if(!slot.Active()){active-=1;if(lazyWindows){slot.ReleaseRetiredLazyWindows();}}
                     }
                     if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}
                 }
             }
         }
         var nearest=deadlineBound;
-        if(draining&&active==0){counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
+        if(draining&&active==0){counters.Emit(0,capacity);if(lazyWindows&&metricsMs>0){Tunnel.EmitLazyWindowCapacity(slots);}Sys.OsStdioWrite("stderr","drain complete forced=0\n");return;}
         if(draining){nearest=Math.Imin(nearest,drainDeadline);}else if(drainFile!=""){nearest=Math.Imin(nearest,nextDrain);}
-        if(metricsMs>0){if(tick>=nextMetrics){counters.Emit(active,capacity);Sys.OsStdioWrite("stderr","tunnel_dispatch polls="+ToString(polls)+" ready_steps="+ToString(readySteps)+" deadline_sweeps="+ToString(deadlineSweeps)+"\n");nextMetrics=tick+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
+        if(metricsMs>0){if(tick>=nextMetrics){counters.Emit(active,capacity);if(lazyWindows){Tunnel.EmitLazyWindowCapacity(slots);}Sys.OsStdioWrite("stderr","tunnel_dispatch polls="+ToString(polls)+" ready_steps="+ToString(readySteps)+" deadline_sweeps="+ToString(deadlineSweeps)+"\n");nextMetrics=tick+metricsMs;}nearest=Math.Imin(nearest,nextMetrics);}
         const free=active<capacity;
         if(!draining&&free!=listenerEnabled){if(free){table.Set(0,listener,1);}else{table.Set(0,0,0);}listenerEnabled=free;}
         const wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
         if(metricsMs>0){polls+=1;}
         if(Net.TcpPoll(table.data,0,capacity*2+1,wait)<0){
-            for i in 0..capacity{slots.Get(i).Close();}if(!draining){Net.Close(listener);}Launch.Fail("readiness wait failed");return;
+            for i in 0..capacity{slots.Get(i).CloseWithWindowPolicy(lazyWindows);}if(!draining){Net.Close(listener);}Launch.Fail("readiness wait failed");return;
         }
         const now=Time.NowUs()/1000;
         for j in 0..capacity{
@@ -60,20 +60,20 @@ fn Run(listener:int64,bound:string,upstream:string,capacity:int32,idleMs:int64,m
                 if(slot.Active()){
                     if(metricsMs>0){readySteps+=1;}
                     slot.Step(cr,or,now,counters);slot.Update(table,i*2+1);
-                    if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}else{active-=1;}
+                    if(slot.Active()){deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}else{active-=1;if(lazyWindows){slot.ReleaseRetiredLazyWindows();}}
                 }
             }
         }
         cursor=(cursor+1)%capacity;const lr=table.Ready(0);
-        if(!draining&&lr>=4){for i in 0..capacity{slots.Get(i).Close();}Net.Close(listener);Launch.Fail("listener readiness failed");return;}
+        if(!draining&&lr>=4){for i in 0..capacity{slots.Get(i).CloseWithWindowPolicy(lazyWindows);}Net.Close(listener);Launch.Fail("listener readiness failed");return;}
         if(!draining&&lr>0){
             var accepted:int32=0;
-            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(!slot.Active()){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,upstream,Time.NowUs()/1000,idleMs,maxMs,counters);accepted+=1;slot.Update(table,((cursor+j)%capacity)*2+1);if(slot.Active()){active+=1;counters.Peak(active);deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}}}}
+            for j in 0..capacity{if(accepted>=8){break;}const slot=slots.Get((cursor+j)%capacity);if(!slot.Active()){const conn=Net.TcpAccept(listener);if(conn<0){break;}if(conn>0){slot.Begin(conn,upstream,Time.NowUs()/1000,idleMs,maxMs,counters);accepted+=1;slot.Update(table,((cursor+j)%capacity)*2+1);if(slot.Active()){active+=1;counters.Peak(active);deadlineBound=Math.Imin(deadlineBound,slot.Deadline());}else if(lazyWindows){slot.ReleaseRetiredLazyWindows();}}}}
         }
     }
 }
 fn main(){
     const config=Launch.Prepare(false);
     if(config.listener<=0){return;}
-    Run(config.listener,config.bound,config.upstream,config.capacity,config.idleMs,config.maxMs,config.metricsMs,config.drainFile,config.drainMs);
+    Run(config.listener,config.bound,config.upstream,config.capacity,config.idleMs,config.maxMs,config.metricsMs,config.drainFile,config.drainMs,config.lazyWindows);
 }

@@ -1,0 +1,56 @@
+import "../src/Tunnel.wang" as Tunnel;
+
+@Test
+fn LazyWindowKeepsOwnedCapacityOnlyUntilRetirement(){
+    const slot=Tunnel.NewLazySlot();
+    AssertEq(slot.upper.data.Len(),0);AssertEq(slot.lower.data.Len(),0);
+    Assert(slot.upper.Empty());Assert(slot.lower.Empty());
+    const raw=Crypto.HexDecodeBytes("00ff0d0a09");
+    Assert(!slot.upper.Load(raw,-1,1));
+    Assert(!slot.upper.Load(raw,0,Tunnel.WindowBytes+1));
+    AssertEq(slot.upper.data.Len(),0);
+    Assert(slot.upper.Load(raw,0,0));AssertEq(slot.upper.data.Len(),0);
+    Assert(slot.upper.Load(raw,0,raw.Len() as int32));
+    AssertEq(slot.upper.data.Len(),Tunnel.WindowBytes);AssertEq(slot.lower.data.Len(),0);
+    AssertEq(slot.upper.count,5);Assert(!slot.upper.Empty());
+    Assert(!slot.upper.Load(raw,0,1));
+    raw[0]=123;
+    AssertEq(slot.upper.data[0],0);AssertEq(slot.upper.data[1],255);
+    slot.upper.Clear();Assert(slot.upper.Empty());
+    // Normal segment cursor reset retains high-water storage.
+    AssertEq(slot.upper.data.Len(),Tunnel.WindowBytes);
+    Assert(slot.upper.Load(raw,0,1));AssertEq(slot.upper.data[0],123);
+    Assert(slot.lower.Load(raw,1,2));AssertEq(slot.lower.data.Len(),Tunnel.WindowBytes);
+    AssertEq(slot.upper.count,1);AssertEq(slot.lower.count,2);
+    Assert(!slot.ReleaseRetiredLazyWindows()); // pending bytes cannot be discarded
+    AssertEq(slot.upper.count,1);AssertEq(slot.lower.count,2);
+    slot.Close(); // unchanged cursor/socket reset; no owner policy yet
+    Assert(!slot.Active());Assert(slot.upper.Empty());Assert(slot.lower.Empty());
+    AssertEq(slot.upper.data.Len(),Tunnel.WindowBytes);AssertEq(slot.lower.data.Len(),Tunnel.WindowBytes);
+    Assert(slot.ReleaseRetiredLazyWindows()); // explicit inactive raw owner
+    AssertEq(slot.upper.data.Len(),0);AssertEq(slot.lower.data.Len(),0);
+    Assert(slot.lower.Load(raw,2,1));AssertEq(slot.lower.data[0],13);
+    slot.CloseWithWindowPolicy(true);AssertEq(slot.lower.data.Len(),0);
+}
+
+@Test
+fn FixedWindowFactoriesKeepPriorCapacityAndCursorSemantics(){
+    const fixed=Tunnel.NewSlot();
+    const window=Tunnel.NewWindow();
+    AssertEq(fixed.upper.data.Len(),Tunnel.WindowBytes);
+    AssertEq(fixed.lower.data.Len(),Tunnel.WindowBytes);
+    AssertEq(window.data.Len(),Tunnel.WindowBytes);
+    Assert(window.Load(b"abc",1,2));AssertEq(window.count,2);
+    Assert(!window.Load(b"x",0,1));AssertEq(window.data[0],98);
+    window.Clear();Assert(window.Empty());AssertEq(window.data.Len(),Tunnel.WindowBytes);
+    Assert(fixed.upper.Load(b"x",0,1));fixed.CloseWithWindowPolicy(false);
+    Assert(fixed.upper.Empty());Assert(fixed.lower.Empty());
+    AssertEq(fixed.upper.data.Len(),Tunnel.WindowBytes);AssertEq(fixed.lower.data.Len(),Tunnel.WindowBytes);
+    // Existing public direct constructor field shape and smaller valid Load
+    // capacity remain usable (no hidden policy field required).
+    const direct=new Tunnel.Window{data:Bytes.New(3),offset:0,count:0};
+    Assert(direct.Load(b"abc",0,3));AssertEq(direct.data.Len(),3);
+    direct.Clear();Assert(!direct.Load(b"abcd",0,4));AssertEq(direct.data.Len(),3);
+    const empty=new Tunnel.Window{data:Bytes.New(0),offset:0,count:0};
+    Assert(empty.Load(b"x",0,1));AssertEq(empty.data.Len(),Tunnel.WindowBytes);
+}
