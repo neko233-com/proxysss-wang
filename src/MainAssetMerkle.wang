@@ -3,14 +3,27 @@ import "StaticManifest.wang" as Manifests;
 import "AssetMerklePolicy.wang" as Merkle;
 import "AssetMerkleTool.wang" as Tool;
 import "StaticStream.wang" as Streams;
+import "AssetMerkleManifest.wang" as ManifestTool;
 fn Fail(reason:string){const out=Json.Object();Json.Set(out,"schema",Json.FromString("wang-asset-merkle/1"));Json.Set(out,"ok",Json.FromBool(false));Json.Set(out,"reason",Json.FromString(reason));Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");OperatingSystem.exit(2);}
 fn Length(text:string,large:bool)->int64{
     var digits=8;if(large){digits=10;}
     if(text=="0"){return 0;}if(text.Len()<1||text.Len()>digits){return -1;}
     const b=text.AsBytes();if(b[0]==48){return -1;}var n:int64=0;for i in 0..b.Len(){const digit=b[i]-48;if(digit<0||digit>9){return -1;}n=n*10+digit;}if(!Tool.AdmittedSize(n,large)){return -1;}return n;
 }
+fn ManifestCommand(args:List<string>){
+    const out=Json.Object();Json.Set(out,"schema",Json.FromString("wang-asset-merkle-manifest/1"));
+    if(args.Len()!=2){Json.Set(out,"ok",Json.FromBool(false));Json.Set(out,"reason",Json.FromString("invalid_arguments"));Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");OperatingSystem.exit(2);return;}
+    const large=args.Get(0)=="verify-manifest-large";const result=ManifestTool.Verify(args.Get(1),large);
+    Json.Set(out,"ok",Json.FromBool(result.valid));
+    if(!result.valid){Json.Set(out,"reason",Json.FromString(result.reason));Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");OperatingSystem.exit(2);return;}
+    Json.Set(out,"version",Json.FromI64(result.version));Json.Set(out,"manifest_sha256",Json.FromString(result.digest));
+    Json.Set(out,"representations",Json.FromI64(result.representations as int64));Json.Set(out,"unique_representations",Json.FromI64(result.unique as int64));
+    Json.Set(out,"asset_bytes",Json.FromI64(result.assetBytes));Json.Set(out,"sidecar_bytes",Json.FromI64(result.sidecarBytes));
+    Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");
+}
 fn main(){
-    const args=OperatingSystem.args();if(args.Len()!=2&&args.Len()!=3&&args.Len()!=5){Fail("usage");return;}
+    const args=OperatingSystem.args();if(args.Len()>0&&(args.Get(0)=="verify-manifest"||args.Get(0)=="verify-manifest-large")){ManifestCommand(args);return;}
+    if(args.Len()!=2&&args.Len()!=3&&args.Len()!=5){Fail("usage");return;}
     const command=args.Get(0);const path=args.Get(1);const generate=command=="generate"&&args.Len()==2;const publish=(command=="generate-to"||command=="generate-large-to")&&args.Len()==3;const verify=(command=="verify"||command=="verify-large")&&args.Len()==5;const large=command=="generate-large-to"||command=="verify-large";
     if((!generate&&!publish&&!verify)||!Manifests.Relative(path)){Fail("invalid_arguments");return;}
     var sidecar="";var expectedRoot="";var expectedSize:int64=-1;
