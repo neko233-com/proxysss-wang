@@ -2,11 +2,20 @@
 import "AssetMerklePolicy.wang" as Merkle;
 pub const MaximumAsset:int64=67108864;
 pub const MaximumSidecar:int64=65568;
+// Larger operator mode: one packed sidecar buffer; not unbounded streaming.
+pub const MaximumLargeAsset:int64=4294967296 as int64;
+pub const MaximumLargeSidecar:int64=4194336;
 pub class Generated{valid:bool;size:int64;root:string;sidecar:bytes;}
 fn Failed()->Generated{return new Generated{valid:false,size:0,root:"",sidecar:Bytes.New(0)};}
-pub fn Generate(handle:int64,size:int64)->Generated{
-    if(handle<=0||size<0||size>MaximumAsset){return Failed();}
-    const g=Merkle.Shape(size);if(!g.valid||g.sidecarBytes>MaximumSidecar){return Failed();}
+pub fn AdmittedSize(size:int64,large:bool)->bool{
+    var asset=MaximumAsset;var sidecar=MaximumSidecar;if(large){asset=MaximumLargeAsset;sidecar=MaximumLargeSidecar;}
+    if(size<0||size>asset){return false;}
+    const g=Merkle.Shape(size);return g.valid&&g.sidecarBytes<=sidecar;
+}
+pub fn Generate(handle:int64,size:int64)->Generated{return GenerateBounded(handle,size,false);}
+pub fn GenerateBounded(handle:int64,size:int64,large:bool)->Generated{
+    if(handle<=0||!AdmittedSize(size,large)){return Failed();}
+    const g=Merkle.Shape(size);
     const sidecar=Bytes.New(g.sidecarBytes);
     for index in 0..g.padded{
         var chunk=b"";
@@ -30,8 +39,10 @@ pub fn Generate(handle:int64,size:int64)->Generated{
     if(header.Len()!=64){return Failed();}for i in 0..64{sidecar[i]=header[i];}
     return new Generated{valid:true,size:size,root:root,sidecar:sidecar};
 }
-pub fn Matches(handle:int64,size:int64,generated:Generated,expectedRoot:string)->bool{
-    if(handle<=0||!generated.valid||!Merkle.ValidHex(expectedRoot)||generated.root!=expectedRoot||size!=generated.sidecar.Len()||size>MaximumSidecar){return false;}
+pub fn Matches(handle:int64,size:int64,generated:Generated,expectedRoot:string)->bool{return MatchesBounded(handle,size,generated,expectedRoot,false);}
+pub fn MatchesBounded(handle:int64,size:int64,generated:Generated,expectedRoot:string,large:bool)->bool{
+    var cap=MaximumSidecar;if(large){cap=MaximumLargeSidecar;}
+    if(handle<=0||!generated.valid||!Merkle.ValidHex(expectedRoot)||generated.root!=expectedRoot||size!=generated.sidecar.Len()||size>cap){return false;}
     var at:int64=0;while(at<size){const count=Math.Imin(Merkle.Chunk,size-at);
         const r=Sys.FsReadByteReaderRange(handle,at,count);if(!Result.IsOk(r)){return false;}
         const actual=Result.UnwrapOr(r,b"");if(actual.Len()!=count){return false;}
