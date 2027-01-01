@@ -1,0 +1,116 @@
+// Separate explicit fixed-origin authenticated raw TLS1.3 upstream.
+// No dynamic proxy targets, TLS downgrades or OS VPN state changes.
+import "RawTlsTunnel.wang" as Secure;
+import "Tunnel.wang" as Tunnel;
+import "ConfigReport.wang" as ConfigReport;
+import "TlsFiles.wang" as TlsFiles;
+import OperatingSystem;
+import TlsRaw;
+
+fn Fail(message:string){Sys.OsStdioWrite("stderr","raw_tls_tunnel "+message+"\n");OperatingSystem.exit(2);}
+fn Decimal(text:string,maximum:int64)->int64{
+    if(text.Len()<1||text.Len()>6){return -1;}const data=text.AsBytes();
+    if(data.Len()>1&&data[0]==48){return -1;}var number:int64=0;
+    for i in 0..data.Len(){const digit=data[i]-48;if(digit<0||digit>9||number>(maximum-digit)/10){return -1;}number=number*10+digit;}
+    return number;
+}
+fn ListenValid(endpoint:string)->bool{
+    if(!endpoint.StartsWith("127.0.0.1:")||endpoint.Len()<11||endpoint.Len()>15){return false;}
+    return Decimal(endpoint.Substr(10,(endpoint.Len()-10) as int32),65535)>=0;
+}
+fn MarkerName(name:string)->bool{
+    if(name.Len()<1||name.Len()>96||name=="."||name==".."){return false;}
+    const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
+    return true;
+}
+fn StopRequested(marker:string)->bool{
+    if(marker==""){return false;}
+    const status=Sys.FsStat(marker,false);
+    // Any observed non-absence (including a symlink or permission failure)
+    // fails closed. Do not follow or mutate operator files.
+    return Json.AsBool(Json.Get(status,"ok"))||Json.AsString(Json.Get(status,"kind"))!="NotFound";
+}
+fn Run(listener:int64,bound:string,endpoint:string,config:int64,name:string,capacity:int32,idleMs:int64,maxMs:int64,handshakeMs:int64,marker:string)->bool{
+    const slots:List<Secure.Slot> =List.New();
+    for i in 0..capacity{slots.Push(Secure.New());}
+    const counters=Tunnel.NewCounters();const table=Tunnel.NewReadiness(1+capacity*2);
+    Net.TcpSetNonblocking(listener,true);
+    var cursor:int32=0;var nextStop:int64=0;var result=true;var stopped=false;
+    Sys.OsStdioWrite("stdout","ready "+bound+"\n");
+    while(!stopped){
+        const tick=Time.NowUs()/1000;
+        if(marker!=""&&tick>=nextStop){
+            if(StopRequested(marker)){stopped=true;break;}nextStop=tick+100;
+        }
+        var active:int32=0;var nearest=tick+1000;var drive=false;
+        for j in 0..capacity{
+            const i=(cursor+j)%capacity;const slot=slots.Get(i);
+            if(slot.Active()&&(slot.Drive()||tick>=slot.Deadline())){slot.Step(0,0,tick,counters);}
+            slot.Update(table,1+i*2);
+            if(slot.Active()){
+                active+=1;nearest=Math.Imin(nearest,slot.Deadline());if(slot.Drive()){drive=true;}
+            }
+        }
+        counters.Peak(active);
+        if(active<capacity){table.Set(0,listener,1);}else{table.Set(0,0,0);}
+        if(marker!=""){nearest=Math.Imin(nearest,nextStop);}
+        var wait=Math.Imax(0,Math.Imin(1000,nearest-Time.NowUs()/1000)) as int32;
+        if(drive){wait=0;}
+        if(Net.TcpPoll(table.data,0,1+capacity*2,wait)<0){result=false;break;}
+        const now=Time.NowUs()/1000;
+        for j in 0..capacity{
+            const i=(cursor+j)%capacity;const slot=slots.Get(i);
+            const clientReady=table.Ready(1+i*2);const originReady=table.Ready(2+i*2);
+            if(slot.Active()&&(clientReady>0||originReady>0)){slot.Step(clientReady,originReady,now,counters);}
+        }
+        const lr=table.Ready(0);
+        if(lr>=4){result=false;break;}
+        if(lr>0){
+            for j in 0..capacity{
+                const slot=slots.Get((cursor+j)%capacity);
+                if(!slot.Active()){
+                    const client=Net.TcpAccept(listener);if(client<=0){break;}
+                    if(!slot.Begin(client,endpoint,config,name,now,idleMs,maxMs,handshakeMs,counters)){Net.Close(client);}
+                }
+            }
+        }
+        cursor=(cursor+1)%capacity;
+    }
+    var cancelled:int32=0;
+    for i in 0..capacity{const slot=slots.Get(i);if(slot.Active()){cancelled+=1;slot.Close();}}
+    counters.Emit(0,capacity);Sys.OsStdioWrite("stderr","raw_tls_tunnel stopped cancelled="+ToString(cancelled)+"\n");
+    return result;
+}
+fn main(){
+    const args=OperatingSystem.args();const seen:List<string> =List.New();
+    var listen="127.0.0.1:0";var upstream="";var name="";var caPath="";var marker="";
+    var capacity:int32=4;var idleMs:int64=10000;var maxMs:int64=60000;var handshakeMs:int64=2000;
+    var i:int32=0;
+    while(i<args.Len()){
+        const key=args.Get(i);if(i+1>=args.Len()||seen.Contains(key)){Fail("invalid options");return;}seen.Push(key);i+=1;const value=args.Get(i);
+        if(key=="--listen"){listen=value;}
+        else if(key=="--upstream"){upstream=value;}
+        else if(key=="--tls-name"){name=value;}
+        else if(key=="--tls-ca"){caPath=value;}
+        else if(key=="--stop-file"){marker=value;if(!MarkerName(marker)){Fail("invalid stop marker");return;}}
+        else if(key=="--slots"){const parsed=Decimal(value,8);if(parsed<1){Fail("invalid capacity");return;}capacity=parsed as int32;}
+        else if(key=="--idle-ms"){idleMs=Decimal(value,60000);if(idleMs<100){Fail("invalid idle deadline");return;}}
+        else if(key=="--max-ms"){maxMs=Decimal(value,300000);if(maxMs<1000){Fail("invalid lifetime");return;}}
+        else if(key=="--handshake-ms"){handshakeMs=Decimal(value,10000);if(handshakeMs<100){Fail("invalid handshake deadline");return;}}
+        else{Fail("invalid options");return;}i+=1;
+    }
+    if(!ListenValid(listen)||!TlsRaw.ValidEndpoint(upstream)||!TlsRaw.ValidName(name)||caPath==""||listen==upstream||
+        (marker!=""&&!ConfigReport.Absent(marker))){Fail("invalid configuration");return;}
+    const trust=TlsFiles.Public(caPath);if(!Result.IsOk(trust)){Fail("invalid CA file");return;}
+    const config=Net.TlsRawClientConfig(Result.UnwrapOr(trust,b""));if(config<=0){Fail("invalid CA trust");return;}
+    // Validate the explicit name with the native provider before opening a listener.
+    const probe=Net.TlsOpenClient(config,name);
+    if(probe<=0){Net.TlsCloseConfig(config);Fail("invalid TLS identity");return;}Net.TlsCloseSession(probe);
+    const opened=Net.TryTcpListen(listen);
+    if(!Result.IsOk(opened)){Net.TlsCloseConfig(config);Fail("listen failed");return;}
+    const listener=Result.UnwrapOr(opened,0 as int64);if(listener<=0){Net.TlsCloseConfig(config);Fail("listen failed");return;}
+    const bound=Net.LocalAddr(listener);
+    if(bound==upstream){Net.Close(listener);Net.TlsCloseConfig(config);Fail("self upstream");return;}
+    const ok=Run(listener,bound,upstream,config,name,capacity,idleMs,maxMs,handshakeMs,marker);
+    Net.Close(listener);Net.TlsCloseConfig(config);if(!ok){Fail("poll failed");}
+}

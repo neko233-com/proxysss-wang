@@ -1,0 +1,195 @@
+// Explicit authenticated no-ALPN upstream; separate from the ordinary TCP
+// and HTTP-specific TLS owner. One slot owns all sockets and record windows.
+import "Tunnel.wang" as Tunnel;
+const RecordWindow:int32=16384;
+
+fn Readable(mask:int32)->bool{return mask%2==1||mask>=4;}
+fn Writable(mask:int32)->bool{return mask%4>=2||mask>=4;}
+fn Failed(status:int32)->bool{return status<0||status%32>=16;}
+
+pub class Slot{
+    private Initialized:bool;private Client:int64;private Origin:int64;private Session:int64;private Phase:int32;
+    private Up:Tunnel.Window;private Down:Tunnel.Window;
+    private CipherIn:bytes;private CipherOut:bytes;
+    private InStart:int32;private InEnd:int32;private OutStart:int32;private OutEnd:int32;
+    private ClientEof:bool;private PeerEof:bool;private TransportEof:bool;
+    private NotifyQueued:bool;private NotifyFlushed:bool;private ClientWriteClosed:bool;
+    private DriveAgain:bool;private DeadlineMs:int64;private LifetimeMs:int64;private IdleMs:int64;
+    private Config:int64;private Name:string;private HandshakeMs:int64;
+
+    pub fn Active()->bool{return self.Initialized&&self.Phase!=0;}
+    pub fn Deadline()->int64{if(!self.Initialized){return 0;}return Math.Imin(self.DeadlineMs,self.LifetimeMs);}
+    pub fn Drive()->bool{return self.Active()&&self.DriveAgain;}
+    fn Reset(){
+        self.Up.Clear();self.Down.Clear();self.InStart=0;self.InEnd=0;self.OutStart=0;self.OutEnd=0;
+        self.ClientEof=false;self.PeerEof=false;self.TransportEof=false;
+        self.NotifyQueued=false;self.NotifyFlushed=false;self.ClientWriteClosed=false;self.DriveAgain=false;
+    }
+    pub fn Close(){
+        if(!self.Initialized){return;}
+        if(self.Session>0){Net.TlsCloseSession(self.Session);self.Session=-1;}
+        if(self.Origin>0){Net.Close(self.Origin);self.Origin=-1;}
+        if(self.Client>0){Net.Close(self.Client);self.Client=-1;}
+        self.Reset();self.Phase=0;self.Config=-1;self.Name="";
+    }
+    fn Fail(counters:Tunnel.Counters){counters.CountFailure();self.Close();}
+    fn Progress(now:int64){
+        self.DriveAgain=true;
+        if(self.Phase==3){self.DeadlineMs=now+self.IdleMs;}
+    }
+    fn Connect(now:int64,counters:Tunnel.Counters){
+        const finished=Net.TryTcpOpenFinish(self.Origin);
+        if(finished==0){return;}
+        if(finished!=1){self.Fail(counters);return;}
+        self.Session=Net.TlsOpenClient(self.Config,self.Name);
+        if(self.Session<=0){self.Fail(counters);return;}
+        self.Phase=2;self.DeadlineMs=now+self.HandshakeMs;self.DriveAgain=true;
+    }
+    pub fn Begin(client:int64,endpoint:string,config:int64,name:string,now:int64,idleMs:int64,maxMs:int64,handshakeMs:int64,counters:Tunnel.Counters)->bool{
+        if(!self.Initialized||self.Active()||client<=0||config<=0||now<0||now>9223372036854475807||idleMs<100||idleMs>60000||maxMs<1000||maxMs>300000||handshakeMs<100||handshakeMs>10000){return false;}
+        self.Reset();self.Client=client;self.Config=config;self.Name=name;self.IdleMs=idleMs;self.HandshakeMs=handshakeMs;
+        self.LifetimeMs=now+maxMs;self.DeadlineMs=now+1000;self.Phase=1;
+        counters.CountAccepted();Net.TcpSetNonblocking(client,true);
+        self.Origin=Net.TryTcpOpenStart(endpoint,1000);
+        if(self.Origin<=0){self.Fail(counters);return true;}
+        self.Connect(now,counters);return true;
+    }
+
+    // At most one owned ciphertext record window and one nonblocking send
+    // per turn. Never overwrite a partial send; only a fresh drained window
+    // may optimistically attempt its initial nonblocking write.
+    fn Flush(originReady:int32,now:int64)->bool{
+        var fresh=false;
+        if(self.OutStart==self.OutEnd){
+            const n=Net.TlsDrain(self.Session,self.CipherOut,0,RecordWindow as int64);
+            if(n==-1){return true;}
+            if(n<=0){return false;}
+            self.OutStart=0;self.OutEnd=n;fresh=true;self.Progress(now);
+        }
+        if(fresh||Writable(originReady)){
+            const n=Net.TryTcpSendWindow(self.Origin,self.CipherOut,self.OutStart,self.OutEnd-self.OutStart);
+            if(n==-1){return true;}
+            if(n<=0){return false;}
+            self.OutStart+=n;self.Progress(now);
+        }
+        return true;
+    }
+    // Feed only after draining any available application record. The lower
+    // window bounds backpressure; unconsumed cipher input is retained exactly.
+    fn Feed(originReady:int32,now:int64)->bool{
+        if(self.TransportEof||self.PeerEof){return true;}
+        if(self.InStart==self.InEnd){
+            if(!Readable(originReady)){return true;}
+            const n=Net.TryTcpRecvInto(self.Origin,self.CipherIn,0,RecordWindow);
+            if(n==-1){return true;}
+            if(n<0){return false;}
+            if(n==0){
+                if(Net.TlsTransportEof(self.Session)!=1){return false;}
+                self.TransportEof=true;self.Progress(now);return true;
+            }
+            self.InStart=0;self.InEnd=n;self.Progress(now);
+        }
+        const n=Net.TlsFeed(self.Session,self.CipherIn,self.InStart as int64,(self.InEnd-self.InStart) as int64);
+        if(n==-1){return true;}
+        if(n<=0){return false;}
+        self.InStart+=n;self.Progress(now);return true;
+    }
+    fn MarkHandshake(now:int64,counters:Tunnel.Counters)->bool{
+        const status=Net.TlsStatus(self.Session);if(Failed(status)){return false;}
+        if(status%4>=2){
+            // Authenticated identity is established. Any remaining outbound
+            // TLS handshake ciphertext keeps its ordering before application.
+            self.Phase=3;self.DeadlineMs=now+self.IdleMs;self.DriveAgain=true;counters.CountConnected();
+        }
+        return true;
+    }
+    fn ReadPlain(now:int64,counters:Tunnel.Counters)->bool{
+        if(self.PeerEof||!self.Down.Empty()){return true;}
+        const n=Net.TlsRead(self.Session,self.Down.data,0,RecordWindow as int64);
+        if(n==-1){return true;}
+        if(n<0){return false;}
+        if(n==0){self.PeerEof=true;counters.CountEof();self.Progress(now);return true;}
+        self.Down.offset=0;self.Down.count=n;self.Progress(now);return true;
+    }
+    fn WritePlain(now:int64,counters:Tunnel.Counters)->bool{
+        if(self.Up.Empty()||self.NotifyQueued||self.OutStart!=self.OutEnd){return true;}
+        const status=Net.TlsStatus(self.Session);if(Failed(status)){return false;}
+        // At most one application window admitted while all prior ciphertext
+        // is drained. Positive count is local TLS acceptance, not peer ack.
+        if(status%16>=8){return true;}
+        const amount=Math.Imin(RecordWindow,self.Up.count-self.Up.offset);
+        const n=Net.TlsWrite(self.Session,self.Up.data,self.Up.offset as int64,amount);
+        if(n==-1){return true;}
+        if(n<=0){return false;}
+        self.Up.offset+=n;if(self.Up.Empty()){self.Up.Clear();}
+        counters.SentUp(n);self.Progress(now);return true;
+    }
+    fn CloseHalves(now:int64,counters:Tunnel.Counters)->bool{
+        if(self.ClientEof&&self.Up.Empty()&&!self.NotifyQueued){
+            if(Net.TlsCloseNotify(self.Session)!=1){return false;}
+            self.NotifyQueued=true;self.Progress(now);
+        }
+        const status=Net.TlsStatus(self.Session);if(Failed(status)){return false;}
+        if(self.NotifyQueued&&!self.NotifyFlushed&&self.OutStart==self.OutEnd&&status%16<8){
+            self.NotifyFlushed=true;self.Progress(now);
+        }
+        // A TLS close_notify is not raw TCP FIN. Only an authenticated peer
+        // EOF, after all queued plaintext was delivered, shuts the local
+        // client's write half. Its reverse half remains readable.
+        if(self.PeerEof&&self.Down.Empty()&&!self.ClientWriteClosed){
+            if(Net.TryTcpShutdownWrite(self.Client)!=1){return false;}
+            self.ClientWriteClosed=true;self.Progress(now);
+        }
+        if(self.ClientEof&&self.PeerEof&&self.NotifyFlushed&&self.ClientWriteClosed){self.Close();}
+        return true;
+    }
+    pub fn Step(clientReady:int32,originReady:int32,now:int64,counters:Tunnel.Counters){
+        if(!self.Active()){return;}
+        self.DriveAgain=false;
+        if(now>=self.Deadline()){counters.CountTimeout();self.Close();return;}
+        if(clientReady>=16||originReady>=16){self.Fail(counters);return;}
+        if(self.Phase==1){if(originReady>0){self.Connect(now,counters);}return;}
+        if(!self.Flush(originReady,now)){self.Fail(counters);return;}
+        if(self.Phase==2){
+            if(!self.MarkHandshake(now,counters)){self.Fail(counters);return;}
+            if(self.Phase==2){
+                if(!self.Feed(originReady,now)||!self.MarkHandshake(now,counters)){self.Fail(counters);}
+                return;
+            }
+        }
+        if(!self.Down.Empty()&&Writable(clientReady)){
+            const n=self.Down.Write(self.Client);if(n<=0&&n!=-1){self.Fail(counters);return;}
+            if(n>0){counters.SentDown(n);self.Progress(now);}
+        }
+        if(!self.ClientEof&&self.Up.Empty()&&Readable(clientReady)){
+            const n=self.Up.Read(self.Client);if(n<-1){self.Fail(counters);return;}
+            if(n==0){self.ClientEof=true;counters.CountEof();self.Progress(now);}
+            else if(n>0){self.Progress(now);}
+        }
+        if(!self.ReadPlain(now,counters)||!self.WritePlain(now,counters)){self.Fail(counters);return;}
+        if(self.Down.Empty()&&!self.PeerEof){if(!self.Feed(originReady,now)){self.Fail(counters);return;}}
+        if(!self.CloseHalves(now,counters)){self.Fail(counters);}
+    }
+    pub fn Update(table:Tunnel.Readiness,index:int32){
+        var ci:int32=0;var oi:int32=0;
+        if(self.Phase==1){oi=2;}
+        if(self.Phase==2||self.Phase==3){
+            const status=Net.TlsStatus(self.Session);
+            if(self.Phase==2&&!self.TransportEof&&self.InStart==self.InEnd){oi=1;}
+            if(self.Phase==3){
+                if(!self.ClientEof&&self.Up.Empty()){ci=1;}
+                if(!self.Down.Empty()){ci+=2;}
+                if(!self.PeerEof&&!self.TransportEof&&self.Down.Empty()&&self.InStart==self.InEnd){oi=1;}
+            }
+            if(self.OutStart!=self.OutEnd||status%16>=8){oi+=2;}
+        }
+        var client:int64=0;var origin:int64=0;if(ci>0){client=self.Client;}if(oi>0){origin=self.Origin;}
+        table.Set(index,client,ci);table.Set(index+1,origin,oi);
+    }
+}
+pub fn New()->Slot{
+    return new Slot{Initialized:true,Client:-1,Origin:-1,Session:-1,Phase:0,Up:Tunnel.NewWindow(),Down:Tunnel.NewWindow(),
+        CipherIn:Bytes.New(RecordWindow),CipherOut:Bytes.New(RecordWindow),InStart:0,InEnd:0,OutStart:0,OutEnd:0,
+        ClientEof:false,PeerEof:false,TransportEof:false,NotifyQueued:false,NotifyFlushed:false,ClientWriteClosed:false,
+        DriveAgain:false,DeadlineMs:0,LifetimeMs:0,IdleMs:0,Config:-1,Name:"",HandshakeMs:0};
+}
