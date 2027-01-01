@@ -1,0 +1,28 @@
+import "../src/StaticMetrics.wang" as Metrics;
+@Test
+fn AggregateRetirementAndStatusClasses(){
+    const c=Metrics.New();for i in 0..6{c.Accept();}
+    c.Retire(200,true,5);c.Retire(304,true,0);c.Retire(400,true,0);c.Retire(503,false,1);c.Retire(0,false,0);c.Retire(101,false,2);
+    AssertEq(c.accepted,6);AssertEq(c.retired,6);AssertEq(c.completed,3);AssertEq(c.interrupted,3);
+    AssertEq(c.statusNone,1);AssertEq(c.status2xx,1);AssertEq(c.status3xx,1);AssertEq(c.status4xx,1);AssertEq(c.status5xx,1);AssertEq(c.statusOther,1);AssertEq(c.bodyBytes,8);
+    const line=c.Poll(0,0,false);Assert(line!="");const row=Json.Parse(line);
+    AssertEq(Json.AsString(Json.Get(row,"kind")),"static_metrics");Assert(!Json.AsBool(Json.Get(row,"final")));
+    AssertEq(Json.AsI64(Json.Get(row,"accepted")),6);AssertEq(Json.AsI64(Json.Get(row,"body_bytes_accepted")),8);AssertEq(Json.AsI64(Json.Get(row,"capacity")),4);
+}
+@Test
+fn AggregatePeriodicAndFinalRate(){
+    const c=Metrics.New();AssertEq(c.Poll(-1,0,false),"");AssertEq(c.Poll(0,5,false),"");Assert(c.Poll(100,0,false)!="");
+    c.Accept();AssertEq(c.Poll(1099,1,false),"");AssertEq(c.Poll(99,1,false),"");Assert(c.Poll(1100,1,false)!="");AssertEq(c.Poll(1101,1,true),"");
+    c.Retire(0,false,0);const finalSample=c.Poll(1101,0,true);Assert(finalSample!="");Assert(Json.AsBool(Json.Get(Json.Parse(finalSample),"final")));
+    AssertEq(c.Poll(Metrics.Maximum,0,false),"");AssertEq(c.Poll(Metrics.Maximum,0,true),"");
+    const near=Metrics.New();Assert(near.Poll(Metrics.Maximum-999,0,false)!="");AssertEq(near.Poll(Metrics.Maximum,0,false),"");
+}
+@Test
+fn AggregateSaturatingArithmetic(){
+    AssertEq(Metrics.SaturatingAdd(Metrics.Maximum-1,1),Metrics.Maximum);
+    AssertEq(Metrics.SaturatingAdd(Metrics.Maximum-1,2),Metrics.Maximum);
+    AssertEq(Metrics.SaturatingAdd(Metrics.Maximum,Metrics.Maximum),Metrics.Maximum);
+    AssertEq(Metrics.SaturatingAdd(1,-1),1);
+    const c=Metrics.New();c.Accept();c.Retire(200,true,Metrics.Maximum);c.Accept();c.Retire(200,true,1);
+    AssertEq(c.bodyBytes,Metrics.Maximum);AssertEq(c.accepted,2);AssertEq(c.retired,2);AssertEq(c.completed,2);
+}
