@@ -1,0 +1,284 @@
+name: Static aggregate metrics witness
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        required: true
+        type: string
+      candidate_tree:
+        required: true
+        type: string
+      workflow_sha256:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      CANDIDATE: ${{ inputs.candidate }}
+      EXPECTED_TREE: ${{ inputs.candidate_tree }}
+      WORKFLOW_SHA: ${{ inputs.workflow_sha256 }}
+      CWANG: '0'
+    steps:
+      - name: Verify public canonical authority and owned root
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = neko233-com/proxysss-wang
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$EXPECTED_TREE" =~ ^[0-9a-f]{40}$ && "$WORKFLOW_SHA" =~ ^[0-9a-f]{64}$ ]]
+          jq -e '.repository.id==1515360420 and .repository.full_name=="neko233-com/proxysss-wang" and .repository.private==false and .repository.default_branch=="main"' "$GITHUB_EVENT_PATH" >/dev/null
+          root="$RUNNER_TEMP/proxy-static-metrics-witness"
+          test ! -e "$root" && test ! -L "$root"
+          mkdir -m 700 "$root"
+          mkdir -m 700 "$root/tmp" "$root/home" "$root/out" "$root/src-tree" "$root/cache"
+          printf 'WITNESS_ROOT=%s\nTMPDIR=%s\nHOME=%s\nXDG_CACHE_HOME=%s\n' "$root" "$root/tmp" "$root/home" "$root/cache" >> "$GITHUB_ENV"
+      - name: Checkout immutable workflow authority
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Freeze exact metrics four-path candidate and closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          tag="refs/tags/validation-static-aggregate-metrics-${CANDIDATE:0:8}"
+          test "$(git ls-remote origin "$tag" | cut -f1)" = "$CANDIDATE"
+          git fetch --depth=1 --no-tags --filter=blob:none origin "$tag"
+          test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE"
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,pathlib,re,subprocess
+          from pathlib import Path
+          root=Path(os.environ["WITNESS_ROOT"])
+          base="08e83731e533d6689ede097d655f0add46298e6a"
+          base_tree="fa597ddd2c2dea8b7901d90d6fb76c0142cc3d19"
+          candidate=os.environ["CANDIDATE"]; expected=os.environ["EXPECTED_TREE"]
+          workflow=os.environ["WORKFLOW_SHA"]
+          wf=".github/workflows/static-aggregate-metrics-witness.yml"
+          guard=json.loads("{\"src/MainStatic.wang\":\"b3ce6a7aa8e3f94b2c8ee711eaca590466aee5ed\",\"wang.toml\":\"8ac4398e99e11f4fba9b16bbe884f72e734b5384\",\"README.md\":\"dec60fe334ad34031f6e93906c4a6375ea4dfa1e\",\"PLAN.md\":\"55e95a2f69273943e8cb87971af3802797f9f568\",\"AGENTS.md\":\"46daa2e418a903eb42469cff7d1f169600a923c0\",\"src/Frames.wang\":\"6b30a8f37f2474d347d7c6390d5b1f3ae4bb6678\",\"src/StaticRange.wang\":\"04ef0e328917fe9bd37b3d35597be87d4c0a92cc\",\"src/ContentEncoding.wang\":\"79c3619899bd24e358c2c5a0d5a82ba366467f91\",\"src/StaticValidators.wang\":\"e8560f522b2eab29533db333d4f44757269c4fdf\",\"src/StaticReload.wang\":\"98361e26202f65062033dffbad172859afb8bce4\",\"src/ConfigReport.wang\":\"f6b322ab3231b2eb400f6ca4469c3680d9d9967c\",\"src/StaticStream.wang\":\"f4768ab587b736745b54ce1b5eea9ecaf7bc253a\",\"src/StaticManifest.wang\":\"300da5319a53f72194c4cb7806939fa569d70830\",\"src/Trailers.wang\":\"ecfab9a1ea29d40abcbdc218de47fcac7396b69e\",\"src/AssetMerklePolicy.wang\":\"5e082470ea0b8cf3f31186e78d1adfa6f4995f4f\"}")
+          new=json.loads("{\"src/MainStatic.wang\":{\"path\":\"src/MainStatic.wang\",\"bytes\":35028,\"git\":\"88c1bd03843a6711483cf0fc70ffda758051f938\",\"sha256\":\"defe7d902ee7cfe46f8cccc5fcf7590e29341c4f5402db20717362f0282f96b6\"},\"src/StaticMetrics.wang\":{\"path\":\"src/StaticMetrics.wang\",\"bytes\":3127,\"git\":\"1d8bc86c2cf64ff159c42def2d118996beef4f07\",\"sha256\":\"009be4f18a72a8f2798d38be97f3e29e6cd564e59ab604f14d44031d3fb544b5\"},\"tests/StaticMetrics.test.wang\":{\"path\":\"tests/StaticMetrics.test.wang\",\"bytes\":2138,\"git\":\"ce462bfe0a9f18f066ddb8671a140f1322a556cc\",\"sha256\":\"a928b750454ccd56352759d5a07f02d366cf789556005e6521d03f944e5ee677\"},\"scripts/StaticMetricsSmoke.py\":{\"bytes\":7632,\"git\":\"6e359a78b3265bd76c586a63c84e12625462de10\",\"sha256\":\"1f9774bfd224c58215f5c88ff723e13bffea32af10de9b4d540228abc053e010\"}}")
+          absent=[p for p in new if p not in guard]
+          paths=json.loads("[\"src/MainStatic.wang\",\"wang.toml\",\"src/Frames.wang\",\"src/StaticRange.wang\",\"src/ContentEncoding.wang\",\"src/StaticValidators.wang\",\"src/StaticReload.wang\",\"src/ConfigReport.wang\",\"src/StaticStream.wang\",\"src/StaticManifest.wang\",\"src/Trailers.wang\",\"src/AssetMerklePolicy.wang\",\"src/StaticMetrics.wang\",\"tests/StaticMetrics.test.wang\",\"scripts/StaticMetricsSmoke.py\"]")
+          def git(*a):return subprocess.check_output(["git",*a],timeout=25)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def blob(b):return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+          def tree(commit):
+              rows=git("ls-tree","-r","-z",commit).split(b"\0");assert rows[-1]==b""
+              out={}
+              for row in rows[:-1]:
+                  meta,path=row.split(b"\t",1);p=path.decode();mode,kind,h=meta.decode().split(" ");assert p not in out;out[p]=(mode,kind,h)
+              return out
+          head=os.environ["GITHUB_SHA"]
+          assert git("rev-parse","HEAD").decode().strip()==head
+          assert git("show","-s","--format=%P",head).decode().strip()==base
+          assert git("rev-parse",base+"^{tree}").decode().strip()==base_tree
+          old=tree(base);live=tree(head)
+          assert wf not in old and {p for p in set(old)|set(live) if old.get(p)!=live.get(p)}=={wf}
+          assert live[wf][:2]==("100644","blob") and sha(git("show",head+":"+wf))==workflow
+          assert all(old.get(p)==("100644","blob",h) for p,h in guard.items()) and all(p not in old for p in absent)
+          def parent_headers(raw):
+              header=raw.split(b"\n\n",1);assert len(header)==2
+              return [line[7:].decode("ascii") for line in header[0].split(b"\n") if line.startswith(b"parent ")]
+          assert parent_headers(git("cat-file","-p",candidate))==[head]
+          assert git("rev-parse",candidate+"^{tree}").decode().strip()==expected
+          ct=tree(candidate)
+          assert {p for p in set(ct)|set(live) if ct.get(p)!=live.get(p)}==set(new)
+          for p,i in new.items():
+              raw=git("show",candidate+":"+p)
+              assert ct[p]==("100644","blob",i["git"]) and len(raw)==i["bytes"] and blob(raw)==i["git"] and sha(raw)==i["sha256"],p
+          for p in paths:
+              raw=git("show",candidate+":"+p)
+              assert ct[p]==("100644","blob",blob(raw)),p
+              dst=root/"src-tree"/p;dst.parent.mkdir(parents=True,exist_ok=True)
+              with dst.open("xb") as f:f.write(raw)
+          print("freeze exact source and closure",len(guard),len(new),len(paths))
+          PY
+      - name: Acquire one exact official released stock compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=wang-1.1.0-x86_64-unknown-linux-musl.tar.gz
+          sums=wang-1.1.0-x86_64-unknown-linux-musl.SHA256SUMS
+          receipt=wang-1.1.0-x86_64-unknown-linux-musl.receipt.json
+          url=https://github.com/neko233-com/wang-lang/releases/download/v1.1.0
+          cd "$WITNESS_ROOT"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 60 --max-filesize 38791382 -o "$archive" "$url/$archive"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 30 --max-filesize 455 -o "$sums" "$url/$sums"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 30 --max-filesize 2380 -o "$receipt" "$url/$receipt"
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,pathlib,struct,tarfile
+          p=pathlib.Path(".")
+          archive="wang-1.1.0-x86_64-unknown-linux-musl.tar.gz"
+          sums="wang-1.1.0-x86_64-unknown-linux-musl.SHA256SUMS"
+          receipt="wang-1.1.0-x86_64-unknown-linux-musl.receipt.json"
+          expected={archive:(38791382,"9d6465bb8af37459560ba5262f45f182c521a9d719ee0f45b4269beb6cc83888"),sums:(455,"d62f0a1f8129352752f58a30073e568b05cab15578a75a06596660ed18b204d7"),receipt:(2380,"5862ec4f9d94a44c624ca5d9bac12f7539be65533e5c6816ddeb6168ba85920b")}
+          for name,(size,h) in expected.items():
+              data=(p/name).read_bytes();assert len(data)==size and hashlib.sha256(data).hexdigest()==h,name
+          assert (p/sums).read_text().splitlines().count(expected[archive][1]+"  "+archive)==1
+          r=json.loads((p/receipt).read_bytes())
+          assert r["archive"]=={"bytes":expected[archive][0],"name":archive,"sha256":expected[archive][1]}
+          assert r["source_commit"]=="76c103d5d01efbaba60bd3506e4306779b919fa8" and r["cwang"]=="0" and r["target"]=="x86_64-unknown-linux-musl" and r["version"]=="1.1.0"
+          w=r["payload"]["wang"];assert w=={"bytes":110468080,"sha256":"63412b8b59ceaf38681620231b38f37ca93f5346ed38fa10aa49f06042dce6fc"}
+          with tarfile.open(archive,"r:gz") as t:
+              wanted=[];names=set();total=0
+              for member in t:
+                  path=pathlib.PurePosixPath(member.name)
+                  assert member.name not in names and not path.is_absolute() and ".." not in path.parts and (member.isdir() or member.isfile())
+                  names.add(member.name);total+=member.size
+                  assert len(names)<=64 and total<=160*1024*1024
+                  if member.isfile() and path.name=="wang":
+                      assert member.size==w["bytes"];wanted.append(member)
+              assert len(wanted)==1
+              f=t.extractfile(wanted[0]);assert f is not None
+              with open("wang","xb") as out:
+                  h=hashlib.sha256();size=0
+                  while data:=f.read(1024*1024):
+                      size+=len(data);assert size<=w["bytes"];h.update(data);out.write(data)
+              assert size==w["bytes"] and h.hexdigest()==w["sha256"]
+          with open("wang","rb") as f:
+              h=f.read(64);assert h[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<HH",h,16)==(3,62)
+          os.chmod("wang",0o700)
+          PY
+          timeout --kill-after=2s 10s ./wang version > version.out 2> version.err
+          test ! -s version.err
+          grep -Eq '(^|[[:space:]])1\.1\.0([[:space:]]|$)' version.out
+      - name: Exact pure metrics VM/WBC and tiny local native lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WANG_AOT_CC
+          cd "$WITNESS_ROOT/src-tree"
+          w="$WITNESS_ROOT/wang"
+          diagnose() {
+            python3 -I -B - "$1" "$2" "$3" <<'PY'
+          import json,pathlib,re,sys
+          phase=sys.argv[1];assert phase in {"check","source","wbc","build","smoke"}
+          def clean(text):
+              text=re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",text)
+              text=re.sub(r"/(?:[A-Za-z0-9_.-]+/){2,}[A-Za-z0-9_.-]+",lambda m:"<path>/"+m.group(0).rsplit("/",1)[-1],text)
+              return "".join(c if 32<=ord(c)<127 else "?" for c in text)[:300]
+          def selected(obj,depth=0):
+              if depth>8:return []
+              rows=[]
+              if isinstance(obj,dict):
+                  if "message" in obj and isinstance(obj["message"],str):
+                      code=obj.get("code")
+                      rows.append((clean(str(code)) if isinstance(code,str) else "diagnostic",clean(obj["message"])))
+                  for k in ("diagnostics","files","cases"):
+                      if k in obj:rows+=selected(obj[k],depth+1)
+              elif isinstance(obj,list):
+                  for row in obj[:24]:rows+=selected(row,depth+1)
+              return rows[:12]
+          for stream,name in (("stdout",sys.argv[2]),("stderr",sys.argv[3])):
+              path=pathlib.Path(name);assert path.is_file() and not path.is_symlink()
+              with path.open("rb") as f:raw=f.read(65537)
+              rows=[]
+              if phase in {"source","wbc"} and stream=="stdout" and len(raw)<=65536:
+                  try:rows=selected(json.loads(raw))
+                  except (ValueError,TypeError):pass
+              if not rows:
+                  lines=raw[:65536].decode("utf-8","replace").splitlines()
+                  for line in lines[:100]:
+                      if re.search(r"\b(?:error|Error|ERROR|warning|Warning|assertion|AssertionError|FAILED|unsupported|Unsupported|Traceback)\b|\bE_[A-Z0-9_]+\b",line):
+                          rows.append(("text",clean(line)))
+                      if len(rows)==12:break
+              print(json.dumps({"phase":phase,"stream":stream,"bytes":path.stat().st_size,"truncated":len(raw)>65536,"diagnostics":rows},separators=(",",":")))
+          PY
+          }
+          phase_run() {
+            local phase="$1" out="$2" err="$3" rc=0
+            shift 3
+            "$@" > "$out" 2> "$err" || rc=$?
+            printf 'phase=%s exit=%s stdout_bytes=%s stderr_bytes=%s\n' "$phase" "$rc" "$(wc -c < "$out")" "$(wc -c < "$err")"
+            if [ "$rc" -ne 0 ] || [ -s "$err" ]; then
+              diagnose "$phase" "$out" "$err"
+              if [ "$rc" -ne 0 ]; then return "$rc"; fi
+              return 1
+            fi
+          }
+          phase_run check "$WITNESS_ROOT/check.out" "$WITNESS_ROOT/check.err" timeout --kill-after=5s 40s "$w" check src/MainStatic.wang --ownership
+          for mode in source wbc; do
+            extra=(); if [ "$mode" = wbc ]; then extra+=(--wbc); fi
+            phase_run "$mode" "$WITNESS_ROOT/$mode.json" "$WITNESS_ROOT/$mode.err" timeout --kill-after=5s 60s "$w" test tests/StaticMetrics.test.wang --strict -j 1 --result-json "${extra[@]}"
+          done
+          phase_run build "$WITNESS_ROOT/build.out" "$WITNESS_ROOT/build.err" timeout --kill-after=5s 90s "$w" build-bin src/MainStatic.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$WITNESS_ROOT/native"
+          tool="$WITNESS_ROOT/native/proxysss-wang"
+          test -f "$tool" && test -x "$tool" && test ! -L "$tool" || { echo 'phase=build-output missing'; exit 1; }
+          phase_run smoke "$WITNESS_ROOT/smoke.out" "$WITNESS_ROOT/smoke.err" timeout --kill-after=5s 90s python3 -I -B scripts/StaticMetricsSmoke.py "$tool"
+          test "$(cat "$WITNESS_ROOT/smoke.out")" = 'static aggregate metrics tiny local smoke ok: default/observe/both/metrics retirement' || { echo 'phase=smoke-result unexpected'; exit 1; }
+          echo 'phase=receipt-validation'
+          python3 -I -B - <<'PY'
+          import hashlib,json,os,pathlib,struct
+          p=pathlib.Path(os.environ["WITNESS_ROOT"])
+          def sha(path):
+              h=hashlib.sha256()
+              with path.open("rb") as f:
+                  while b:=f.read(1024*1024):h.update(b)
+              return h.hexdigest()
+          def unique(pairs):
+              obj={}
+              for key,value in pairs:
+                  assert key not in obj,"duplicate result key"
+                  obj[key]=value
+              return obj
+          def nonfinite(_):
+              raise ValueError("nonfinite result number")
+          def exact_counts(actual,expected):
+              assert type(actual) is dict and actual.keys()==expected.keys()
+              assert all(type(actual[k]) is int and actual[k]==v for k,v in expected.items())
+          def verify_result(raw,scope):
+              r=json.loads(raw,object_pairs_hook=unique,parse_constant=nonfinite)
+              assert type(r) is dict and r["format"]=="wang-tests-result/1" and r["ok"] is True and r["host"]=="linux" and r["scope"]==scope and r["exact"] is False
+              assert r["filter"] is None and r["diagnostics"]==[]
+              counts=dict(passed=3,failed=0,skipped=0,unsupported=0,total=3)
+              exact_counts(r["counts"],dict(files=1,**counts))
+              assert type(r["files"]) is list and len(r["files"])==1
+              row=r["files"][0]
+              assert type(row) is dict and row["status"]=="pass" and row["diagnostics"]==[] and row["excluded"]==[]
+              exact_counts(row["counts"],counts)
+              assert type(row["cases"]) is list and len(row["cases"])==3
+              assert {case["name"] for case in row["cases"]}=={"AggregateRetirementAndStatusClasses","AggregatePeriodicAndFinalRate","AggregateSaturatingArithmetic"}
+              for case in row["cases"]:
+                  assert type(case) is dict and case["status"]=="pass" and case["diagnostics"]==[] and case["output"]=="" and case["skip_reason"] is None
+          cases=[]
+          for mode,scope in (("source","executed-vm-tests"),("wbc","executed-wbc-tests")):
+              f=p/(mode+".json");assert f.stat().st_size<=65536
+              verify_result(f.read_bytes(),scope)
+              cases.append({"mode":mode,"passed":3,"failed":0,"receipt_sha256":sha(f)})
+          exe=p/"native"/"proxysss-wang"
+          with exe.open("rb") as f:
+              h=f.read(64);assert h[:6]==b"\x7fELF\x02\x01" and struct.unpack_from("<H",h,18)[0]==62
+          records={}
+          for name in ("check.out","check.err","version.out","version.err","source.err","wbc.err","build.out","build.err","smoke.out","smoke.err"):
+              f=p/name;assert f.stat().st_size<=65536;records[name]={"bytes":f.stat().st_size,"sha256":sha(f)}
+          out={"format":"proxy-static-aggregate-metrics-witness/1","source":os.environ["CANDIDATE"],"tree":os.environ["EXPECTED_TREE"],"workflow_sha256":os.environ["WORKFLOW_SHA"],"run_id":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"compiler_sha256":sha(p/"wang"),"cwang":"0","tests":cases,"native_bytes":exe.stat().st_size,"native_sha256":sha(exe),"local_modes":["default","observe","both","metrics"],"operator_config_only_checked":True,"metrics_only_final":{"accepted":4,"retired":4,"completed":3,"interrupted":1,"status_none":1,"status_2xx":2,"status_4xx":1,"body_bytes_accepted":6,"active":0},"external_application_traffic":False,"records":records}
+          dest=p/"out"/"receipt.json";raw=json.dumps(out,separators=(",",":")).encode()+b"\n";assert len(raw)<=8192
+          with dest.open("xb") as f:f.write(raw)
+          PY
+      - name: Retain compact receipt only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: proxy-static-metrics-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/proxy-static-metrics-witness/out/receipt.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Clean owned scratch
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${WITNESS_ROOT:-}" ]; then exit 0; fi
+          test "$WITNESS_ROOT" = "$RUNNER_TEMP/proxy-static-metrics-witness"
+          test ! -L "$WITNESS_ROOT"
+          test "$(realpath -m "$WITNESS_ROOT")" = "$(realpath -m "$RUNNER_TEMP")/proxy-static-metrics-witness"
+          if [ -d "$WITNESS_ROOT" ]; then rm -rf -- "$WITNESS_ROOT"; fi
+          test ! -e "$WITNESS_ROOT" && test ! -L "$WITNESS_ROOT"
