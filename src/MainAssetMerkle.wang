@@ -4,23 +4,24 @@ import "AssetMerklePolicy.wang" as Merkle;
 import "AssetMerkleTool.wang" as Tool;
 import "StaticStream.wang" as Streams;
 fn Fail(reason:string){const out=Json.Object();Json.Set(out,"schema",Json.FromString("wang-asset-merkle/1"));Json.Set(out,"ok",Json.FromBool(false));Json.Set(out,"reason",Json.FromString(reason));Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");OperatingSystem.exit(2);}
-fn Length(text:string)->int64{
-    if(text=="0"){return 0;}if(text.Len()<1||text.Len()>8){return -1;}
-    const b=text.AsBytes();if(b[0]==48){return -1;}var n:int64=0;for i in 0..b.Len(){const digit=b[i]-48;if(digit<0||digit>9){return -1;}n=n*10+digit;}if(n>Tool.MaximumAsset){return -1;}return n;
+fn Length(text:string,large:bool)->int64{
+    var digits=8;if(large){digits=10;}
+    if(text=="0"){return 0;}if(text.Len()<1||text.Len()>digits){return -1;}
+    const b=text.AsBytes();if(b[0]==48){return -1;}var n:int64=0;for i in 0..b.Len(){const digit=b[i]-48;if(digit<0||digit>9){return -1;}n=n*10+digit;}if(!Tool.AdmittedSize(n,large)){return -1;}return n;
 }
 fn main(){
     const args=OperatingSystem.args();if(args.Len()!=2&&args.Len()!=3&&args.Len()!=5){Fail("usage");return;}
-    const command=args.Get(0);const path=args.Get(1);const generate=command=="generate"&&args.Len()==2;const publish=command=="generate-to"&&args.Len()==3;const verify=command=="verify"&&args.Len()==5;
+    const command=args.Get(0);const path=args.Get(1);const generate=command=="generate"&&args.Len()==2;const publish=(command=="generate-to"||command=="generate-large-to")&&args.Len()==3;const verify=(command=="verify"||command=="verify-large")&&args.Len()==5;const large=command=="generate-large-to"||command=="verify-large";
     if((!generate&&!publish&&!verify)||!Manifests.Relative(path)){Fail("invalid_arguments");return;}
     var sidecar="";var expectedRoot="";var expectedSize:int64=-1;
     if(publish){sidecar=args.Get(2);if(!Manifests.Relative(sidecar)||sidecar.ToLower()==path.ToLower()){Fail("invalid_arguments");return;}}
-    if(verify){sidecar=args.Get(2);expectedSize=Length(args.Get(3));expectedRoot=args.Get(4);if(!Manifests.Relative(sidecar)||sidecar.ToLower()==path.ToLower()||expectedSize<0||!Merkle.ValidHex(expectedRoot)){Fail("invalid_arguments");return;}}
+    if(verify){sidecar=args.Get(2);expectedSize=Length(args.Get(3),large);expectedRoot=args.Get(4);if(!Manifests.Relative(sidecar)||sidecar.ToLower()==path.ToLower()||expectedSize<0||!Merkle.ValidHex(expectedRoot)){Fail("invalid_arguments");return;}}
     const reader=Streams.Open(path);if(!reader.Valid()){Fail("asset_open_failed");return;}
-    if(reader.size>Tool.MaximumAsset||(verify&&reader.size!=expectedSize)){reader.Close();Fail("asset_size_rejected");return;}
-    const generated=Tool.Generate(reader.handle,reader.size);const closed=reader.Close();if(!closed||!generated.valid){Fail("asset_read_failed");return;}
+    if(!Tool.AdmittedSize(reader.size,large)||(verify&&reader.size!=expectedSize)){reader.Close();Fail("asset_size_rejected");return;}
+    const generated=Tool.GenerateBounded(reader.handle,reader.size,large);const closed=reader.Close();if(!closed||!generated.valid){Fail("asset_read_failed");return;}
     if(verify){
         const proof=Streams.Open(sidecar);if(!proof.Valid()){Fail("sidecar_open_failed");return;}
-        const matches=Tool.Matches(proof.handle,proof.size,generated,expectedRoot);const proofClosed=proof.Close();
+        const matches=Tool.MatchesBounded(proof.handle,proof.size,generated,expectedRoot,large);const proofClosed=proof.Close();
         if(!matches||!proofClosed){Fail("integrity_mismatch");return;}
     }
     if(publish){

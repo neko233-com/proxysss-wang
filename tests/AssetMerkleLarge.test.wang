@@ -1,0 +1,13 @@
+import "../src/AssetMerklePolicy.wang" as Merkle;
+import "../src/AssetMerkleTool.wang" as Tool;
+@Test
+fn LargeOperatorAdmissionIsExplicit(){
+    Assert(Tool.AdmittedSize(0,false));Assert(Tool.AdmittedSize(Tool.MaximumAsset,false));
+    Assert(!Tool.AdmittedSize(Tool.MaximumAsset+1,false));Assert(Tool.AdmittedSize(Tool.MaximumAsset+1,true));
+    Assert(Tool.AdmittedSize(Tool.MaximumLargeAsset,true));Assert(!Tool.AdmittedSize(Tool.MaximumLargeAsset+1,true));Assert(!Tool.AdmittedSize(-1,true));
+    const oldPlus=Merkle.Shape(Tool.MaximumAsset+1);AssertEq(oldPlus.leaves,1025);AssertEq(oldPlus.sidecarBytes,131104);
+    const limit=Merkle.Shape(Tool.MaximumLargeAsset);AssertEq(limit.leaves,65536);AssertEq(limit.depth,16);AssertEq(limit.sidecarBytes,Tool.MaximumLargeSidecar);
+    AssertEq(Merkle.ChunkLength(limit,65535),65536);AssertEq(Merkle.NodeOffset(limit,limit.nodes),Tool.MaximumLargeSidecar-32);
+    Assert(Tool.MaximumLargeSidecar<8388608);
+    Assert(!Tool.GenerateBounded(0,0,true).valid);Assert(!Tool.GenerateBounded(1,Tool.MaximumLargeAsset+1,true).valid);
+}
