@@ -58,8 +58,8 @@ jobs:
           import hashlib,json,os,pathlib,re,subprocess
           from pathlib import Path
           root=Path(os.environ["WITNESS_ROOT"])
-          base="e2ab4bfa79aa35899f7b95e91c70f7a66bd7fd8c"
-          base_tree="f2a6eb06b120eb0693215509f58d79ac3662e14f"
+          base="b88c5939a8fb6a0c3a16eb5a4a3939f5f41ce7f5"
+          base_tree="0b7f98a6695c3725ec5c0b6dccffcc902e47a8dc"
           candidate=os.environ["CANDIDATE"]; expected=os.environ["EXPECTED_TREE"]
           workflow=os.environ["WORKFLOW_SHA"]
           wf=".github/workflows/asset-merkle-large-witness.yml"
@@ -81,7 +81,7 @@ jobs:
           assert git("show","-s","--format=%P",head).decode().strip()==base
           assert git("rev-parse",base+"^{tree}").decode().strip()==base_tree
           old=tree(base);live=tree(head)
-          assert wf not in old and {p for p in set(old)|set(live) if old.get(p)!=live.get(p)}=={wf}
+          assert old.get(wf)==("100644","blob","397ce73cb87f3acb25725943712356399c3e186f") and {p for p in set(old)|set(live) if old.get(p)!=live.get(p)}=={wf}
           assert live[wf][:2]==("100644","blob") and sha(git("show",head+":"+wf))==workflow
           assert all(old.get(p)==("100644","blob",h) for p,h in guard.items()) and all(p not in old for p in absent)
           def parent_headers(raw):
@@ -157,20 +157,64 @@ jobs:
           unset WANG_AOT_CC
           cd "$WITNESS_ROOT/src-tree"
           w="$WITNESS_ROOT/wang"
-          timeout --kill-after=5s 40s "$w" check src/MainAssetMerkle.wang --ownership > "$WITNESS_ROOT/check.out" 2> "$WITNESS_ROOT/check.err"
-          test ! -s "$WITNESS_ROOT/check.err"
+          diagnose() {
+            python3 -I -B - "$1" "$2" "$3" <<'PY'
+          import json,pathlib,re,sys
+          phase=sys.argv[1];assert phase in {"check","source","wbc","build","smoke"}
+          def clean(text):
+              text=re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",text)
+              text=re.sub(r"/(?:[A-Za-z0-9_.-]+/){2,}[A-Za-z0-9_.-]+",lambda m:"<path>/"+m.group(0).rsplit("/",1)[-1],text)
+              return "".join(c if 32<=ord(c)<127 else "?" for c in text)[:300]
+          def selected(obj,depth=0):
+              if depth>8:return []
+              rows=[]
+              if isinstance(obj,dict):
+                  if "message" in obj and isinstance(obj["message"],str):
+                      code=obj.get("code")
+                      rows.append((clean(str(code)) if isinstance(code,str) else "diagnostic",clean(obj["message"])))
+                  for k in ("diagnostics","files","cases"):
+                      if k in obj:rows+=selected(obj[k],depth+1)
+              elif isinstance(obj,list):
+                  for row in obj[:24]:rows+=selected(row,depth+1)
+              return rows[:12]
+          for stream,name in (("stdout",sys.argv[2]),("stderr",sys.argv[3])):
+              path=pathlib.Path(name);assert path.is_file() and not path.is_symlink()
+              with path.open("rb") as f:raw=f.read(65537)
+              rows=[]
+              if phase in {"source","wbc"} and stream=="stdout" and len(raw)<=65536:
+                  try:rows=selected(json.loads(raw))
+                  except (ValueError,TypeError):pass
+              if not rows:
+                  lines=raw[:65536].decode("utf-8","replace").splitlines()
+                  for line in lines[:100]:
+                      if re.search(r"\b(?:error|Error|ERROR|warning|Warning|assertion|AssertionError|FAILED|unsupported|Unsupported|Traceback)\b|\bE_[A-Z0-9_]+\b",line):
+                          rows.append(("text",clean(line)))
+                      if len(rows)==12:break
+              print(json.dumps({"phase":phase,"stream":stream,"bytes":path.stat().st_size,"truncated":len(raw)>65536,"diagnostics":rows},separators=(",",":")))
+          PY
+          }
+          phase_run() {
+            local phase="$1" out="$2" err="$3" rc=0
+            shift 3
+            "$@" > "$out" 2> "$err" || rc=$?
+            printf 'phase=%s exit=%s stdout_bytes=%s stderr_bytes=%s\n' "$phase" "$rc" "$(wc -c < "$out")" "$(wc -c < "$err")"
+            if [ "$rc" -ne 0 ] || [ -s "$err" ]; then
+              diagnose "$phase" "$out" "$err"
+              if [ "$rc" -ne 0 ]; then return "$rc"; fi
+              return 1
+            fi
+          }
+          phase_run check "$WITNESS_ROOT/check.out" "$WITNESS_ROOT/check.err" timeout --kill-after=5s 40s "$w" check src/MainAssetMerkle.wang --ownership
           for mode in source wbc; do
             extra=(); if [ "$mode" = wbc ]; then extra+=(--wbc); fi
-            timeout --kill-after=5s 60s "$w" test tests/AssetMerkleLarge.test.wang LargeOperatorAdmissionIsExplicit --exact --strict -j 1 --result-json "${extra[@]}" > "$WITNESS_ROOT/$mode.json" 2> "$WITNESS_ROOT/$mode.err"
-            test ! -s "$WITNESS_ROOT/$mode.err"
+            phase_run "$mode" "$WITNESS_ROOT/$mode.json" "$WITNESS_ROOT/$mode.err" timeout --kill-after=5s 60s "$w" test tests/AssetMerkleLarge.test.wang LargeOperatorAdmissionIsExplicit --exact --strict -j 1 --result-json "${extra[@]}"
           done
-          timeout --kill-after=5s 90s "$w" build-bin src/MainAssetMerkle.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$WITNESS_ROOT/native" > "$WITNESS_ROOT/build.out" 2> "$WITNESS_ROOT/build.err"
-          test ! -s "$WITNESS_ROOT/build.err"
+          phase_run build "$WITNESS_ROOT/build.out" "$WITNESS_ROOT/build.err" timeout --kill-after=5s 90s "$w" build-bin src/MainAssetMerkle.wang --backend native --no-plugins --target x86_64-unknown-linux-musl -o "$WITNESS_ROOT/native"
           tool="$WITNESS_ROOT/native/proxysss-wang"
-          test -f "$tool" && test -x "$tool" && test ! -L "$tool"
-          timeout --kill-after=5s 90s python3 -I -B scripts/AssetMerkleLargeSmoke.py "$tool" > "$WITNESS_ROOT/smoke.out" 2> "$WITNESS_ROOT/smoke.err"
-          test ! -s "$WITNESS_ROOT/smoke.err"
-          test "$(cat "$WITNESS_ROOT/smoke.out")" = 'asset Merkle large operator tiny smoke ok: 4 exact sizes; no large physical data'
+          test -f "$tool" && test -x "$tool" && test ! -L "$tool" || { echo 'phase=build-output missing'; exit 1; }
+          phase_run smoke "$WITNESS_ROOT/smoke.out" "$WITNESS_ROOT/smoke.err" timeout --kill-after=5s 90s python3 -I -B scripts/AssetMerkleLargeSmoke.py "$tool"
+          test "$(cat "$WITNESS_ROOT/smoke.out")" = 'asset Merkle large operator tiny smoke ok: 4 exact sizes; no large physical data' || { echo 'phase=smoke-result unexpected'; exit 1; }
+          echo 'phase=receipt-validation'
           python3 -I -B - <<'PY'
           import hashlib,json,os,pathlib,struct
           p=pathlib.Path(os.environ["WITNESS_ROOT"])
