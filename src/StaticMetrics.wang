@@ -1,0 +1,40 @@
+// Local aggregate accounting; no sockets, paths, request labels or clock access.
+pub const Maximum:int64=9223372036854775807 as int64;
+pub fn SaturatingAdd(value:int64,delta:int64)->int64{
+    var base=value;if(base<0){base=0;}
+    if(delta<=0){return base;}if(delta>Maximum-base){return Maximum;}return base+delta;
+}
+pub class Counters{
+    accepted:int64;retired:int64;completed:int64;interrupted:int64;
+    statusNone:int64;status2xx:int64;status3xx:int64;status4xx:int64;status5xx:int64;statusOther:int64;
+    bodyBytes:int64;emitted:bool;last:int64;finished:bool;
+    pub fn Accept(){self.accepted=SaturatingAdd(self.accepted,1);}
+    pub fn Retire(status:int32,complete:bool,bytesAccepted:int64){
+        self.retired=SaturatingAdd(self.retired,1);
+        if(complete){self.completed=SaturatingAdd(self.completed,1);}else{self.interrupted=SaturatingAdd(self.interrupted,1);}
+        if(status==0){self.statusNone=SaturatingAdd(self.statusNone,1);}
+        else if(status>=200&&status<300){self.status2xx=SaturatingAdd(self.status2xx,1);}
+        else if(status>=300&&status<400){self.status3xx=SaturatingAdd(self.status3xx,1);}
+        else if(status>=400&&status<500){self.status4xx=SaturatingAdd(self.status4xx,1);}
+        else if(status>=500&&status<600){self.status5xx=SaturatingAdd(self.status5xx,1);}
+        else{self.statusOther=SaturatingAdd(self.statusOther,1);}
+        self.bodyBytes=SaturatingAdd(self.bodyBytes,bytesAccepted);
+    }
+    // First eligible poll is immediate, then >=1000ms on the supplied clock.
+    // A final zero-active drain sample is forced once, even inside the interval.
+    pub fn Poll(now:int64,active:int32,lastSample:bool)->string{
+        if(self.finished||active<0||active>4||(!lastSample&&now<0)||(lastSample&&active!=0)){return "";}
+        if(!lastSample&&self.emitted&&(now<self.last||now-self.last<1000)){return "";}
+        self.emitted=true;self.last=now;if(lastSample){self.finished=true;}
+        const out=Json.Object();
+        Json.Set(out,"kind",Json.FromString("static_metrics"));Json.Set(out,"final",Json.FromBool(lastSample));
+        Json.Set(out,"accepted",Json.FromI64(self.accepted));Json.Set(out,"retired",Json.FromI64(self.retired));
+        Json.Set(out,"completed",Json.FromI64(self.completed));Json.Set(out,"interrupted",Json.FromI64(self.interrupted));
+        Json.Set(out,"status_none",Json.FromI64(self.statusNone));Json.Set(out,"status_2xx",Json.FromI64(self.status2xx));
+        Json.Set(out,"status_3xx",Json.FromI64(self.status3xx));Json.Set(out,"status_4xx",Json.FromI64(self.status4xx));
+        Json.Set(out,"status_5xx",Json.FromI64(self.status5xx));Json.Set(out,"status_other",Json.FromI64(self.statusOther));
+        Json.Set(out,"body_bytes_accepted",Json.FromI64(self.bodyBytes));Json.Set(out,"active",Json.FromI64(active as int64));Json.Set(out,"capacity",Json.FromI64(4));
+        return Json.Stringify(out);
+    }
+}
+pub fn New()->Counters{return new Counters{accepted:0,retired:0,completed:0,interrupted:0,statusNone:0,status2xx:0,status3xx:0,status4xx:0,status5xx:0,statusOther:0,bodyBytes:0,emitted:false,last:0,finished:false};}
