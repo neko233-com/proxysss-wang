@@ -1,0 +1,37 @@
+import "../src/AssetMerkleManifest.wang" as Verify;
+const Root:string="03cdbdc77dda36315700a9115a629c342c5c9c38f08a2be590b8dfd4275c7c27";
+const Header:string="STATIC-MANIFEST/2\nversion=7\n";
+fn One(uri:string,asset:string,proof:string,size:string)->string{return "asset="+uri+"|"+asset+"|-|stream|1|application/octet-stream|"+size+"|"+proof+"|"+Root+"|-|-|-\n";}
+fn Both(uri:string)->string{return "asset="+uri+"|a.bin|a.gz|stream|1|application/octet-stream|5|a.proof|"+Root+"|3|z.proof|"+Root+"\n";}
+@Test
+fn ManifestAliasAndRoleAccounting(){
+    const plan=Verify.Build((Header+Both("/a")+Both("/alias")).AsBytes(),"catalog.txt",false);
+    Assert(plan.valid);AssertEq(plan.version,7);AssertEq(plan.representations,4);AssertEq(plan.items.Len(),2);AssertEq(plan.assetBytes,8);AssertEq(plan.sidecarBytes,192);
+    Assert(!plan.items.Get(0).gzip);Assert(plan.items.Get(1).gzip);
+    const mixed=Verify.Build((Header+Both("/a")+One("/raw","a.gz","z.proof","3")).AsBytes(),"catalog.txt",false);
+    Assert(mixed.valid);AssertEq(mixed.representations,3);AssertEq(mixed.items.Len(),3);AssertEq(mixed.assetBytes,11);
+}
+@Test
+fn ManifestAggregateAdmissionIsBeforePayload(){
+    const full=One("/a","a.bin","a.proof","67108864");
+    const same=One("/alias","a.bin","a.proof","67108864");
+    const extra=One("/b","b.bin","b.proof","1");
+    const old=Verify.Build((Header+full+same).AsBytes(),"catalog.txt",false);
+    Assert(old.valid);AssertEq(old.assetBytes,67108864);AssertEq(old.items.Len(),1);AssertEq(old.representations,2);
+    Assert(!Verify.Build((Header+full+extra).AsBytes(),"catalog.txt",false).valid);
+    const huge=One("/a","a.bin","a.proof","4294967296");
+    const large=Verify.Build((Header+huge).AsBytes(),"catalog.txt",true);
+    Assert(large.valid);AssertEq(large.assetBytes,4294967296 as int64);AssertEq(large.sidecarBytes,4194336);
+    Assert(!Verify.Build((Header+huge+extra).AsBytes(),"catalog.txt",true).valid);
+    Assert(!Verify.Build((Header+One("/a","a.bin","a.proof","4294967297")).AsBytes(),"catalog.txt",true).valid);
+}
+@Test
+fn ManifestAllProofsAndControlsStrict(){
+    const old="asset=/a|a.bin|-|stream|1\n";
+    Assert(!Verify.Build(("STATIC-MANIFEST/1\n"+old).AsBytes(),"catalog.txt",false).valid);
+    Assert(!Verify.Build((Header+old).AsBytes(),"catalog.txt",false).valid);
+    Assert(!Verify.Build((Header+One("/a","catalog.txt","a.proof","0")).AsBytes(),"catalog.txt",false).valid);
+    Assert(!Verify.Build((Header+One("/a","a.bin","CATALOG.TXT","0")).AsBytes(),"catalog.txt",false).valid);
+    Assert(!Verify.Build((Header+One("/a","a.bin","a.proof","0")).AsBytes(),"nested/catalog.txt",false).valid);
+    Assert(!Verify.Build((Header+One("/a","../a.bin","a.proof","0")).AsBytes(),"catalog.txt",false).valid);
+}

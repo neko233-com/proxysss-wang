@@ -1,0 +1,65 @@
+// Read-only offline proof verification over one explicitly selected manifest.
+import "StaticManifest.wang" as Manifests;
+import "StaticStream.wang" as Streams;
+import "AssetMerklePolicy.wang" as Merkle;
+import "AssetMerkleTool.wang" as Tool;
+pub class Representation{asset:string;sidecar:string;size:int64;root:string;gzip:bool;}
+pub class Plan{
+    valid:bool;version:int64;representations:int32;assetBytes:int64;sidecarBytes:int64;large:bool;items:List<Representation>;
+    pub fn Consider(asset:string,proof:Manifests.Integrity,gzip:bool)->bool{
+        if(self.representations>=32||!Tool.AdmittedSize(proof.size,self.large)){return false;}
+        for i in 0..self.items.Len(){
+            const old=self.items.Get(i);
+            if(old.asset==asset&&old.sidecar==proof.sidecar&&old.size==proof.size&&old.root==proof.root&&old.gzip==gzip){
+                self.representations+=1;return true;
+            }
+        }
+        var cap=Tool.MaximumAsset;if(self.large){cap=Tool.MaximumLargeAsset;}
+        if(self.items.Len()>=32||proof.size>cap-self.assetBytes){return false;}
+        const g=Merkle.Shape(proof.size);if(!g.valid){return false;}
+        // At most 32 records, each independently admitted packed sidecar.
+        self.items.Push(new Representation{asset:asset.Substr(0,asset.Len() as int32),sidecar:proof.sidecar.Substr(0,proof.sidecar.Len() as int32),size:proof.size,root:proof.root.Substr(0,proof.root.Len() as int32),gzip:gzip});
+        self.assetBytes+=proof.size;self.sidecarBytes+=g.sidecarBytes;self.representations+=1;return true;
+    }
+}
+fn Empty(large:bool)->Plan{const rows:List<Representation> = List.New();return new Plan{valid:false,version:0,representations:0,assetBytes:0,sidecarBytes:0,large:large,items:rows};}
+pub fn ManifestName(path:string)->bool{return path.Len()<=128&&Manifests.Relative(path)&&!path.Contains("/");}
+pub fn Build(raw:bytes,manifest:string,large:bool)->Plan{
+    if(!ManifestName(manifest)){return Empty(large);}
+    const catalog=Manifests.Parse(raw);if(!catalog.valid||catalog.version<=0||!catalog.Controls(manifest,"")){return Empty(large);}
+    const plan=Empty(large);
+    for i in 0..catalog.entries.Len(){
+        const row=catalog.entries.Get(i);
+        if(!plan.Consider(row.identity,row.identityProof,false)){return Empty(large);}
+        if(row.gzip!=""&&!plan.Consider(row.gzip,row.gzipProof,true)){return Empty(large);}
+    }
+    plan.valid=true;plan.version=catalog.version;return plan;
+}
+pub class Report{valid:bool;reason:string;version:int64;digest:string;representations:int32;unique:int32;assetBytes:int64;sidecarBytes:int64;}
+fn Failed(reason:string)->Report{return new Report{valid:false,reason:reason,version:0,digest:"",representations:0,unique:0,assetBytes:0,sidecarBytes:0};}
+fn ReadManifest(path:string)->bytes{
+    const reader=Streams.Open(path);if(!reader.Valid()){return b"";}
+    if(reader.size<=0||reader.size>Manifests.MaximumBytes){reader.Close();return b"";}
+    const size=reader.size;const result=Sys.FsReadByteReaderRange(reader.handle,0,size);const closed=reader.Close();
+    if(!closed||!Result.IsOk(result)){return b"";}const raw=Result.UnwrapOr(result,b"");if(raw.Len()!=size){return b"";}return raw;
+}
+fn Check(row:Representation,large:bool)->bool{
+    const reader=Streams.Open(row.asset);if(!reader.Valid()){return false;}
+    if(reader.size!=row.size||(row.gzip&&!reader.GzipMagic())){reader.Close();return false;}
+    const generated=Tool.GenerateBounded(reader.handle,reader.size,large);const closed=reader.Close();
+    if(!closed||!generated.valid||generated.root!=row.root){return false;}
+    const proof=Streams.Open(row.sidecar);if(!proof.Valid()){return false;}
+    const matches=Tool.MatchesBounded(proof.handle,proof.size,generated,row.root,large);const proofClosed=proof.Close();
+    return matches&&proofClosed;
+}
+pub fn Verify(manifest:string,large:bool)->Report{
+    if(!ManifestName(manifest)){return Failed("invalid_arguments");}
+    const raw=ReadManifest(manifest);if(raw.Len()==0){return Failed("manifest_read_failed");}
+    const plan=Build(raw,manifest,large);if(!plan.valid){return Failed("manifest_policy_rejected");}
+    // Complete all structural and aggregate admission before reading payloads.
+    for i in 0..plan.items.Len(){if(!Check(plan.items.Get(i),large)){return Failed("representation_mismatch");}}
+    const latest=ReadManifest(manifest);if(latest.Len()!=raw.Len()){return Failed("manifest_changed");}
+    for i in 0..raw.Len(){if(latest[i]!=raw[i]){return Failed("manifest_changed");}}
+    const digest=Crypto.Sha256Hex(Crypto.HexEncode(raw));
+    return new Report{valid:true,reason:"",version:plan.version,digest:digest,representations:plan.representations,unique:plan.items.Len(),assetBytes:plan.assetBytes,sidecarBytes:plan.sidecarBytes};
+}
