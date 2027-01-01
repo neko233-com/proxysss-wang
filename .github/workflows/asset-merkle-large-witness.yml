@@ -58,13 +58,13 @@ jobs:
           import hashlib,json,os,pathlib,re,subprocess
           from pathlib import Path
           root=Path(os.environ["WITNESS_ROOT"])
-          base="b88c5939a8fb6a0c3a16eb5a4a3939f5f41ce7f5"
-          base_tree="0b7f98a6695c3725ec5c0b6dccffcc902e47a8dc"
+          base="9449ec6cbde6eb5ff04dc94a4548ddce07262bce"
+          base_tree="08af18791fab21322b69dd4b835f5eac9309d7d9"
           candidate=os.environ["CANDIDATE"]; expected=os.environ["EXPECTED_TREE"]
           workflow=os.environ["WORKFLOW_SHA"]
           wf=".github/workflows/asset-merkle-large-witness.yml"
           guard=json.loads("{\"src/AssetMerklePolicy.wang\":\"5e082470ea0b8cf3f31186e78d1adfa6f4995f4f\",\"src/StaticStream.wang\":\"f4768ab587b736745b54ce1b5eea9ecaf7bc253a\",\"src/StaticManifest.wang\":\"300da5319a53f72194c4cb7806939fa569d70830\",\"src/Frames.wang\":\"6b30a8f37f2474d347d7c6390d5b1f3ae4bb6678\",\"src/Trailers.wang\":\"ecfab9a1ea29d40abcbdc218de47fcac7396b69e\",\"src/StaticRange.wang\":\"04ef0e328917fe9bd37b3d35597be87d4c0a92cc\",\"tests/AssetMerklePolicy.test.wang\":\"38fcc497f80b7ca57de47b8a148c7f104b14e8a3\",\"scripts/AssetMerklePublishSmoke.py\":\"d8c0764d0dcd0196bf5bc30ff7e1dd893c4c45af\",\"wang.toml\":\"8ac4398e99e11f4fba9b16bbe884f72e734b5384\",\"README.md\":\"f1942c8536f71cb7be91a6222fcd7fa9ac574a0a\",\"AGENTS.md\":\"46daa2e418a903eb42469cff7d1f169600a923c0\",\"PLAN.md\":\"713881de1b532e31080fb7b729eac67929e36337\",\"src/AssetMerkleTool.wang\":\"81b2d7998029afbf81ad61d027f851b4289ec148\",\"src/MainAssetMerkle.wang\":\"9ac9f4d8988d5e83be0cc9e3b2384c12c83f1e6b\"}")
-          new=json.loads("{\"src/AssetMerkleTool.wang\":{\"bytes\":3500,\"git\":\"9d2ae6ba6af87d3d2b5921e3facea011929fdaf4\",\"sha256\":\"4e5156936719917e78bef5028b85a8ffc6471e2a57b534e34ea1f6dc9b49bff4\"},\"src/MainAssetMerkle.wang\":{\"bytes\":3661,\"git\":\"f3ff6b6c46bb0e79602cda0c5461d9dd0ebd1b8e\",\"sha256\":\"764eb4abfad1ccc2d40fdbc7ebaa0c0cc43e5f9c9a2ddb7a9bf9972c1e1e191a\"},\"tests/AssetMerkleLarge.test.wang\":{\"bytes\":1076,\"git\":\"b84599de4e282c155999fad4e9cdd1dae11be2c6\",\"sha256\":\"9802d558e208019804b23c313428303d451808c367e914e76cdef2125b3af282\"},\"scripts/AssetMerkleLargeSmoke.py\":{\"bytes\":3758,\"git\":\"3d5b5f1fd830f683dac5fb840619d3d01c5459ce\",\"sha256\":\"c350112e2b4fa229a20f4e859ca55de47d61444b05cfaf927c6fa5964434269d\"}}")
+          new=json.loads("{\"src/AssetMerkleTool.wang\":{\"bytes\":3500,\"git\":\"9d2ae6ba6af87d3d2b5921e3facea011929fdaf4\",\"sha256\":\"4e5156936719917e78bef5028b85a8ffc6471e2a57b534e34ea1f6dc9b49bff4\"},\"src/MainAssetMerkle.wang\":{\"bytes\":3661,\"git\":\"f3ff6b6c46bb0e79602cda0c5461d9dd0ebd1b8e\",\"sha256\":\"764eb4abfad1ccc2d40fdbc7ebaa0c0cc43e5f9c9a2ddb7a9bf9972c1e1e191a\"},\"tests/AssetMerkleLarge.test.wang\":{\"bytes\":1076,\"git\":\"b84599de4e282c155999fad4e9cdd1dae11be2c6\",\"sha256\":\"9802d558e208019804b23c313428303d451808c367e914e76cdef2125b3af282\"},\"scripts/AssetMerkleLargeSmoke.py\":{\"bytes\":4128,\"git\":\"6068807f3cb7d58609b515ce4c47054c11936c57\",\"sha256\":\"68861d3a7b73a5073ce7c88872e58372311c3efeeeea568b4cb5aa509ab6f743\"}}")
           absent=[p for p in new if p not in guard]
           paths=json.loads("[\"src/AssetMerklePolicy.wang\",\"src/StaticStream.wang\",\"src/StaticManifest.wang\",\"src/Frames.wang\",\"src/Trailers.wang\",\"src/StaticRange.wang\",\"wang.toml\",\"src/AssetMerkleTool.wang\",\"src/MainAssetMerkle.wang\",\"tests/AssetMerkleLarge.test.wang\",\"scripts/AssetMerkleLargeSmoke.py\"]")
           def git(*a):return subprocess.check_output(["git",*a],timeout=25)
@@ -81,7 +81,7 @@ jobs:
           assert git("show","-s","--format=%P",head).decode().strip()==base
           assert git("rev-parse",base+"^{tree}").decode().strip()==base_tree
           old=tree(base);live=tree(head)
-          assert old.get(wf)==("100644","blob","397ce73cb87f3acb25725943712356399c3e186f") and {p for p in set(old)|set(live) if old.get(p)!=live.get(p)}=={wf}
+          assert old.get(wf)==("100644","blob","51b5da51250676b461ba32d2449dd4af190501fd") and {p for p in set(old)|set(live) if old.get(p)!=live.get(p)}=={wf}
           assert live[wf][:2]==("100644","blob") and sha(git("show",head+":"+wf))==workflow
           assert all(old.get(p)==("100644","blob",h) for p,h in guard.items()) and all(p not in old for p in absent)
           def parent_headers(raw):
