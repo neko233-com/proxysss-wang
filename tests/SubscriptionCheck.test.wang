@@ -1,0 +1,32 @@
+import "../src/SubscriptionCheck.wang" as Check;
+const Bound:string="127.0.0.1:7000";
+const Raw:string="GATEWAY/1\nversion=8\nroute=localhost|/a|127.0.0.1:7010,127.0.0.1:7011|0|0\nroute=localhost|/b|127.0.0.1:7012|2|3\n";
+@Test
+fn OfflineSubscriptionCountsAndDigest(){
+    const raw=Raw.AsBytes();const r=Check.Check(raw,Bound,2,7);
+    Assert(r.valid);AssertEq(r.currentVersion,7);AssertEq(r.candidateVersion,8);AssertEq(r.routes,2);AssertEq(r.origins,3);AssertEq(r.poolSlots,6);
+    AssertEq(r.digest,Crypto.Sha256Hex(Crypto.HexEncode(raw)));
+    const noPool=Check.Check(raw,Bound,0,0);Assert(noPool.valid);AssertEq(noPool.poolSlots,0);
+    raw[0]=0;Assert(!Check.Check(raw,Bound,2,7).valid);AssertEq(r.candidateVersion,8);
+}
+@Test
+fn OfflineSubscriptionUsesOrdinaryRefusals(){
+    Assert(!Check.Check(Raw.AsBytes(),Bound,2,8).valid);Assert(!Check.Check(Raw.AsBytes(),Bound,16,7).valid);
+    Assert(!Check.Check(b"GATEWAY/1\nversion=8\nroute=localhost|/|127.0.0.1:7000|0|0\n",Bound,2,7).valid);
+    Assert(!Check.Check(b"GATEWAY/1\nversion=8\nroute=localhost|/|127.0.0.1:7010|0|0\nroute=LOCALHOST|/|127.0.0.1:7011|0|0\n",Bound,2,7).valid);
+    Assert(!Check.Check(b"GATEWAY/1\nversion=8\nroute=localhost|/../x|127.0.0.1:7010|0|0\n",Bound,2,7).valid);
+    Assert(!Check.Check(b"GATEWAY/1\nversion=8\nroute=localhost|/|127.0.0.1:7010|1|0\n",Bound,2,7).valid);
+    Assert(!Check.Check(b"GATEWAY/1\r\nversion=8\r\nroute=localhost|/|127.0.0.1:7010|0|0\r\n",Bound,2,7).valid);
+    Assert(!Check.Check(Bytes.New(8193),Bound,2,7).valid);
+}
+@Test
+fn OfflineSubscriptionContextAndCanonicalArguments(){
+    AssertEq(Check.Decimal("0",32),0);AssertEq(Check.Decimal("32",32),32);AssertEq(Check.Decimal("33",32),-1);AssertEq(Check.Decimal("01",32),-1);
+    AssertEq(Check.Decimal("9223372036854775807",Check.MaximumVersion),Check.MaximumVersion);
+    AssertEq(Check.Decimal("9223372036854775808",Check.MaximumVersion),-1);
+    Assert(Check.ValidName("candidate.routes"));Assert(!Check.ValidName("../candidate.routes"));Assert(!Check.ValidName("sub/candidate.routes"));Assert(!Check.ValidName("."));
+    AssertEq(Check.Check(Raw.AsBytes(),"127.0.0.1:0",2,7).reason,"context_rejected");
+    AssertEq(Check.Check(Raw.AsBytes(),"127.0.0.1:07000",2,7).reason,"context_rejected");
+    AssertEq(Check.Check(Raw.AsBytes(),Bound,33,7).reason,"context_rejected");
+    AssertEq(Check.Check(Raw.AsBytes(),Bound,2,-1).reason,"context_rejected");
+}

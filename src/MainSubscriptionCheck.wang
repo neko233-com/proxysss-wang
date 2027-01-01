@@ -1,0 +1,15 @@
+import OperatingSystem;
+import "SubscriptionCheck.wang" as Check;
+fn Fail(reason:string){
+    const out=Json.Object();Json.Set(out,"schema",Json.FromString("proxy-subscription-check/1"));Json.Set(out,"ok",Json.FromBool(false));Json.Set(out,"reason",Json.FromString(reason));Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");OperatingSystem.exit(2);
+}
+fn main(){
+    const args=OperatingSystem.args();if(args.Len()!=4){Fail("invalid_arguments");return;}
+    const bound=args.Get(0);const pool=Check.Decimal(args.Get(1),32);const current=Check.Decimal(args.Get(2),Check.MaximumVersion);const path=args.Get(3);
+    if(pool<0||current<0||!Check.ValidName(path)){Fail("invalid_arguments");return;}
+    const report=Check.CheckFile(path,bound,pool as int32,current);if(!report.valid){Fail(report.reason);return;}
+    const out=Json.Object();Json.Set(out,"schema",Json.FromString("proxy-subscription-check/1"));Json.Set(out,"ok",Json.FromBool(true));
+    Json.Set(out,"current_version_supplied",Json.FromI64(report.currentVersion));Json.Set(out,"candidate_version",Json.FromI64(report.candidateVersion));Json.Set(out,"descriptor_sha256",Json.FromString(report.digest));
+    Json.Set(out,"routes",Json.FromI64(report.routes as int64));Json.Set(out,"origins",Json.FromI64(report.origins as int64));Json.Set(out,"pool_slots",Json.FromI64(report.poolSlots as int64));
+    Sys.OsStdioWrite("stdout",Json.Stringify(out)+"\n");
+}

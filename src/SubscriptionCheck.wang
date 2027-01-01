@@ -1,0 +1,50 @@
+// Offline operator preflight only: use the existing ordinary subscription admission.
+// No owner mutation, endpoint connection, live-version lookup or publication.
+import "Gateway.wang" as Gateway;
+import "GatewayReload.wang" as Reload;
+import "StaticStream.wang" as Streams;
+import "AssetMerklePolicy.wang" as Merkle;
+pub const MaximumBytes:int64=8192;
+pub const MaximumVersion:int64=9223372036854775807 as int64;
+pub class Report{valid:bool;reason:string;currentVersion:int64;candidateVersion:int64;digest:string;routes:int32;origins:int32;poolSlots:int32;}
+fn Failed(reason:string)->Report{return new Report{valid:false,reason:reason,currentVersion:0,candidateVersion:0,digest:"",routes:0,origins:0,poolSlots:0};}
+pub fn Decimal(text:string,maximum:int64)->int64{
+    if(maximum<0||text.Len()<1||text.Len()>19){return -1;}
+    const b=text.AsBytes();if(b.Len()>1&&b[0]==48){return -1;}
+    var n:int64=0;for i in 0..b.Len(){
+        const digit=b[i]-48;if(digit<0||digit>9||digit>maximum||n>(maximum-digit)/10){return -1;}n=n*10+digit;
+    }return n;
+}
+// Same simple cwd filename grammar used by the existing ordinary reload option.
+pub fn ValidName(name:string)->bool{
+    if(name.Len()<1||name.Len()>128||name=="."||name==".."){return false;}
+    const raw=name.AsBytes();for i in 0..raw.Len(){const c=raw[i];if(!((c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c==45||c==46||c==95)){return false;}}
+    return true;
+}
+pub fn Check(raw:bytes,bound:string,pool:int32,currentVersion:int64)->Report{
+    if(!Gateway.SubscriptionContext(bound,pool,currentVersion)){return Failed("context_rejected");}
+    if(raw.Len()<1||raw.Len()>MaximumBytes){return Failed("descriptor_rejected");}
+    const version=Gateway.SubscriptionVersion(raw,bound,pool,currentVersion,0);
+    if(version<=currentVersion){return Failed("descriptor_rejected");}
+    // Parse the same held bytes for fixed counts only, not an alternate gate.
+    const descriptor=Reload.Parse(raw);if(!descriptor.valid||descriptor.version!=version){return Failed("descriptor_rejected");}
+    var origins:int32=0;for i in 0..descriptor.routes.Len(){origins+=descriptor.routes.Get(i).origins.Split(",").Len() as int32;}
+    const slots=origins*pool;const digest=Crypto.Sha256Hex(Crypto.HexEncode(raw));
+    if(!Merkle.ValidHex(digest)||origins<1||origins>16||slots>32){return Failed("descriptor_rejected");}
+    return new Report{valid:true,reason:"",currentVersion:currentVersion,candidateVersion:version,digest:digest,routes:descriptor.routes.Len(),origins:origins,poolSlots:slots};
+}
+fn Read(path:string)->bytes{
+    const reader=Streams.Open(path);if(!reader.Valid()){return b"";}
+    if(reader.size<1||reader.size>MaximumBytes){reader.Close();return b"";}
+    const size=reader.size;const r=Sys.FsReadByteReaderRange(reader.handle,0,size);const closed=reader.Close();
+    if(!closed||!Result.IsOk(r)){return b"";}const raw=Result.UnwrapOr(r,b"");if(raw.Len()!=size){return b"";}return raw;
+}
+pub fn CheckFile(path:string,bound:string,pool:int32,currentVersion:int64)->Report{
+    if(!ValidName(path)){return Failed("invalid_arguments");}
+    if(!Gateway.SubscriptionContext(bound,pool,currentVersion)){return Failed("context_rejected");}
+    const raw=Read(path);if(raw.Len()==0){return Failed("descriptor_read_failed");}
+    const report=Check(raw,bound,pool,currentVersion);if(!report.valid){return report;}
+    const latest=Read(path);if(latest.Len()!=raw.Len()){return Failed("descriptor_changed");}
+    for i in 0..raw.Len(){if(latest[i]!=raw[i]){return Failed("descriptor_changed");}}
+    return report;
+}
