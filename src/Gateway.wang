@@ -595,6 +595,37 @@ fn Run(listener:int64,config:Gateway,provider:Transport.Provider,capacity:int32,
         }
     }
 }
+// The same closed manifest policy is used by local reload and remote
+// subscription admission. No network, route creation or generation effects.
+fn DescriptorPolicy(d:Reload.Descriptor,currentVersion:int64,bound:string,poolCapacity:int32,now:int64)->string{
+    if(!d.valid){return "descriptor_policy";}
+    if(d.version<=currentVersion){return "stale_version";}
+    var origins:int32=0;
+    for i in 0..d.routes.Len(){
+        const spec=d.routes.Get(i);if(!RouteValid(spec.host,spec.path,spec.origins)){return "route_policy";}
+        for j in 0..i{const prior=d.routes.Get(j);if(prior.host==spec.host&&prior.path==spec.path){return "duplicate_route";}}
+        // Reload.Parse caps paired rates/bursts at 1,000,000. Multiplying
+        // an enabled rate by 1000 stays in Traffic.NewRoutePolicy's exact
+        // admitted range (1..1,000,000,000); zero/zero is disabled. The
+        // original local policy additionally requires nonnegative time.
+        // Preserve that per-row rejection before self/capacity checks.
+        if(now<0){return "route_rate";}
+        const entries=spec.origins.Split(",");
+        for j in 0..entries.Len(){const fields=entries.Get(j).Split("@");if(CanonicalEndpoint(fields.Get(0))==bound){return "self_origin";}}
+        origins+=entries.Len() as int32;
+        if(origins>16||origins*poolCapacity>32){return "origin_capacity";}
+    }
+    return "";
+}
+pub fn SubscriptionContext(bound:string,poolCapacity:int32,currentVersion:int64)->bool{
+    return currentVersion>=0&&poolCapacity>=0&&poolCapacity<=32&&Loopback(bound,false)&&CanonicalEndpoint(bound)==bound;
+}
+pub fn SubscriptionVersion(raw:bytes,bound:string,poolCapacity:int32,currentVersion:int64,now:int64)->int64{
+    if(!SubscriptionContext(bound,poolCapacity,currentVersion)){return -1;}
+    const descriptor=Reload.Parse(raw);
+    if(DescriptorPolicy(descriptor,currentVersion,bound,poolCapacity,now)!=""){return -1;}
+    return descriptor.version;
+}
 fn NoRouteCandidate()->List<Gateway>{const empty:List<Gateway> =List.New();return empty;}
 class GatewayReloadState{
     lastDigest:string;fault:string;quiet:bool;
@@ -608,14 +639,12 @@ class GatewayReloadState{
         const raw=Result.UnwrapOr(r,b"");const after=Sys.FsStat(path,false);
         if(raw.Len()!=size||!self.Regular(after)||Json.AsI64(Json.Get(Json.Get(after,"value"),"size"))!=size||Json.AsI64(Json.Get(Json.Get(after,"value"),"modified"))!=modified){self.Reject("descriptor_changed");return NoRouteCandidate();}
         const digest=Crypto.Sha256Hex(Crypto.HexEncode(raw));if(digest==self.lastDigest){return NoRouteCandidate();}self.lastDigest=digest;self.fault="";
-        const d=Reload.Parse(raw);if(!d.valid){self.Reject("descriptor_policy");return NoRouteCandidate();}
-        if(d.version<=currentVersion){self.Reject("stale_version");return NoRouteCandidate();}
+        const d=Reload.Parse(raw);const reason=DescriptorPolicy(d,currentVersion,bound,poolCapacity,now);
+        if(reason!=""){self.Reject(reason);return NoRouteCandidate();}
         const routes:List<Route> =List.New();const origins:List<Origin> =List.New();var policyOn=metricsMs>0;
-        for i in 0..d.routes.Len(){const spec=d.routes.Get(i);if(!RouteValid(spec.host,spec.path,spec.origins)){self.Reject("route_policy");return NoRouteCandidate();}
-            for j in 0..routes.Len(){const prior=routes.Get(j);if(prior.hostName==spec.host&&prior.pathPrefix==spec.path){self.Reject("duplicate_route");return NoRouteCandidate();}}
+        for i in 0..d.routes.Len(){const spec=d.routes.Get(i);
             const row=NewRoute(spec.host,spec.path,spec.origins,poolCapacity,spec.rate,spec.burst,threshold,cooldown,now);if(!row.policy.Valid()){self.Reject("route_rate");return NoRouteCandidate();}
-            for j in 0..row.origins.Len(){const origin=row.origins.Get(j);if(origin.upstream==bound){self.Reject("self_origin");return NoRouteCandidate();}origins.Push(origin);}
-            if(origins.Len()>16||origins.Len()*poolCapacity>32){self.Reject("origin_capacity");return NoRouteCandidate();}
+            for j in 0..row.origins.Len(){origins.Push(row.origins.Get(j));}
             if(spec.rate>0){policyOn=true;}routes.Push(row);
         }
         const latest=Sys.FsStat(path,false);if(!self.Regular(latest)||Json.AsI64(Json.Get(Json.Get(latest,"value"),"size"))!=size){self.Reject("descriptor_superseded");return NoRouteCandidate();}

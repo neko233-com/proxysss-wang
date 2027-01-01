@@ -119,6 +119,13 @@ pub class Frame {
         return true;
     }
 
+    // Subscription GET accepts an unencoded descriptor only. Inspect the
+    // already validated header spans, not untrusted raw delimiter searches.
+    pub fn HasContentEncoding()->bool{
+        for i in 0..self.count{const h=self.headers.Get(i);if(Equal(self.data,h.start,h.colon,b"content-encoding",true)){return true;}}
+        return false;
+    }
+
     pub fn Matches(host:bytes,prefix:bytes)->bool{
         if(self.hostIndex<0){return false;}const h=self.headers.Get(self.hostIndex);if(!Equal(self.data,h.valueStart,h.valueEnd,host,true)){return false;}
         if(prefix.Len()==1&&prefix[0]==47){return true;}

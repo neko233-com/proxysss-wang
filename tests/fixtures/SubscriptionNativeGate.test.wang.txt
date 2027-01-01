@@ -1,0 +1,23 @@
+import "../../src/SubscriptionPolicy.wang" as Subscription;
+import "../../src/SubscriptionFetch.wang" as Fetch;
+import "../../src/TlsFiles.wang" as TlsFiles;
+import OperatingSystem;
+
+fn main(){
+    const args=OperatingSystem.args();
+    AssertEq(args.Len(),5);
+    const state=Subscription.New("127.0.0.1:7000",0,0);
+    const initial=b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:7010|0|0\n";
+    const updated=b"GATEWAY/1\nversion=2\nroute=localhost|/|127.0.0.1:7011|0|0\n";
+    Assert(state.ApplyOperatorCandidate(initial));
+    const trust=TlsFiles.Public(args.Get(1));Assert(Result.IsOk(trust));
+    var timeout:int32=2000;if(args.Get(4)=="stall"){timeout=150;}
+    const code=Fetch.Refresh(state,args.Get(0),args.Get(2),"/routes?key=fixture",Result.UnwrapOr(trust,b""),timeout);
+    AssertEq(code,args.Get(3));
+    if(code=="ok"){
+        AssertEq(state.Version(),2 as int64);AssertEq(Crypto.HexEncode(state.Snapshot()),Crypto.HexEncode(updated));
+    }else{
+        AssertEq(state.Version(),1 as int64);AssertEq(Crypto.HexEncode(state.Snapshot()),Crypto.HexEncode(initial));
+    }
+    Io.Println(code);
+}

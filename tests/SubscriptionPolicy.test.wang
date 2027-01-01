@@ -1,0 +1,53 @@
+import "../src/SubscriptionPolicy.wang" as Subscription;
+import "../src/Frames.wang" as Frames;
+
+@Test
+fn SnapshotDetachedAndHigherOnly(){
+    const state=Subscription.New("127.0.0.1:7000",2,1);
+    Assert(state.Ready());AssertEq(state.Version(),1 as int64);
+    const raw="GATEWAY/1\nversion=2\nroute=localhost|/|127.0.0.1:7010|0|0\n".AsBytes();
+    Assert(state.ApplyOperatorCandidate(raw));AssertEq(state.Version(),2 as int64);
+    const expected=Crypto.HexEncode(raw);raw[0]=0;
+    AssertEq(Crypto.HexEncode(state.Snapshot()),expected);
+    const copy=state.Snapshot();copy[0]=0;
+    AssertEq(Crypto.HexEncode(state.Snapshot()),expected);
+    Assert(!state.ApplyOperatorCandidate(state.Snapshot()));
+    AssertEq(state.Version(),2 as int64);
+}
+
+@Test
+fn SemanticAndFramingFailuresPreserve(){
+    const state=Subscription.New("127.0.0.1:7000",16,0);
+    const initial=b"GATEWAY/1\nversion=1\nroute=localhost|/|127.0.0.1:7010|0|0\n";
+    Assert(state.ApplyOperatorCandidate(initial));
+    Assert(!state.ApplyOperatorCandidate(b"GATEWAY/1\nversion=2\nroute=localhost|/|127.0.0.1:7000|0|0\n"));
+    Assert(!state.ApplyOperatorCandidate(b"GATEWAY/1\nversion=2\nroute=localhost|/|127.0.0.1:7010|0|0\nroute=LOCALHOST|/|127.0.0.1:7011|0|0\n"));
+    Assert(!state.ApplyOperatorCandidate(b"GATEWAY/1\nversion=2\nroute=localhost|/|127.0.0.1:7010,127.0.0.1:7011,127.0.0.1:7012|0|0\n"));
+    Assert(!state.ApplyOperatorCandidate(b"GATEWAY/1\nversion=2\nroute=localhost|/../x|127.0.0.1:7010|0|0\n"));
+    Assert(!state.ApplyOperatorCandidate(b"GATEWAY/1\r\nversion=2\r\nroute=localhost|/|127.0.0.1:7010|0|0\r\n"));
+    Assert(!state.ApplyOperatorCandidate(Bytes.New(8193)));
+    AssertEq(state.Version(),1 as int64);AssertEq(Crypto.HexEncode(state.Snapshot()),Crypto.HexEncode(initial));
+}
+
+@Test
+fn InvalidContextAndRequestBeforeIo(){
+    Assert(!Subscription.New("127.0.0.1:0",0,0).Ready());
+    Assert(!Subscription.New("127.0.0.1:7000",33,0).Ready());
+    Assert(!Subscription.New("127.0.0.1:7000",0,-1).Ready());
+    Assert(Subscription.ValidRequest("127.0.0.1:443","localhost","/routes?key=%ff",b"ca",1000));
+    Assert(!Subscription.ValidRequest("https://127.0.0.1:443","localhost","/routes",b"ca",1000));
+    Assert(!Subscription.ValidRequest("127.0.0.1:443","bad\r\nHost","/routes",b"ca",1000));
+    Assert(!Subscription.ValidRequest("127.0.0.1:443","localhost","https://other/",b"ca",1000));
+    Assert(!Subscription.ValidRequest("127.0.0.1:443","localhost","/routes?key=%0a",b"ca",1000));
+    Assert(!Subscription.ValidRequest("127.0.0.1:443","localhost","/routes",b"",1000));
+    Assert(!Subscription.ValidRequest("127.0.0.1:443","localhost","/routes",b"ca",60001));
+}
+
+@Test
+fn ExactContentEncodingHeader(){
+    const frame=Frames.New();
+    Assert(frame.ParseBytes(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Content-Encoding: identity\r\n\r\n",false,false));
+    Assert(!frame.HasContentEncoding());
+    Assert(frame.ParseBytes(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\ncOnTeNt-EnCoDiNg: gzip\r\n\r\n",false,false));
+    Assert(frame.HasContentEncoding());
+}

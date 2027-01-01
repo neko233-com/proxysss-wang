@@ -1,0 +1,45 @@
+// An operator-owned in-memory snapshot. No FS, gateway, network or
+// authentication effects; ApplyOperatorCandidate is an explicit trusted input.
+import "Gateway.wang" as Gateway;
+import "Frames.wang" as Frames;
+import TlsRaw;
+
+pub const MaximumDescriptorBytes:int32=8192;
+
+fn Copy(data:bytes)->bytes{
+    const output=Bytes.New(data.Len() as int32);
+    for i in 0..data.Len(){output[i]=data[i];}
+    return output;
+}
+
+pub class State{
+    private Initialized:bool;
+    private Bound:string;
+    private PoolCapacity:int32;
+    private ActiveVersion:int64;
+    private ActiveBytes:bytes;
+    pub fn Ready()->bool{return self.Initialized;}
+    pub fn Version()->int64{if(!self.Initialized){return -1;}return self.ActiveVersion;}
+    pub fn Snapshot()->bytes{if(!self.Initialized){return b"";}return Copy(self.ActiveBytes);}
+    // Validate and detach the complete candidate before the single owner
+    // changes state. No caller may concurrently mutate inputs or share owner.
+    pub fn ApplyOperatorCandidate(raw:bytes)->bool{
+        if(!self.Initialized||raw.Len()<1||raw.Len()>MaximumDescriptorBytes){return false;}
+        const owned=Copy(raw);
+        const version=Gateway.SubscriptionVersion(owned,self.Bound,self.PoolCapacity,self.ActiveVersion,0);
+        if(version<=self.ActiveVersion){return false;}
+        self.ActiveBytes=owned;self.ActiveVersion=version;return true;
+    }
+}
+
+pub fn New(bound:string,poolCapacity:int32,currentVersion:int64)->State{
+    const allowed=Gateway.SubscriptionContext(bound,poolCapacity,currentVersion);
+    return new State{Initialized:allowed,Bound:bound,PoolCapacity:poolCapacity,ActiveVersion:currentVersion,ActiveBytes:Bytes.New(0)};
+}
+
+// Caller supplies an explicitly trusted numeric dial endpoint and independent
+// TLS SAN name. HTTPS is implicit and cannot be changed by a target/redirect.
+pub fn ValidRequest(endpoint:string,name:string,target:string,ca:bytes,timeoutMs:int32)->bool{
+    if(!TlsRaw.ValidEndpoint(endpoint)||!TlsRaw.ValidName(name)||target.Len()<1||target.Len()>4096||ca.Len()<1||ca.Len()>16384||timeoutMs<1||timeoutMs>60000){return false;}
+    return Frames.TargetPathEnd(target.AsBytes())>=1;
+}

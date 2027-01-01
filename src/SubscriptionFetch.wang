@@ -1,0 +1,59 @@
+// Optional native HTTPS subscription client. Reuses the existing checked
+// TLS and HTTP framing, never Net.HttpFetch or a runtime subprocess.
+import "SubscriptionPolicy.wang" as Policy;
+import "Frames.wang" as Frames;
+import "UpstreamTls.wang" as Tls;
+
+fn Body(pipe:Tls.Pipe,deadline:int64)->bytes{
+    const frame=Frames.NewEvent();var used:int32=0;var parsed=false;
+    while(Time.NowUs()/1000<deadline){
+        var allowed=Frames.MaximumHeader+4-used;
+        if(parsed){allowed=frame.bodyOffset+frame.bodyLength-used;}
+        if(allowed<=0){return b"";}
+        const before=used;const n=pipe.Read(allowed,deadline);
+        if(n<=0||!frame.CopyInput(pipe.plain,used,n)){return b"";}used+=n;
+        if(!parsed){
+            const end=Frames.HeadEnd(frame.data,before-3,used);
+            if(end>=0){
+                if(!frame.Parse(end,false,false)||frame.status!=200||frame.chunked||frame.bodyLength<1||frame.bodyLength>Policy.MaximumDescriptorBytes||frame.HasContentEncoding()){return b"";}
+                parsed=true;
+            }
+        }
+        if(parsed&&used>=frame.bodyOffset+frame.bodyLength){
+            if(used!=frame.bodyOffset+frame.bodyLength){return b"";}
+            const body=Bytes.New(frame.bodyLength);
+            for i in 0..frame.bodyLength{body[i]=frame.data[frame.bodyOffset+i];}
+            return body;
+        }
+    }
+    return b"";
+}
+
+// One bounded GET, with no redirect, automatic retry, fallback, logging or
+// gateway publication. Only a complete authenticated valid higher generation
+// can replace the owner snapshot. All returned codes are fixed and redacted.
+pub fn Refresh(owner:Policy.State,endpoint:string,name:string,target:string,ca:bytes,timeoutMs:int32)->string{
+    if(!owner.Ready()||!Policy.ValidRequest(endpoint,name,target,ca,timeoutMs)){return "invalid_config";}
+    const deadline=Time.NowUs()/1000+timeoutMs;
+    const config=Net.TlsClientConfig(ca);
+    if(config<=0){return "invalid_trust";}
+    const remaining=deadline-Time.NowUs()/1000;
+    if(remaining<=0){Net.TlsCloseConfig(config);return "timeout";}
+    const socket=Net.TryTcpOpen(endpoint,remaining as int32);
+    if(socket<=0){Net.TlsCloseConfig(config);return "connect_failed";}
+    Net.TcpSetNonblocking(socket,true);
+    const pipe=Tls.New();var code="handshake_failed";var candidate=b"";
+    if(pipe.Begin(socket,config,name)&&pipe.Handshake(deadline)){
+        const port=endpoint.Split(":").Get(1);
+        const request=("GET "+target+" HTTP/1.1\r\nHost: "+name+":"+port+"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").AsBytes();
+        code="request_failed";
+        if(pipe.WriteAll(request,0,request.Len() as int32,deadline)){
+            code="response_rejected";candidate=Body(pipe,deadline);
+        }
+    }
+    pipe.Drop(candidate.Len()>0,deadline);Net.Close(socket);Net.TlsCloseConfig(config);
+    if(candidate.Len()==0){return code;}
+    if(Time.NowUs()/1000>=deadline){return "timeout";}
+    if(!owner.ApplyOperatorCandidate(candidate)){return "candidate_rejected";}
+    return "ok";
+}

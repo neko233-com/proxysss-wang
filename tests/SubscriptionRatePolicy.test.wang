@@ -1,0 +1,17 @@
+import "../src/Gateway.wang" as Gateway;
+import "../src/SubscriptionPolicy.wang" as Subscription;
+
+@Test
+fn RateBoundaryMatchesLocalClock(){
+    const maximum=b"GATEWAY/1\nversion=2\nroute=localhost|/|127.0.0.1:7010|1000000|1000000\n";
+    AssertEq(Gateway.SubscriptionVersion(maximum,"127.0.0.1:7000",0,1,0),2 as int64);
+    AssertEq(Gateway.SubscriptionVersion(maximum,"127.0.0.1:7000",0,1,-1),-1 as int64);
+    const invalidPair=b"GATEWAY/1\nversion=3\nroute=localhost|/|127.0.0.1:7010|1000000|0\n";
+    const invalidRate=b"GATEWAY/1\nversion=3\nroute=localhost|/|127.0.0.1:7010|1000001|1\n";
+    AssertEq(Gateway.SubscriptionVersion(invalidPair,"127.0.0.1:7000",0,1,0),-1 as int64);
+    AssertEq(Gateway.SubscriptionVersion(invalidRate,"127.0.0.1:7000",0,1,0),-1 as int64);
+    const state=Subscription.New("127.0.0.1:7000",0,1);
+    Assert(state.ApplyOperatorCandidate(maximum));AssertEq(state.Version(),2 as int64);
+    Assert(!state.ApplyOperatorCandidate(invalidPair));Assert(!state.ApplyOperatorCandidate(invalidRate));
+    AssertEq(state.Version(),2 as int64);
+}
